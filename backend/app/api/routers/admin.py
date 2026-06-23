@@ -1,5 +1,5 @@
 """
-API router for admin endpoints.
+API router for admin endpoints (API key protected in production).
 
 Provides administrative endpoints:
 - System statistics and monitoring
@@ -13,6 +13,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.auth import require_api_key
 
 from app.db.base import get_db
 from app.models.article import Article
@@ -29,7 +31,7 @@ score_domain_articles = score_stage1_task
 generate_daily_top20 = generate_top20_task
 fetch_from_source = fetch_source_task
 
-router = APIRouter(prefix="/admin", tags=["admin"])
+router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[require_api_key])
 
 
 @router.get("/stats")

@@ -16,11 +16,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import require_api_key
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.source import Source
 
-router = APIRouter(prefix="/sources/manage", tags=["source-management"])
+router = APIRouter(prefix="/sources/manage", tags=["source-management"], dependencies=[require_api_key])
 
 
 class BatchOperation(BaseModel):

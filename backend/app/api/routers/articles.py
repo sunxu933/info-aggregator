@@ -1,8 +1,13 @@
 """
-Article query API router.
+Article data management API router (CRUD perspective).
 
-Provides endpoints for retrieving articles, filtering by various criteria,
-and accessing Top20 ranked articles per domain.
+Responsibilities: Standard RESTful endpoints for article data retrieval,
+Top20 ranking, and date-based queries. Uses Pydantic response schemas
+for strict type validation.
+
+NOTE: This router focuses on DATA ACCESS. The /content router provides
+CONSUMER-FRIENDLY endpoints (feed, trending, search, stats) for front-end
+display. Both read the Article table but serve different purposes.
 """
 
 from datetime import date, datetime, timedelta

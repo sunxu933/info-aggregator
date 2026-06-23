@@ -1,12 +1,13 @@
 """
-API router for content endpoints.
+Content consumer-facing API router (reading portal perspective).
 
-Provides endpoints for accessing and managing curated content:
-- List content items with filtering
-- Get content item details
-- Get personalized feed
-- Get trending content
-- Search content
+Responsibilities: Provide front-end-friendly endpoints for content consumption
+- personalized feed, trending, search, stats overview.
+Returns flexible dict-based responses tailored for display.
+
+NOTE: This router focuses on CONSUMER DISPLAY. The /articles router provides
+DATA MANAGEMENT endpoints (CRUD, Top20, daily queries) with strict Pydantic
+schemas. Both read the Article table but serve different purposes.
 """
 
 from typing import Any

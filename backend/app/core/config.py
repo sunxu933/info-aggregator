@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = Field(
         default=30, description="Access token expiration time in minutes"
     )
+    api_key: str = Field(
+        default="change-this-api-key-in-production", description="API key for admin endpoints"
+    )
 
     # OpenAI
     openai_api_key: str = Field(default="", description="OpenAI API key")

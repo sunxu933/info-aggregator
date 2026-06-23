@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import require_api_key
 from app.db.base import get_db
 from app.models.source_discovery import (
     DISCOVERY_METHODS,
@@ -22,7 +23,7 @@ from app.models.source_discovery import (
 )
 from app.tasks.discovery_tasks import discover_sources_task as discover_sources_for_domain
 
-router = APIRouter()
+router = APIRouter(dependencies=[require_api_key])
 
 
 @router.post("/discoveries/trigger/{domain_id}")

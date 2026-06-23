@@ -213,8 +213,9 @@ async def get_domain_analytics(
     )
     failed_tasks = failed_tasks_result.scalar() or 0
 
-    # Average completion time: compute per-task duration in Python to stay
-    # portable across SQLite (no func.extract) and PostgreSQL.
+    # Average completion time: compute per-task duration in Python.
+    # Note: Project requires PostgreSQL (for pgvector), so func.extract is
+    # available, but Python calculation is clearer and less error-prone.
     durations_result = await session.execute(
         select(FetchTask.started_at, FetchTask.completed_at)
         .join(Source, FetchTask.source_id == Source.id)
