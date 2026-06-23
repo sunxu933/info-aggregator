@@ -3,21 +3,19 @@
 import { useQuery } from '@tanstack/react-query'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ExternalLink } from 'lucide-react'
+import apiClient from '@/lib/api'
 
 interface SourceListProps {
   domainId: number
 }
 
 export function SourceList({ domainId }: SourceListProps) {
-  const { data: sources, isLoading } = useQuery({
+  const { data: sources, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['sources', domainId],
-    queryFn: async () => {
-      const response = await fetch(`http://localhost:8000/api/v1/sources/?domain_id=${domainId}`)
-      if (!response.ok) throw new Error('Failed to fetch sources')
-      return response.json()
-    },
+    queryFn: () => apiClient.sources.list({ domain_id: domainId }),
     enabled: !!domainId
   })
 
@@ -26,6 +24,20 @@ export function SourceList({ domainId }: SourceListProps) {
       <Card>
         <CardContent className="py-12 text-center">
           <div className="text-muted-foreground">加载中...</div>
+        </CardContent>
+      </Card>
+    )
+  }
+
+  if (isError) {
+    return (
+      <Card>
+        <CardContent className="py-12 text-center">
+          <p className="text-red-500 mb-2">加载信源失败</p>
+          <p className="text-sm text-muted-foreground">{error?.message}</p>
+          <Button variant="outline" size="sm" onClick={() => refetch()} className="mt-4">
+            重试
+          </Button>
         </CardContent>
       </Card>
     )

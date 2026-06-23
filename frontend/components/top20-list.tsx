@@ -5,6 +5,7 @@ import { ArticleCard } from './article-card'
 import { Card, CardContent } from '@/components/ui/card'
 import { RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import apiClient from '@/lib/api'
 
 interface Top20ListProps {
   domainId: number
@@ -12,14 +13,9 @@ interface Top20ListProps {
 }
 
 export function Top20List({ domainId, date }: Top20ListProps) {
-  const { data: top20, isLoading, refetch, isFetching } = useQuery({
+  const { data: top20, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['top20', domainId, date],
-    queryFn: async () => {
-      const url = `http://localhost:8000/api/v1/articles/top20/${domainId}${date ? `?date=${date}` : ''}`
-      const response = await fetch(url)
-      if (!response.ok) throw new Error('Failed to fetch top20')
-      return response.json()
-    },
+    queryFn: () => apiClient.articles.getTop20(domainId, date),
     enabled: !!domainId
   })
 
@@ -28,6 +24,20 @@ export function Top20List({ domainId, date }: Top20ListProps) {
       <Card>
         <CardContent className="py-12 text-center">
           <div className="text-muted-foreground">加载中...</div>
+        </CardContent>
+      </Card>
+    )
+  }
+
+  if (isError) {
+    return (
+      <Card>
+        <CardContent className="py-12 text-center">
+          <p className="text-red-500 mb-2">加载失败</p>
+          <p className="text-sm text-muted-foreground">{error?.message}</p>
+          <Button variant="outline" size="sm" onClick={() => refetch()} className="mt-4">
+            重试
+          </Button>
         </CardContent>
       </Card>
     )
@@ -62,7 +72,7 @@ export function Top20List({ domainId, date }: Top20ListProps) {
 
       {top20.items.map((article: any, index: number) => (
         <ArticleCard
-          key={article.id}
+          key={article.article_id || article.id}
           article={{ ...article, daily_rank: index + 1 }}
           showRank={true}
         />
