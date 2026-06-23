@@ -19,9 +19,6 @@ celery_app = Celery(
     include=[
         "app.tasks.fetch_tasks",
         "app.tasks.discovery_tasks",
-        "app.tasks.source_discovery",
-        "app.tasks.content_fetcher",
-        "app.tasks.quality_scorer",
         "app.tasks.scoring_tasks",
     ],
 )
@@ -50,8 +47,7 @@ celery_app.conf.update(
     task_routes={
         "app.tasks.fetch_tasks.*": {"queue": "fetch"},
         "app.tasks.discovery_tasks.*": {"queue": "discovery"},
-        "app.tasks.quality_scorer.*": {"queue": "scoring"},
-        "app.tasks.scoring.*": {"queue": "scoring"},
+        "app.tasks.scoring_tasks.*": {"queue": "scoring"},
     },
     # Rate limiting
     task_annotations={
@@ -86,7 +82,7 @@ if settings.celery_beat_schedule_enabled:
         },
         # Quality scoring - every 30 minutes
         "score-quality-items": {
-            "task": "app.tasks.quality_scorer.score_unprocessed_items",
+            "task": "app.tasks.scoring_tasks.score_stage1_task",
             "schedule": crontab(minute="*/30"),
             "options": {"queue": "scoring"},
         },
@@ -116,37 +112,37 @@ if settings.celery_beat_schedule_enabled:
         },
         # Stage 1 scoring - hourly
         "score-stage1-hourly": {
-            "task": "app.tasks.scoring.score_stage1_task",
+            "task": "app.tasks.scoring_tasks.score_stage1_task",
             "schedule": crontab(minute=0),
             "options": {"queue": "scoring"},
         },
         # Stage 2 scoring - every 2 hours
         "score-stage2-hourly": {
-            "task": "app.tasks.scoring.score_stage2_task",
+            "task": "app.tasks.scoring_tasks.score_stage2_task",
             "schedule": crontab(minute=30, hour="*/2"),
             "options": {"queue": "scoring"},
         },
         # Score aggregation - every 2 hours
         "aggregate-scores-hourly": {
-            "task": "app.tasks.scoring.aggregate_scores_task",
+            "task": "app.tasks.scoring_tasks.aggregate_scores_task",
             "schedule": crontab(minute=45, hour="*/2"),
             "options": {"queue": "scoring"},
         },
         # Generate Top20 - daily at 1 AM
         "generate-top20-daily": {
-            "task": "app.tasks.scoring.generate_top20_task",
+            "task": "app.tasks.scoring_tasks.generate_top20_task",
             "schedule": crontab(hour=1, minute=0),
             "options": {"queue": "scoring"},
         },
         # Batch daily workflow - daily at 3 AM
         "batch-daily-workflow": {
-            "task": "app.tasks.scoring.batch_daily_workflow",
+            "task": "app.tasks.scoring_tasks.batch_daily_workflow",
             "schedule": crontab(hour=3, minute=0),
             "options": {"queue": "scoring"},
         },
         # Cleanup old Top20 - weekly on Sunday at 5 AM
         "cleanup-old-top20": {
-            "task": "app.tasks.scoring.cleanup_old_top20",
+            "task": "app.tasks.scoring_tasks.cleanup_old_top20",
             "schedule": crontab(hour=5, minute=0, day_of_week=0),
             "options": {"queue": "scoring"},
         },

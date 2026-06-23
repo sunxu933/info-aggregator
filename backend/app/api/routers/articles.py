@@ -233,25 +233,6 @@ async def get_top20(
     )
 
 
-@router.get("/{article_id}", response_model=ArticleResponse)
-async def get_article(
-    article_id: int,
-    session: AsyncSession = Depends(get_db),
-):
-    """
-    Get article details by ID.
-
-    Args:
-        article_id: Article ID
-        session: Database session
-
-    Returns:
-        Article details
-    """
-    article = await get_article_or_404(article_id, session)
-    return ArticleResponse.model_validate(article)
-
-
 @router.get("/daily/{date_str}", response_model=ArticleListResponse)
 async def get_daily_articles(
     date_str: str,
@@ -312,3 +293,22 @@ async def get_daily_articles(
         page_size=limit,
         pages=pages,
     )
+
+
+@router.get("/{article_id}", response_model=ArticleResponse)
+async def get_article(
+    article_id: int,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Get article details by ID.
+
+    Args:
+        article_id: Article ID
+        session: Database session
+
+    Returns:
+        Article details
+    """
+    article = await get_article_or_404(article_id, session)
+    return ArticleResponse.model_validate(article)

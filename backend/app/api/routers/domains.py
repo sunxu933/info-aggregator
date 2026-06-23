@@ -249,7 +249,7 @@ async def trigger_discovery(
         )
 
     # Trigger async discovery task
-    task_result = await trigger_discovery_task.delay(domain_id)
+    task_result = trigger_discovery_task.delay(domain_id)
 
     return DiscoveryTriggerResponse(
         task_id=str(task_result.id),

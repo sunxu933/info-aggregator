@@ -216,7 +216,7 @@ async def trigger_discovery_task_endpoint(
         )
 
     # Trigger async discovery task
-    task_result = await trigger_discovery_task.delay(domain_id)
+    task_result = trigger_discovery_task.delay(domain_id)
 
     return TaskTriggerResponse(
         task_id=str(task_result.id),
@@ -256,7 +256,7 @@ async def trigger_fetch_task_endpoint(
         )
 
     # Trigger async fetch task
-    task_result = await trigger_fetch_task.delay(domain_id)
+    task_result = trigger_fetch_task.delay(domain_id)
 
     return TaskTriggerResponse(
         task_id=str(task_result.id),
@@ -305,7 +305,7 @@ async def trigger_scoring_task_endpoint(
     article_count = articles_result.scalar() or 0
 
     # Trigger async scoring task
-    task_result = await trigger_scoring_task.delay(domain_id)
+    task_result = trigger_scoring_task.delay(domain_id)
 
     # Estimate time based on article count
     estimated_time = max(60, article_count * 3)  # 3 seconds per article minimum
