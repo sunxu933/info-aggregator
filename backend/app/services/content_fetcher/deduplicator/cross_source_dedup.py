@@ -1,0 +1,376 @@
+"""
+Cross-source deduplication combining all deduplication methods.
+
+Coordinates multiple deduplication strategies for comprehensive duplicate detection.
+"""
+
+import uuid
+from collections import defaultdict
+from typing import Any
+
+from redis.asyncio import Redis
+
+from app.utils.logger import get_logger
+
+from ..models import ArticleData
+from .hash_dedup import HashDeduplicator
+from .title_dedup import TitleDeduplicator
+from .vector_dedup import VectorDeduplicator
+
+logger = get_logger(__name__)
+
+
+class CrossSourceDeduplicator:
+    """
+    Comprehensive deduplicator combining all strategies.
+
+    Performs deduplication in layers:
+    1. URL hash (exact duplicates)
+    2. Content hash (identical content)
+    3. Title similarity (near-duplicate titles)
+    4. Vector similarity (semantic duplicates)
+    """
+
+    def __init__(
+        self,
+        redis_client: Redis,
+        embedding_service: Any | None = None,
+        title_threshold: float = 0.85,
+        vector_threshold: float = 0.90,
+    ) -> None:
+        """
+        Initialize the cross-source deduplicator.
+
+        Args:
+            redis_client: Redis client for hash storage
+            embedding_service: Optional embedding service for vector dedup
+            title_threshold: Similarity threshold for title matching
+            vector_threshold: Similarity threshold for vector matching
+        """
+        # Initialize component deduplicators
+        self.hash_dedup = HashDeduplicator(redis_client)
+        self.title_dedup = TitleDeduplicator(threshold=title_threshold)
+        self.vector_dedup = VectorDeduplicator(
+            embedding_service=embedding_service,
+            threshold=vector_threshold,
+        )
+
+        self._logger = logger
+
+    async def deduplicate_articles(
+        self,
+        articles: list[ArticleData],
+    ) -> list[ArticleData]:
+        """
+        Deduplicate articles using all strategies.
+
+        Args:
+            articles: List of articles to deduplicate
+
+        Returns:
+            Deduplicated list of articles
+        """
+        if not articles:
+            return []
+
+        self._logger.info(f"Starting deduplication for {len(articles)} articles")
+
+        # Layer 1: URL hash deduplication
+        unique_articles = await self._url_dedup(articles)
+        self._logger.debug(f"After URL dedup: {len(unique_articles)} articles")
+
+        # Layer 2: Content hash deduplication
+        unique_articles = await self._content_dedup(unique_articles)
+        self._logger.debug(f"After content hash dedup: {len(unique_articles)} articles")
+
+        # Layer 3: Title similarity deduplication
+        unique_articles = await self._title_dedup(unique_articles)
+        self._logger.debug(f"After title dedup: {len(unique_articles)} articles")
+
+        # Layer 4: Vector similarity deduplication (optional, expensive)
+        if self.vector_dedup.embedding_service:
+            unique_articles = await self._vector_dedup(unique_articles)
+            self._logger.debug(f"After vector dedup: {len(unique_articles)} articles")
+
+        self._logger.info(f"Deduplication complete: {len(articles)} -> {len(unique_articles)} articles")
+
+        return unique_articles
+
+    async def find_duplicate_groups(
+        self,
+        articles: list[ArticleData],
+    ) -> list[list[ArticleData]]:
+        """
+        Find all groups of duplicate articles.
+
+        Args:
+            articles: List of articles to analyze
+
+        Returns:
+            List of duplicate groups (each group is a list of articles)
+        """
+        duplicate_groups = []
+
+        # Check URL duplicates
+        url_groups = await self._find_url_duplicate_groups(articles)
+        duplicate_groups.extend(url_groups)
+
+        # Check title duplicates
+        title_groups = await self.title_dedup.find_duplicate_groups(articles)
+        duplicate_groups.extend(title_groups)
+
+        # Check vector duplicates
+        if self.vector_dedup.embedding_service:
+            vector_groups = await self.vector_dedup.find_duplicate_groups(articles)
+            duplicate_groups.extend(vector_groups)
+
+        # Merge overlapping groups
+        merged_groups = self._merge_overlapping_groups(duplicate_groups)
+
+        return merged_groups
+
+    async def assign_group_ids(
+        self,
+        groups: list[list[ArticleData]],
+    ) -> None:
+        """
+        Assign duplicate_group_id to articles.
+
+        Args:
+            groups: List of duplicate groups
+        """
+        for group in groups:
+            if len(group) < 2:
+                continue
+
+            # Generate unique group ID
+            group_id = str(uuid.uuid4())
+
+            # Assign to all articles in group
+            for article in group:
+                article.metadata["duplicate_group_id"] = group_id
+                article.metadata["duplicate_group_size"] = len(group)
+
+    def select_representative(self, group: list[ArticleData]) -> ArticleData:
+        """
+        Select the representative article from a duplicate group.
+
+        Priority rules:
+        1. Articles without canonical URL (likely original)
+        2. Articles with higher word count (more complete)
+        3. Articles from higher authority source
+        4. First article as fallback
+
+        Args:
+            group: List of duplicate articles
+
+        Returns:
+            Representative article
+        """
+        if not group:
+            raise ValueError("Cannot select from empty group")
+
+        if len(group) == 1:
+            return group[0]
+
+        # Sort by priority
+        sorted_articles = sorted(
+            group,
+            key=lambda a: (
+                # Prefer articles without canonical (likely original)
+                0 if not a.metadata.get("canonical_url") else 1,
+                # Prefer longer content
+                -(a.metadata.get("word_count", 0)),
+                # Prefer articles from higher quality source
+                -(a.source_id or 0),
+            ),
+        )
+
+        representative = sorted_articles[0]
+
+        # Mark duplicates
+        for article in group:
+            if article is not representative:
+                article.metadata["is_duplicate_of"] = representative.url
+                article.metadata["duplicate_group_representive"] = representative.url
+
+        return representative
+
+    async def _url_dedup(self, articles: list[ArticleData]) -> list[ArticleData]:
+        """Layer 1: URL hash deduplication."""
+        unique_articles = []
+
+        # Check all URLs in batch
+        urls = [a.url for a in articles]
+        duplicate_status = await self.hash_dedup.batch_check_urls(urls)
+
+        for article, is_duplicate in zip(articles, duplicate_status.values(), strict=False):
+            if not is_duplicate:
+                unique_articles.append(article)
+                # Mark as seen
+                await self.hash_dedup.mark_url_seen(article.url)
+
+        return unique_articles
+
+    async def _content_dedup(self, articles: list[ArticleData]) -> list[ArticleData]:
+        """Layer 2: Content hash deduplication."""
+        unique_articles = []
+        seen_content_hashes = set()
+
+        for article in articles:
+            if not article.content:
+                # Keep articles without content
+                unique_articles.append(article)
+                continue
+
+            content_hash = self.hash_dedup.generate_content_hash(article.content)
+
+            if content_hash not in seen_content_hashes:
+                unique_articles.append(article)
+                seen_content_hashes.add(content_hash)
+                # Mark in Redis
+                await self.hash_dedup.mark_content_seen(article.content)
+            else:
+                self._logger.debug(f"Content hash duplicate: {article.url}")
+
+        return unique_articles
+
+    async def _title_dedup(self, articles: list[ArticleData]) -> list[ArticleData]:
+        """Layer 3: Title similarity deduplication."""
+        if len(articles) < 2:
+            return articles
+
+        # Find duplicates
+        duplicate_pairs = await self.title_dedup.find_duplicates(articles)
+
+        if not duplicate_pairs:
+            return articles
+
+        # Build mapping of duplicates
+        to_remove = set()
+        seen_titles = {}
+
+        for article, duplicate_of in duplicate_pairs:
+            # Check if we've seen this title already
+            article_title_key = article.title.lower().strip()
+
+            if article_title_key in seen_titles:
+                # This is a duplicate of a previously seen article
+                to_remove.add(article)
+                # Mark as duplicate
+                article.metadata["title_duplicate_of"] = duplicate_of.url
+            else:
+                seen_titles[article_title_key] = article
+
+        return [a for a in articles if a not in to_remove]
+
+    async def _vector_dedup(self, articles: list[ArticleData]) -> list[ArticleData]:
+        """Layer 4: Vector similarity deduplication."""
+        if len(articles) < 2:
+            return articles
+
+        try:
+            # Use vector deduplicator
+            unique = await self.vector_dedup.deduplicate_by_content(
+                articles,
+                keep_first=True,
+            )
+
+            # Mark removed articles (use URL comparison since ArticleData
+            # is not hashable and cannot be placed in a set).
+            unique_urls = {a.url for a in unique}
+            for article in articles:
+                if article.url not in unique_urls:
+                    article.metadata["vector_duplicate"] = True
+
+            return unique
+
+        except Exception as e:
+            self._logger.warning(f"Vector deduplication failed: {e}")
+            return articles
+
+    async def _find_url_duplicate_groups(
+        self,
+        articles: list[ArticleData],
+    ) -> list[list[ArticleData]]:
+        """Find groups of articles with duplicate URLs."""
+        groups = defaultdict(list)
+
+        for article in articles:
+            url_hash = self.hash_dedup.generate_url_hash(article.url)
+            groups[url_hash].append(article)
+
+        # Return only groups with more than one article
+        return [group for group in groups.values() if len(group) > 1]
+
+    def _merge_overlapping_groups(
+        self,
+        groups: list[list[ArticleData]],
+    ) -> list[list[ArticleData]]:
+        """
+        Merge overlapping duplicate groups.
+
+        Args:
+            groups: List of groups that may overlap
+
+        Returns:
+            List of merged groups
+        """
+        if not groups:
+            return []
+
+        # Build article to group mapping
+        article_to_groups = defaultdict(list)
+
+        for i, group in enumerate(groups):
+            for article in group:
+                article_to_groups[article.url].append(i)
+
+        # Merge overlapping groups using union-find
+        parent = list(range(len(groups)))
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(x: int, y: int) -> None:
+            px, py = find(x), find(y)
+            if px != py:
+                parent[px] = py
+
+        # Unite groups that share articles
+        for group_indices in article_to_groups.values():
+            if len(group_indices) > 1:
+                for i in range(1, len(group_indices)):
+                    union(group_indices[0], group_indices[i])
+
+        # Collect merged groups
+        merged = defaultdict(set)
+
+        for i, group in enumerate(groups):
+            root = find(i)
+            for article in group:
+                merged[root].add(article)
+
+        # Convert to list of lists
+        return [list(group) for group in merged.values() if len(group) > 1]
+
+    async def get_dedup_stats(self) -> dict[str, Any]:
+        """
+        Get statistics on deduplication.
+
+        Returns:
+            Dictionary with deduplication statistics
+        """
+        hash_stats = await self.hash_dedup.get_stats()
+
+        return {
+            "url_hashes_stored": hash_stats.get("url_hashes", 0),
+            "content_hashes_stored": hash_stats.get("content_hashes", 0),
+            "total_hashes_stored": hash_stats.get("total", 0),
+            "title_threshold": self.title_dedup.threshold,
+            "vector_threshold": self.vector_dedup.threshold,
+            "vector_enabled": self.vector_dedup.embedding_service is not None,
+        }

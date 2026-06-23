@@ -1,0 +1,279 @@
+"""
+Article model for content tracking and scoring.
+
+Represents articles collected from information sources with quality metrics.
+"""
+from datetime import UTC, datetime
+from math import ceil
+from typing import Any
+
+
+def _naive_utc_now() -> datetime:
+    """Return current UTC time as a naive datetime (for columns without timezone)."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models.base import Base, BigIntegerIDMixin, TimestampMixin
+
+
+class Article(Base, BigIntegerIDMixin, TimestampMixin):
+    """
+    Article model for content tracking with multi-stage quality scoring.
+
+    Attributes:
+        id: BigSerial primary key for high-volume articles
+        source_id: Foreign key to sources table
+        domain_id: Foreign key to domains table
+        title: Article title
+        url: Article URL
+        content: Full article content (can be large)
+        excerpt: Short excerpt/summary
+        author: Article author
+        published_at: Original publication date
+        fetched_at: When the article was fetched
+
+        # Phase 1 Scoring (Content Analysis)
+        p1_relevance_score: Relevance to domain (0-1)
+        p1_relevance_confidence: Confidence in relevance score (0-1)
+        p1_timeliness_score: Timeliness freshness score (0-1)
+        p1_timeliness_confidence: Confidence in timeliness score (0-1)
+        p1_importance_score: Importance/significance score (0-1)
+        p1_importance_confidence: Confidence in importance score (0-1)
+        p1_raw_score: Raw aggregated phase 1 score (0-1)
+        p1_raw_confidence: Overall phase 1 confidence (0-1)
+
+        # Phase 2 Scoring (Reference Analysis)
+        p2_reference_count: Number of references/sources cited
+        p2_reference_quality: Average quality of references (0-1)
+        p2_citation_score: Citation-based authority score (0-1)
+        p2_cross_link_score: Cross-linking diversity score (0-1)
+        p2_raw_score: Raw aggregated phase 2 score (0-1)
+        p2_raw_confidence: Overall phase 2 confidence (0-1)
+
+        # Final Ranking
+        final_rank_score: Final combined score (0-1)
+        final_rank_confidence: Overall confidence in final score (0-1)
+        final_rank_percentile: Percentile rank within domain (0-100)
+
+        # Metadata
+        metadata: Additional metadata as JSON
+        word_count: Estimated word count
+        language: Detected language code
+        reading_time_minutes: Estimated reading time
+
+        # Processing status
+        processing_status: Processing stage status
+        error_message: Any error message from processing
+
+        # Content flags
+        is_paywalled: Whether content is behind paywall
+        is_deleted: Whether source article was deleted
+        is_duplicate: Whether this is a duplicate article
+        duplicate_of: Reference to original article if duplicate
+
+        # Human feedback
+        human_relevance_score: Human-rated relevance score
+        human_quality_score: Human-rated quality score
+        human_feedback_notes: Notes from human review
+        human_reviewed_at: Timestamp of human review
+
+        created_at: Timestamp when article record was created
+        updated_at: Timestamp when article record was last updated
+    """
+
+    __tablename__ = "articles"
+
+    # Foreign keys
+    source_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("sources.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    domain_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("domains.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    # Content fields
+    title: Mapped[str] = mapped_column(
+        String(500),
+        nullable=False,
+    )
+    url: Mapped[str] = mapped_column(
+        String(1000),
+        nullable=False,
+        unique=True,
+    )
+    content: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+    excerpt: Mapped[str | None] = mapped_column(
+        String(1000),
+        nullable=True,
+    )
+    author: Mapped[str | None] = mapped_column(
+        String(200),
+        nullable=True,
+    )
+    published_at: Mapped[datetime | None] = mapped_column(
+        nullable=True,
+    )
+    fetched_at: Mapped[datetime] = mapped_column(
+        nullable=False,
+        default=_naive_utc_now,
+    )
+
+    # Phase 1 Scoring - Content Analysis
+    p1_relevance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p1_relevance_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p1_timeliness_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p1_timeliness_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p1_importance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p1_importance_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p1_raw_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p1_raw_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    # Phase 2 Scoring - Reference Analysis
+    p2_reference_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    p2_reference_quality: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p2_citation_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p2_cross_link_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p2_raw_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p2_raw_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    # Final Ranking
+    final_rank_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    final_rank_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    final_rank_percentile: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    # Metadata (attribute renamed from `metadata` to avoid SQLAlchemy reserved name)
+    extra_metadata: Mapped[dict[str, Any] | None] = mapped_column(
+        "metadata",
+        JSON,
+        nullable=True,
+    )
+    word_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    language: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    reading_time_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # Processing status
+    processing_status: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="pending",
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Content flags
+    is_paywalled: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_duplicate: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_top20: Mapped[bool] = mapped_column(Boolean, default=False)
+    daily_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duplicate_of: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("articles.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    # Human feedback
+    human_relevance_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    human_quality_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    human_feedback_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    human_reviewed_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+    # Relationships
+    source = relationship(
+        "Source",
+        back_populates="articles",
+        lazy="selectin",
+    )
+    domain = relationship(
+        "Domain",
+        back_populates="articles",
+        lazy="selectin",
+    )
+
+    # Indexes
+    __table_args__ = (
+        Index("ix_articles_published_at", "published_at"),
+        Index("ix_articles_processing_status", "processing_status"),
+        Index("ix_articles_fetched_at", "fetched_at"),
+        Index("ix_articles_is_duplicate", "is_duplicate"),
+        Index("ix_articles_source_published", "source_id", "published_at"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<Article(id={self.id}, title='{self.title[:50]}...', url='{self.url[:50]}...', status='{self.processing_status}')>"
+
+    def has_phase1_scores(self) -> bool:
+        """Check if phase 1 scoring is complete."""
+        return all([
+            self.p1_relevance_score is not None,
+            self.p1_timeliness_score is not None,
+            self.p1_importance_score is not None,
+            self.p1_raw_score is not None,
+        ])
+
+    def has_phase2_scores(self) -> bool:
+        """Check if phase 2 scoring is complete."""
+        return all([
+            self.p2_citation_score is not None,
+            self.p2_cross_link_score is not None,
+            self.p2_raw_score is not None,
+        ])
+
+    def has_final_rank(self) -> bool:
+        """Check if final ranking is complete."""
+        return self.final_rank_score is not None
+
+    def is_processed(self) -> bool:
+        """Check if article has been fully processed."""
+        return self.processing_status == "completed" and self.has_final_rank()
+
+    def calculate_reading_time(self, words_per_minute: int = 250) -> int:
+        """
+        Calculate estimated reading time in minutes.
+
+        Args:
+            words_per_minute: Average reading speed
+
+        Returns:
+            Estimated reading time in minutes
+        """
+        if self.word_count is None:
+            return 0
+        return max(1, ceil(self.word_count / words_per_minute))
+
+    def record_human_feedback(
+        self,
+        relevance: int,
+        quality: int,
+        notes: str | None = None,
+    ) -> None:
+        """
+        Record human feedback on article quality.
+
+        Args:
+            relevance: Relevance score (1-5)
+            quality: Quality score (1-5)
+            notes: Optional feedback notes
+        """
+        self.human_relevance_score = relevance
+        self.human_quality_score = quality
+        self.human_feedback_notes = notes
+        self.human_reviewed_at = datetime.now(UTC).replace(tzinfo=None)

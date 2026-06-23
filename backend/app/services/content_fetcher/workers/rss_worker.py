@@ -1,0 +1,634 @@
+"""
+RSS worker for fetching content from RSS/Atom feeds.
+
+Implements feed parsing, article extraction, and update handling with
+comprehensive error handling and retry logic.
+"""
+
+import asyncio
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import urljoin
+
+import feedparser
+import httpx
+
+from app.models.source import Source
+from app.utils.logger import get_logger
+
+from ..models import ArticleData
+
+logger = get_logger(__name__)
+
+
+@dataclass
+class FeedError:
+    """Error information from feed processing."""
+    message: str
+    error_type: str = "general"
+    retryable: bool = True
+    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+@dataclass
+class FeedUpdate:
+    """Feed update information."""
+    feed_url: str
+    entry_count: int
+    new_entries: int
+    last_build_date: datetime | None = None
+    update_timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+class RSSWorker:
+    """
+    Worker for fetching and processing RSS/Atom feeds.
+
+    Features:
+    - RSS and Atom feed parsing via feedparser
+    - HTTP client with timeout and retry
+    - Article extraction with metadata
+    - Feed update detection
+    - Comprehensive error handling
+    """
+
+    # Configuration constants
+    DEFAULT_USER_AGENT = "Info-Aggregator/1.0 (+https://info-aggregator.example.com/bot)"
+    DEFAULT_TIMEOUT: float = 30.0
+    MAX_ENTRIES: int = 100
+    MAX_CONTENT_LENGTH: int = 10 * 1024 * 1024  # 10MB
+    MAX_RETRIES: int = 3
+    RETRY_DELAY: float = 1.0
+
+    # Feedparser customization
+    feedparser.USER_AGENT = DEFAULT_USER_AGENT
+
+    def __init__(
+        self,
+        timeout: float = DEFAULT_TIMEOUT,
+        max_retries: int = MAX_RETRIES,
+        user_agent: str = DEFAULT_USER_AGENT,
+    ) -> None:
+        """
+        Initialize the RSS worker.
+
+        Args:
+            timeout: HTTP request timeout in seconds
+            max_retries: Maximum number of retry attempts
+            user_agent: User agent string for HTTP requests
+        """
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.user_agent = user_agent
+        self._logger = logger
+
+        # HTTP client for fetching feeds
+        self._client: httpx.AsyncClient | None = None
+
+        # Track feed update timestamps for delta detection
+        self._last_fetch_times: dict[str, datetime] = {}
+
+    async def _get_client(self) -> httpx.AsyncClient:
+        """
+        Get or create HTTP client.
+
+        Returns:
+            Configured HTTP client
+        """
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                timeout=self.timeout,
+                headers={"User-Agent": self.user_agent},
+                follow_redirects=True,
+            )
+        return self._client
+
+    async def close(self) -> None:
+        """Close HTTP client and cleanup resources."""
+        if self._client:
+            await self._client.aclose()
+            self._client = None
+        self._last_fetch_times.clear()
+
+    async def fetch_feed(
+        self,
+        rss_url: str,
+        etag: str | None = None,
+        last_modified: str | None = None,
+    ) -> tuple[dict[str, Any] | None, FeedError | None]:
+        """
+        Fetch and parse an RSS/Atom feed.
+
+        Implements retry logic for transient failures and supports
+        conditional requests with ETag/Last-Modified headers.
+
+        Args:
+            rss_url: URL of the RSS feed
+            etag: Optional ETag for conditional request
+            last_modified: Optional Last-Modified date for conditional request
+
+        Returns:
+            Tuple of (parsed feed dict or None, error or None)
+        """
+        client = await self._get_client()
+        headers = {}
+
+        # Add conditional headers for update detection
+        if etag:
+            headers["If-None-Match"] = etag
+        if last_modified:
+            headers["If-Modified-Since"] = last_modified
+
+        for attempt in range(self.max_retries):
+            try:
+                response = await client.get(
+                    rss_url,
+                    headers=headers if headers else None,
+                )
+
+                # Not modified - feed unchanged
+                if response.status_code == 304:
+                    self._logger.debug(f"Feed not modified: {rss_url}")
+                    return None, None
+
+                response.raise_for_status()
+
+                # Parse with feedparser
+                feed = feedparser.parse(response.content)
+
+                # Check for parsing errors
+                if feed.get("bozo"):
+                    bozo_exception = feed.get("bozo_exception")
+                    if bozo_exception:
+                        self._logger.warning(
+                            f"Feed parsing warning for {rss_url}: {bozo_exception}"
+                        )
+                        # Non-fatal, continue with partial results
+
+                return {
+                    "feed": feed.feed,
+                    "entries": feed.entries[: self.MAX_ENTRIES],
+                    "url": rss_url,
+                    "etag": response.headers.get("ETag"),
+                    "last_modified": response.headers.get("Last-Modified"),
+                    "status": response.status_code,
+                }, None
+
+            except httpx.TimeoutException:
+                if attempt < self.max_retries - 1:
+                    self._logger.warning(
+                        f"Timeout fetching {rss_url}, retry {attempt + 1}/{self.max_retries}"
+                    )
+                    await asyncio.sleep(self.RETRY_DELAY * (2**attempt))
+                else:
+                    error = FeedError(
+                        message=f"Request timeout after {self.timeout}s",
+                        error_type="timeout",
+                        retryable=True,
+                    )
+                    return None, error
+
+            except httpx.HTTPStatusError as e:
+                # Don't retry client errors (4xx)
+                if e.response.status_code < 500:
+                    error = FeedError(
+                        message=f"HTTP {e.response.status_code}: {str(e)}",
+                        error_type="http_error",
+                        retryable=False,
+                    )
+                    return None, error
+
+                # Retry server errors (5xx)
+                if attempt < self.max_retries - 1:
+                    self._logger.warning(
+                        f"HTTP {e.response.status_code} for {rss_url}, "
+                        f"retry {attempt + 1}/{self.max_retries}"
+                    )
+                    await asyncio.sleep(self.RETRY_DELAY * (2**attempt))
+                else:
+                    error = FeedError(
+                        message=f"HTTP {e.response.status_code}: {str(e)}",
+                        error_type="http_error",
+                        retryable=True,
+                    )
+                    return None, error
+
+            except httpx.HTTPError as e:
+                if attempt < self.max_retries - 1:
+                    self._logger.warning(
+                        f"HTTP error fetching {rss_url}: {e}, "
+                        f"retry {attempt + 1}/{self.max_retries}"
+                    )
+                    await asyncio.sleep(self.RETRY_DELAY * (2**attempt))
+                else:
+                    error = FeedError(
+                        message=f"HTTP error: {str(e)}",
+                        error_type="http_error",
+                        retryable=True,
+                    )
+                    return None, error
+
+            except Exception as e:
+                error = FeedError(
+                    message=f"Unexpected error: {str(e)}",
+                    error_type="unknown",
+                    retryable=False,
+                )
+                return None, error
+
+        return None, FeedError(
+            message=f"Failed after {self.max_retries} retries",
+            error_type="max_retries_exceeded",
+            retryable=False,
+        )
+
+    def parse_feed(self, feed_data: dict[str, Any]) -> dict[str, Any]:
+        """
+        Parse and validate feed structure.
+
+        Extracts feed-level metadata and validates the feed structure.
+
+        Args:
+            feed_data: Raw feed data from feedparser
+
+        Returns:
+            Parsed feed info with metadata
+
+        Raises:
+            ValueError: If feed data is invalid
+        """
+        if not feed_data or not feed_data.get("feed"):
+            raise ValueError("Invalid feed data: missing feed info")
+
+        feed_info = feed_data["feed"]
+        entries = feed_data.get("entries", [])
+
+        # Extract feed metadata
+        parsed = {
+            "title": self._extract_feed_title(feed_info),
+            "description": feed_info.get("description"),
+            "link": self._extract_feed_link(feed_info),
+            "language": feed_info.get("language"),
+            "updated": self._parse_feed_date(feed_info),
+            "author": self._extract_feed_author(feed_info),
+            "entries": entries,
+            "entry_count": len(entries),
+            "tags": self._extract_feed_tags(feed_info),
+            "etag": feed_data.get("etag"),
+            "last_modified": feed_data.get("last_modified"),
+        }
+
+        return parsed
+
+    def extract_articles(
+        self,
+        parsed_feed: dict[str, Any],
+        source: Source,
+        since: datetime | None = None,
+    ) -> list[ArticleData]:
+        """
+        Extract article data from parsed feed entries.
+
+        Args:
+            parsed_feed: Parsed feed dictionary from parse_feed()
+            source: Source instance for context
+            since: Optional cutoff date to filter old articles
+
+        Returns:
+            List of ArticleData objects
+        """
+        articles = []
+        entries = parsed_feed.get("entries", [])
+        feed_link = parsed_feed.get("link") or source.url
+
+        for entry in entries:
+            try:
+                # Skip entries older than cutoff
+                entry_date = self._parse_entry_date(entry)
+                if since and entry_date and entry_date < since:
+                    continue
+
+                article_data = self._extract_entry(entry, source, feed_link)
+                if article_data and article_data.url:
+                    articles.append(article_data)
+
+            except Exception as e:
+                self._logger.debug(f"Error extracting entry: {e}")
+                continue
+
+        return articles
+
+    def _extract_entry(
+        self,
+        entry: feedparser.FeedParserDict,
+        source: Source,
+        base_url: str,
+    ) -> ArticleData | None:
+        """
+        Extract data from a single feed entry.
+
+        Args:
+            entry: Feed entry from feedparser
+            source: Source instance
+            base_url: Base URL for resolving relative links
+
+        Returns:
+            ArticleData object or None if extraction fails
+        """
+        # Get and validate link
+        link = entry.get("link")
+        if not link:
+            return None
+
+        # Resolve relative URLs
+        if not link.startswith(("http://", "https://")):
+            link = urljoin(base_url, link)
+
+        # Get title
+        title = entry.get("title", "")
+        if not title:
+            # Fallback to summary truncated
+            summary = entry.get("summary", "")
+            title = summary[:100].strip() if summary else "Untitled"
+
+        # Get published date
+        published_at = self._parse_entry_date(entry)
+
+        # Get content
+        content = self._extract_entry_content(entry)
+
+        # Get excerpt
+        excerpt = entry.get("summary", "")
+        if excerpt:
+            # Strip HTML from excerpt
+            excerpt = self._strip_html(excerpt)[:500]
+        elif content:
+            excerpt = content[:500]
+
+        # Get author
+        author = self._extract_entry_author(entry)
+
+        # Build metadata
+        metadata = {
+            "entry_id": entry.get("id"),
+            "tags": self._extract_tags(entry),
+            "source_type": "rss",
+            "feed_title": entry.get("feed_title"),
+            "enclosures": self._extract_enclosures(entry),
+        }
+
+        # Add comments link if available
+        if entry.get("comments"):
+            metadata["comments_url"] = entry["comments"]
+
+        return ArticleData(
+            title=title,
+            url=link,
+            content=content,
+            excerpt=excerpt or None,
+            author=author,
+            published_at=published_at,
+            source_id=source.id,
+            domain_id=source.domain_id,
+            metadata=metadata,
+        )
+
+    async def process_feed(
+        self,
+        source: Source,
+        since: datetime | None = None,
+    ) -> tuple[list[ArticleData], FeedUpdate | None, FeedError | None]:
+        """
+        Main processing method for RSS feed updates.
+
+        Fetches, parses, and extracts articles from an RSS feed.
+        Handles errors and tracks update information.
+
+        Args:
+            source: Source with RSS URL
+            since: Optional cutoff date for delta updates
+
+        Returns:
+            Tuple of (articles list, feed update info, error)
+        """
+        if not source.rss_url:
+            error = FeedError(
+                message=f"Source {source.id} has no RSS URL",
+                error_type="configuration",
+                retryable=False,
+            )
+            return [], None, error
+
+        # Get cached ETag/Last-Modified for conditional request
+        etag = self._last_fetch_times.get(f"{source.rss_url}:etag")
+        last_modified = self._last_fetch_times.get(f"{source.rss_url}:modified")
+
+        # Fetch feed
+        feed_data, fetch_error = await self.fetch_feed(
+            source.rss_url,
+            etag=etag if isinstance(etag, str) else None,
+            last_modified=last_modified if isinstance(last_modified, str) else None,
+        )
+
+        if fetch_error:
+            return [], None, fetch_error
+
+        # Feed not modified
+        if feed_data is None:
+            self._logger.info(f"Feed unchanged: {source.rss_url}")
+            update = FeedUpdate(
+                feed_url=source.rss_url,
+                entry_count=0,
+                new_entries=0,
+            )
+            return [], update, None
+
+        try:
+            # Parse feed structure
+            parsed = self.parse_feed(feed_data)
+
+            # Extract articles
+            articles = self.extract_articles(parsed, source, since=since)
+
+            # Cache update info for next request
+            if parsed.get("etag"):
+                self._last_fetch_times[f"{source.rss_url}:etag"] = parsed["etag"]
+            if parsed.get("last_modified"):
+                self._last_fetch_times[f"{source.rss_url}:modified"] = parsed[
+                    "last_modified"
+                ]
+
+            # Create update info
+            update = FeedUpdate(
+                feed_url=source.rss_url,
+                entry_count=parsed.get("entry_count", 0),
+                new_entries=len(articles),
+                last_build_date=parsed.get("updated"),
+            )
+
+            self._logger.info(
+                f"Processed {source.rss_url}: {len(articles)} articles extracted"
+            )
+
+            return articles, update, None
+
+        except Exception as e:
+            error = FeedError(
+                message=f"Processing error: {str(e)}",
+                error_type="processing",
+                retryable=False,
+            )
+            return [], None, error
+
+    # Helper methods
+
+    def _extract_feed_title(self, feed_info: dict) -> str:
+        """Extract feed title."""
+        return feed_info.get("title") or "Untitled Feed"
+
+    def _extract_feed_link(self, feed_info: dict) -> str | None:
+        """Extract primary feed link."""
+        # Try direct link
+        if feed_info.get("link"):
+            return feed_info["link"]
+
+        # Try HTML link from links array
+        for link in feed_info.get("links", []):
+            if link.get("type", "").startswith("text/html"):
+                return link.get("href")
+
+        return None
+
+    def _extract_feed_author(self, feed_info: dict) -> str | None:
+        """Extract feed author."""
+        if hasattr(feed_info, "author_detail"):
+            return feed_info.author_detail.get("name")
+        return feed_info.get("author")
+
+    def _extract_feed_tags(self, feed_info: dict) -> list[str]:
+        """Extract feed categories/tags."""
+        tags = []
+        for tag in feed_info.get("tags", []):
+            if isinstance(tag, dict):
+                term = tag.get("term") or tag.get("label")
+                if term:
+                    tags.append(term)
+            elif isinstance(tag, str):
+                tags.append(tag)
+        return tags
+
+    def _parse_feed_date(self, feed_info: dict) -> datetime | None:
+        """Parse feed updated date."""
+        if feed_info.get("updated_parsed"):
+            try:
+                return datetime(*feed_info.updated_parsed[:6], tzinfo=UTC)
+            except (TypeError, ValueError):
+                pass
+        return None
+
+    def _parse_entry_date(self, entry: feedparser.FeedParserDict) -> datetime | None:
+        """Parse published date from entry."""
+        # Try published_parsed first
+        if entry.get("published_parsed"):
+            try:
+                return datetime(*entry.published_parsed[:6], tzinfo=UTC)
+            except (TypeError, ValueError):
+                pass
+
+        # Try updated_parsed
+        if entry.get("updated_parsed"):
+            try:
+                return datetime(*entry.updated_parsed[:6], tzinfo=UTC)
+            except (TypeError, ValueError):
+                pass
+
+        return None
+
+    def _extract_entry_content(self, entry: feedparser.FeedParserDict) -> str | None:
+        """Extract full content from entry."""
+        # Try content field (various types)
+        if hasattr(entry, "content") and entry.content:
+            for content in entry.content:
+                value = content.get("value", "")
+                if value:
+                    # Prefer HTML content
+                    if content.get("type") == "text/html":
+                        return value[: self.MAX_CONTENT_LENGTH]
+                    # Fallback to text content
+                    if content.get("type") == "text/plain":
+                        return value[: self.MAX_CONTENT_LENGTH]
+                    # Unspecified type - use it
+                    return value[: self.MAX_CONTENT_LENGTH]
+
+        # Fallback to summary
+        summary = entry.get("summary")
+        if summary:
+            return summary[: self.MAX_CONTENT_LENGTH]
+
+        # Fallback to description
+        description = entry.get("description")
+        if description:
+            return description[: self.MAX_CONTENT_LENGTH]
+
+        return None
+
+    def _extract_entry_author(self, entry: feedparser.FeedParserDict) -> str | None:
+        """Extract author from entry."""
+        # Try author_detail
+        if hasattr(entry, "author_detail"):
+            return entry.author_detail.get("name")
+
+        # Try author field
+        if entry.get("author"):
+            return entry.get("author")
+
+        # Try to extract from dc:creator
+        if hasattr(entry, "get"):
+            dc_creator = entry.get("dc_creator")
+            if dc_creator:
+                return dc_creator
+
+        return None
+
+    def _extract_tags(self, entry: feedparser.FeedParserDict) -> list[str]:
+        """Extract tags/categories from entry."""
+        tags = []
+
+        for tag in entry.get("tags", []):
+            if isinstance(tag, dict):
+                term = tag.get("term") or tag.get("label")
+                if term:
+                    tags.append(term)
+            elif isinstance(tag, str):
+                tags.append(tag)
+
+        return tags
+
+    def _extract_enclosures(self, entry: feedparser.FeedParserDict) -> list[dict[str, str]]:
+        """Extract media enclosures from entry."""
+        enclosures = []
+
+        for enclosure in entry.get("enclosures", []):
+            if isinstance(enclosure, dict):
+                enclosures.append(
+                    {
+                        "url": enclosure.get("href", ""),
+                        "type": enclosure.get("type", ""),
+                        "length": enclosure.get("length", ""),
+                    }
+                )
+
+        return enclosures
+
+    def _strip_html(self, html: str) -> str:
+        """Strip HTML tags from string."""
+        import re
+
+        # Remove HTML tags
+        clean = re.sub(r"<[^>]+>", "", html)
+        # Remove HTML entities
+        clean = re.sub(r"&[a-z]+;", " ", clean)
+        # Normalize whitespace
+        clean = re.sub(r"\s+", " ", clean)
+        return clean.strip()

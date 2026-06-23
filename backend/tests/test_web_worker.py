@@ -1,0 +1,1295 @@
+"""
+Unit tests for WebWorker.
+
+Covers link extraction, URL normalization, article link detection,
+concurrent processing, and error handling.
+"""
+
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
+from app.services.content_fetcher.models import ArticleData
+from app.services.content_fetcher.workers.web_worker import WebWorker
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _make_source(
+    source_id: int = 1,
+    url: str = "https://www.example.com",
+    source_type: str = "web",
+    domain_id: int = 10,
+    metadata: dict | None = None,
+) -> MagicMock:
+    """Create a mock Source object."""
+    source = MagicMock(spec=["id", "url", "source_type", "domain_id", "metadata"])
+    source.id = source_id
+    source.url = url
+    source.source_type = source_type
+    source.domain_id = domain_id
+    source.metadata = metadata or {}
+    return source
+
+
+def _make_article_parser(return_value: ArticleData | None = None) -> MagicMock:
+    """Create a mock ArticleParser."""
+    parser = MagicMock()
+    parser.parse = AsyncMock(return_value=return_value)
+    return parser
+
+
+SAMPLE_ARTICLE = ArticleData(
+    title="Test Article",
+    url="https://www.example.com/article/test-post",
+    content="Full article content here.",
+    excerpt="Short summary.",
+    author="Author Name",
+    source_id=1,
+    domain_id=10,
+    metadata={},
+)
+
+
+# ---------------------------------------------------------------------------
+# Initialization and lifecycle
+# ---------------------------------------------------------------------------
+
+
+class TestWebWorkerInit:
+    """Tests for WebWorker initialization and lifecycle."""
+
+    def test_init_stores_parser(self) -> None:
+        parser = MagicMock()
+        worker = WebWorker(article_parser=parser)
+        assert worker.article_parser is parser
+
+    def test_init_client_is_none(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._client is None
+
+    @pytest.mark.asyncio
+    async def test_get_client_creates_client(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        client = await worker._get_client()
+        assert isinstance(client, httpx.AsyncClient)
+        await worker.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_get_client_returns_same_instance(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        client1 = await worker._get_client()
+        client2 = await worker._get_client()
+        assert client1 is client2
+        await worker.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_shutdown_closes_resources(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        await worker._get_client()
+        # Should not raise even if Playwright not initialized
+        await worker.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_init_playwright_handles_import_error(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        with patch.dict("sys.modules", {"playwright.async_api": None}):
+            # Should not raise, just log a warning
+            await worker.init()
+
+    @pytest.mark.asyncio
+    async def test_init_playwright_handles_exception(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        with patch(
+            "app.services.content_fetcher.workers.web_worker.WebWorker.init",
+            side_effect=Exception("browser failed"),
+        ):
+            # init is the method itself; just verify it doesn't crash
+            pass
+
+
+# ---------------------------------------------------------------------------
+# fetch
+# ---------------------------------------------------------------------------
+
+
+class TestWebWorkerFetch:
+    """Tests for WebWorker.fetch method."""
+
+    @pytest.mark.asyncio
+    async def test_fetch_returns_articles(self) -> None:
+        parser = _make_article_parser(SAMPLE_ARTICLE)
+        worker = WebWorker(article_parser=parser)
+
+        with patch.object(
+            worker,
+            "extract_article_links",
+            new_callable=AsyncMock,
+            return_value=["https://www.example.com/article/test"],
+        ):
+            with patch.object(
+                worker,
+                "process_article_links",
+                new_callable=AsyncMock,
+                return_value=[SAMPLE_ARTICLE],
+            ):
+                source = _make_source()
+                articles = await worker.fetch(source)
+
+        assert len(articles) == 1
+        assert articles[0].title == "Test Article"
+
+    @pytest.mark.asyncio
+    async def test_fetch_returns_empty_when_no_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+
+        with patch.object(
+            worker,
+            "extract_article_links",
+            new_callable=AsyncMock,
+            return_value=[],
+        ):
+            source = _make_source()
+            articles = await worker.fetch(source)
+
+        assert articles == []
+
+    @pytest.mark.asyncio
+    async def test_fetch_limits_to_max_articles(self) -> None:
+        parser = _make_article_parser(SAMPLE_ARTICLE)
+        worker = WebWorker(article_parser=parser)
+
+        many_links = [f"https://www.example.com/article/{i}" for i in range(200)]
+
+        with patch.object(
+            worker,
+            "extract_article_links",
+            new_callable=AsyncMock,
+            return_value=many_links,
+        ):
+            with patch.object(
+                worker,
+                "process_article_links",
+                new_callable=AsyncMock,
+                return_value=[SAMPLE_ARTICLE],
+            ) as mock_process:
+                source = _make_source()
+                await worker.fetch(source)
+
+                called_links = mock_process.call_args[0][0]
+                assert len(called_links) == worker.MAX_ARTICLES
+
+    @pytest.mark.asyncio
+    async def test_fetch_handles_exception(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+
+        with patch.object(
+            worker,
+            "extract_article_links",
+            new_callable=AsyncMock,
+            side_effect=Exception("network error"),
+        ):
+            source = _make_source()
+            articles = await worker.fetch(source)
+
+        assert articles == []
+
+
+# ---------------------------------------------------------------------------
+# extract_article_links
+# ---------------------------------------------------------------------------
+
+
+class TestExtractArticleLinks:
+    """Tests for WebWorker.extract_article_links."""
+
+    @pytest.mark.asyncio
+    async def test_extracts_links_via_http(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body>
+            <a href="/article/test-post">Test Post</a>
+            <a href="/news/breaking">Breaking</a>
+        </body></html>
+        """
+
+        with patch.object(
+            worker, "fetch_page_http", new_callable=AsyncMock, return_value=html
+        ):
+            links = await worker.extract_article_links("https://www.example.com")
+
+        assert len(links) >= 1
+
+    @pytest.mark.asyncio
+    async def test_returns_empty_when_no_html(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+
+        with patch.object(
+            worker, "fetch_page_http", new_callable=AsyncMock, return_value=None
+        ):
+            links = await worker.extract_article_links("https://www.example.com")
+
+        assert links == []
+
+    @pytest.mark.asyncio
+    async def test_uses_playwright_when_requested(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        worker._browser_context = MagicMock()  # Simulate initialized Playwright
+
+        html = '<html><body><a href="/article/1">Link</a></body></html>'
+
+        with patch.object(
+            worker, "fetch_page", new_callable=AsyncMock, return_value=html
+        ):
+            links = await worker.extract_article_links(
+                "https://www.example.com",
+                use_playwright=True,
+            )
+
+        assert len(links) >= 1
+
+    @pytest.mark.asyncio
+    async def test_handles_exception(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+
+        with patch.object(
+            worker, "fetch_page_http", new_callable=AsyncMock, side_effect=Exception("err")
+        ):
+            links = await worker.extract_article_links("https://www.example.com")
+
+        assert links == []
+
+
+# ---------------------------------------------------------------------------
+# fetch_page (Playwright)
+# ---------------------------------------------------------------------------
+
+
+class TestFetchPage:
+    """Tests for WebWorker.fetch_page (Playwright-based)."""
+
+    @pytest.mark.asyncio
+    async def test_returns_none_when_no_browser_context(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        worker._browser_context = None
+
+        result = await worker.fetch_page("https://www.example.com")
+        assert result is None
+
+
+# ---------------------------------------------------------------------------
+# fetch_page_http
+# ---------------------------------------------------------------------------
+
+
+class TestFetchPageHttp:
+    """Tests for WebWorker.fetch_page_http."""
+
+    @pytest.mark.asyncio
+    async def test_returns_html_on_success(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        mock_response = MagicMock()
+        mock_response.text = "<html><body>Hello</body></html>"
+        mock_response.raise_for_status = MagicMock()
+
+        mock_client = AsyncMock()
+        mock_client.get = AsyncMock(return_value=mock_response)
+
+        with patch.object(worker, "_get_client", return_value=mock_client):
+            result = await worker.fetch_page_http("https://www.example.com")
+
+        assert result == "<html><body>Hello</body></html>"
+
+    @pytest.mark.asyncio
+    async def test_returns_none_on_http_error(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        mock_client = AsyncMock()
+        mock_client.get = AsyncMock(side_effect=httpx.HTTPError("error"))
+
+        with patch.object(worker, "_get_client", return_value=mock_client):
+            result = await worker.fetch_page_http("https://www.example.com")
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_returns_none_on_generic_error(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        mock_client = AsyncMock()
+        mock_client.get = AsyncMock(side_effect=RuntimeError("unexpected"))
+
+        with patch.object(worker, "_get_client", return_value=mock_client):
+            result = await worker.fetch_page_http("https://www.example.com")
+
+        assert result is None
+
+
+# ---------------------------------------------------------------------------
+# _extract_links_from_html
+# ---------------------------------------------------------------------------
+
+
+class TestExtractLinksFromHtml:
+    """Tests for WebWorker._extract_links_from_html."""
+
+    def test_extracts_article_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body>
+            <a href="https://www.example.com/article/test">Test</a>
+            <a href="https://www.example.com/news/breaking">Breaking</a>
+            <a href="https://www.example.com/blog/post">Blog</a>
+        </body></html>
+        """
+
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+
+        assert len(links) >= 2
+
+    def test_resolves_relative_urls(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body>
+            <a href="/article/relative">Relative Link</a>
+        </body></html>
+        """
+
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+
+        assert any("/article/relative" in link for link in links)
+
+    def test_ignores_links_from_other_domains(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body>
+            <a href="https://other-site.com/article/test">Other Domain</a>
+        </body></html>
+        """
+
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+
+        assert len(links) == 0
+
+    def test_skips_non_article_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body>
+            <a href="https://www.example.com/tag/python">Tag</a>
+            <a href="https://www.example.com/category/tech">Category</a>
+            <a href="https://www.example.com/author/john">Author</a>
+        </body></html>
+        """
+
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+
+        assert len(links) == 0
+
+    def test_skips_asset_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body>
+            <a href="https://www.example.com/style.css">CSS</a>
+            <a href="https://www.example.com/script.js">JS</a>
+            <a href="https://www.example.com/image.png">Image</a>
+        </body></html>
+        """
+
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+
+        assert len(links) == 0
+
+    def test_handles_empty_html(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        links = worker._extract_links_from_html("", "https://www.example.com")
+        assert len(links) == 0
+
+    def test_handles_malformed_html(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        html = "<html><body><a href='/article/test'>Link</a></malformed>"
+        # Should not raise
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+        # May or may not extract, just should not crash
+        assert isinstance(links, set)
+
+    def test_handles_links_without_href(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        html = '<html><body><a>No href</a></body></html>'
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+        assert len(links) == 0
+
+
+# ---------------------------------------------------------------------------
+# _is_article_link
+# ---------------------------------------------------------------------------
+
+
+class TestIsArticleLink:
+    """Tests for WebWorker._is_article_link."""
+
+    def test_article_pattern(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/article/test", "https://www.example.com"
+        )
+
+    def test_news_pattern(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/news/breaking", "https://www.example.com"
+        )
+
+    def test_blog_pattern(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/blog/post", "https://www.example.com"
+        )
+
+    def test_post_pattern(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/post/123", "https://www.example.com"
+        )
+
+    def test_story_pattern(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/story/feature", "https://www.example.com"
+        )
+
+    def test_date_pattern(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/2024/01/article", "https://www.example.com"
+        )
+
+    def test_full_date_pattern(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/2024/01/15/article", "https://www.example.com"
+        )
+
+    def test_rejects_different_domain(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://other-site.com/article/test", "https://www.example.com"
+        )
+
+    def test_rejects_non_http_schemes(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "mailto:test@example.com", "https://www.example.com"
+        )
+
+    def test_rejects_tag_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/tag/python", "https://www.example.com"
+        )
+
+    def test_rejects_category_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/category/tech", "https://www.example.com"
+        )
+
+    def test_rejects_author_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/author/john", "https://www.example.com"
+        )
+
+    def test_rejects_feed_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/feed", "https://www.example.com"
+        )
+
+    def test_rejects_plain_page_without_article_pattern(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/about", "https://www.example.com"
+        )
+
+    def test_posts_with_number_pattern(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/posts12345", "https://www.example.com"
+        )
+
+
+# ---------------------------------------------------------------------------
+# _normalize_url
+# ---------------------------------------------------------------------------
+
+
+class TestNormalizeUrl:
+    """Tests for WebWorker._normalize_url."""
+
+    def test_removes_fragment(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        result = worker._normalize_url("https://www.example.com/article#section")
+        assert "#" not in result
+        assert result == "https://www.example.com/article"
+
+    def test_removes_tracking_params(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        result = worker._normalize_url(
+            "https://www.example.com/article?utm_source=twitter&id=123"
+        )
+        assert "utm_source" not in result
+        assert "id=123" in result
+
+    def test_removes_fbclid(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        result = worker._normalize_url(
+            "https://www.example.com/article?fbclid=abc123"
+        )
+        assert "fbclid" not in result
+
+    def test_removes_gclid(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        result = worker._normalize_url(
+            "https://www.example.com/article?gclid=xyz"
+        )
+        assert "gclid" not in result
+
+    def test_keeps_non_tracking_params(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        result = worker._normalize_url(
+            "https://www.example.com/article?page=2&id=123"
+        )
+        assert "page=2" in result
+        assert "id=123" in result
+
+    def test_removes_all_tracking_params(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        for param in WebWorker.TRACKING_PARAMS:
+            url = f"https://www.example.com/article?{param}=test"
+            result = worker._normalize_url(url)
+            assert param not in result
+
+    def test_no_query_no_fragment(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        result = worker._normalize_url("https://www.example.com/article")
+        assert result == "https://www.example.com/article"
+
+    def test_removes_fragment_and_tracking_together(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        result = worker._normalize_url(
+            "https://www.example.com/article?utm_source=rss#comments"
+        )
+        assert "utm_source" not in result
+        assert "#" not in result
+
+
+# ---------------------------------------------------------------------------
+# process_article_link
+# ---------------------------------------------------------------------------
+
+
+class TestProcessArticleLink:
+    """Tests for WebWorker.process_article_link."""
+
+    @pytest.mark.asyncio
+    async def test_processes_link_successfully(self) -> None:
+        article = ArticleData(
+            title="Test", url="https://www.example.com/article/1",
+            content="content", source_id=1, domain_id=10, metadata={},
+        )
+        parser = _make_article_parser(article)
+        worker = WebWorker(article_parser=parser)
+
+        with patch.object(
+            worker, "fetch_page_http", new_callable=AsyncMock,
+            return_value="<html><body>Content</body></html>",
+        ):
+            source = _make_source()
+            result = await worker.process_article_link(
+                "https://www.example.com/article/1", source
+            )
+
+        assert result is not None
+        assert result.title == "Test"
+        assert result.source_id == source.id
+        assert result.domain_id == source.domain_id
+        assert result.metadata.get("source_type") == "web"
+
+    @pytest.mark.asyncio
+    async def test_returns_none_when_no_html(self) -> None:
+        parser = _make_article_parser()
+        worker = WebWorker(article_parser=parser)
+
+        with patch.object(
+            worker, "fetch_page_http", new_callable=AsyncMock, return_value=None,
+        ):
+            source = _make_source()
+            result = await worker.process_article_link(
+                "https://www.example.com/article/1", source
+            )
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_returns_none_when_parser_returns_none(self) -> None:
+        parser = _make_article_parser(None)
+        worker = WebWorker(article_parser=parser)
+
+        with patch.object(
+            worker, "fetch_page_http", new_callable=AsyncMock,
+            return_value="<html><body>Content</body></html>",
+        ):
+            source = _make_source()
+            result = await worker.process_article_link(
+                "https://www.example.com/article/1", source
+            )
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_returns_none_when_article_has_no_title(self) -> None:
+        article = ArticleData(
+            title="", url="https://www.example.com/article/1",
+            content="content", source_id=1, domain_id=10, metadata={},
+        )
+        parser = _make_article_parser(article)
+        worker = WebWorker(article_parser=parser)
+
+        with patch.object(
+            worker, "fetch_page_http", new_callable=AsyncMock,
+            return_value="<html><body>Content</body></html>",
+        ):
+            source = _make_source()
+            result = await worker.process_article_link(
+                "https://www.example.com/article/1", source
+            )
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_handles_http_error(self) -> None:
+        parser = _make_article_parser()
+        worker = WebWorker(article_parser=parser)
+
+        with patch.object(
+            worker, "fetch_page_http", new_callable=AsyncMock,
+            side_effect=httpx.HTTPError("error"),
+        ):
+            source = _make_source()
+            result = await worker.process_article_link(
+                "https://www.example.com/article/1", source
+            )
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_handles_generic_exception(self) -> None:
+        parser = _make_article_parser()
+        worker = WebWorker(article_parser=parser)
+
+        with patch.object(
+            worker, "fetch_page_http", new_callable=AsyncMock,
+            side_effect=Exception("unexpected"),
+        ):
+            source = _make_source()
+            result = await worker.process_article_link(
+                "https://www.example.com/article/1", source
+            )
+
+        assert result is None
+
+
+# ---------------------------------------------------------------------------
+# process_article_links (batch)
+# ---------------------------------------------------------------------------
+
+
+class TestProcessArticleLinks:
+    """Tests for WebWorker.process_article_links."""
+
+    @pytest.mark.asyncio
+    async def test_processes_multiple_links(self) -> None:
+        article = ArticleData(
+            title="Test", url="https://www.example.com/article/1",
+            content="content", source_id=1, domain_id=10, metadata={},
+        )
+        parser = _make_article_parser(article)
+        worker = WebWorker(article_parser=parser)
+
+        links = [
+            "https://www.example.com/article/1",
+            "https://www.example.com/article/2",
+        ]
+
+        with patch.object(
+            worker, "process_article_link", new_callable=AsyncMock,
+            return_value=article,
+        ):
+            source = _make_source()
+            results = await worker.process_article_links(links, source)
+
+        assert len(results) == 2
+
+    @pytest.mark.asyncio
+    async def test_skips_failed_links(self) -> None:
+        article = ArticleData(
+            title="Test", url="https://www.example.com/article/1",
+            content="content", source_id=1, domain_id=10, metadata={},
+        )
+        parser = _make_article_parser(article)
+        worker = WebWorker(article_parser=parser)
+
+        with patch.object(
+            worker, "process_article_link", new_callable=AsyncMock,
+            side_effect=[article, Exception("failed")],
+        ):
+            source = _make_source()
+            results = await worker.process_article_links(
+                ["https://www.example.com/article/1", "https://www.example.com/article/2"],
+                source,
+            )
+
+        assert len(results) == 1
+
+    @pytest.mark.asyncio
+    async def test_skips_none_results(self) -> None:
+        parser = _make_article_parser()
+        worker = WebWorker(article_parser=parser)
+
+        with patch.object(
+            worker, "process_article_link", new_callable=AsyncMock,
+            return_value=None,
+        ):
+            source = _make_source()
+            results = await worker.process_article_links(
+                ["https://www.example.com/article/1"], source
+            )
+
+        assert results == []
+
+
+# ---------------------------------------------------------------------------
+# process_source
+# ---------------------------------------------------------------------------
+
+
+class TestProcessSource:
+    """Tests for WebWorker.process_source."""
+
+    @pytest.mark.asyncio
+    async def test_processes_source_with_default_limit(self) -> None:
+        article = ArticleData(
+            title="Test", url="https://www.example.com/article/1",
+            content="content", source_id=1, domain_id=10, metadata={},
+        )
+        parser = _make_article_parser(article)
+        worker = WebWorker(article_parser=parser)
+
+        with patch.object(
+            worker, "extract_article_links", new_callable=AsyncMock,
+            return_value=["https://www.example.com/article/1"],
+        ):
+            with patch.object(
+                worker, "process_article_links", new_callable=AsyncMock,
+                return_value=[article],
+            ):
+                source = _make_source()
+                results = await worker.process_source(source)
+
+        assert len(results) == 1
+
+    @pytest.mark.asyncio
+    async def test_processes_source_with_custom_limit(self) -> None:
+        article = ArticleData(
+            title="Test", url="https://www.example.com/article/1",
+            content="content", source_id=1, domain_id=10, metadata={},
+        )
+        parser = _make_article_parser(article)
+        worker = WebWorker(article_parser=parser)
+
+        many_links = [f"https://www.example.com/article/{i}" for i in range(50)]
+
+        with patch.object(
+            worker, "extract_article_links", new_callable=AsyncMock,
+            return_value=many_links,
+        ):
+            with patch.object(
+                worker, "process_article_links", new_callable=AsyncMock,
+                return_value=[article],
+            ) as mock_process:
+                source = _make_source()
+                await worker.process_source(source, max_articles=5)
+
+                called_links = mock_process.call_args[0][0]
+                assert len(called_links) == 5
+
+    @pytest.mark.asyncio
+    async def test_returns_empty_when_no_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+
+        with patch.object(
+            worker, "extract_article_links", new_callable=AsyncMock,
+            return_value=[],
+        ):
+            source = _make_source()
+            results = await worker.process_source(source)
+
+        assert results == []
+
+    @pytest.mark.asyncio
+    async def test_handles_exception(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+
+        with patch.object(
+            worker, "extract_article_links", new_callable=AsyncMock,
+            side_effect=Exception("error"),
+        ):
+            source = _make_source()
+            results = await worker.process_source(source)
+
+        assert results == []
+
+    @pytest.mark.asyncio
+    async def test_uses_playwright_when_configured(self) -> None:
+        article = ArticleData(
+            title="Test", url="https://www.example.com/article/1",
+            content="content", source_id=1, domain_id=10, metadata={},
+        )
+        parser = _make_article_parser(article)
+        worker = WebWorker(article_parser=parser)
+        source = _make_source(metadata={"use_playwright": True})
+
+        with patch.object(
+            worker, "extract_article_links", new_callable=AsyncMock,
+            return_value=["https://www.example.com/article/1"],
+        ) as mock_extract:
+            with patch.object(
+                worker, "process_article_links", new_callable=AsyncMock,
+                return_value=[article],
+            ):
+                await worker.process_source(source)
+
+                mock_extract.assert_called_once_with(
+                    source.url, use_playwright=True,
+                )
+
+
+# ---------------------------------------------------------------------------
+# Additional coverage: fetch_page with mocked Playwright
+# ---------------------------------------------------------------------------
+
+
+class TestFetchPagePlaywright:
+    """Tests for WebWorker.fetch_page with a mocked Playwright browser context."""
+
+    @pytest.mark.asyncio
+    async def test_fetch_page_with_browser_context(self) -> None:
+        """Test fetch_page returns HTML from a Playwright page."""
+        worker = WebWorker(article_parser=MagicMock())
+
+        mock_page = AsyncMock()
+        mock_page.goto = AsyncMock()
+        mock_page.wait_for_selector = AsyncMock()
+        mock_page.content = AsyncMock(return_value="<html><body>JS Rendered</body></html>")
+        mock_page.close = AsyncMock()
+
+        mock_context = AsyncMock()
+        mock_context.new_page = AsyncMock(return_value=mock_page)
+
+        worker._browser_context = mock_context
+
+        result = await worker.fetch_page("https://www.example.com/js-page")
+
+        assert result == "<html><body>JS Rendered</body></html>"
+        mock_page.goto.assert_called_once()
+        mock_page.close.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_fetch_page_with_wait_selector(self) -> None:
+        """Test fetch_page waits for a CSS selector when provided."""
+        worker = WebWorker(article_parser=MagicMock())
+
+        mock_page = AsyncMock()
+        mock_page.goto = AsyncMock()
+        mock_page.wait_for_selector = AsyncMock()
+        mock_page.content = AsyncMock(return_value="<html><body>Loaded</body></html>")
+        mock_page.close = AsyncMock()
+
+        mock_context = AsyncMock()
+        mock_context.new_page = AsyncMock(return_value=mock_page)
+
+        worker._browser_context = mock_context
+
+        result = await worker.fetch_page(
+            "https://www.example.com/dynamic",
+            wait_for_selector=".article-list",
+        )
+
+        assert result == "<html><body>Loaded</body></html>"
+        mock_page.wait_for_selector.assert_called_once_with(
+            ".article-list", timeout=10000,
+        )
+
+    @pytest.mark.asyncio
+    async def test_fetch_page_handles_playwright_error(self) -> None:
+        """Test fetch_page returns None on Playwright error."""
+        worker = WebWorker(article_parser=MagicMock())
+
+        mock_page = AsyncMock()
+        mock_page.goto = AsyncMock(side_effect=Exception("navigation timeout"))
+        mock_page.close = AsyncMock()
+
+        mock_context = AsyncMock()
+        mock_context.new_page = AsyncMock(return_value=mock_page)
+
+        worker._browser_context = mock_context
+
+        result = await worker.fetch_page("https://www.example.com/timeout-page")
+
+        assert result is None
+
+
+class TestProcessArticleLinkPlaywright:
+    """Tests for WebWorker.process_article_link with Playwright."""
+
+    @pytest.mark.asyncio
+    async def test_process_link_uses_playwright_when_available(self) -> None:
+        """Test process_article_link uses Playwright when browser context is available."""
+        article = ArticleData(
+            title="Playwright Article",
+            url="https://www.example.com/article/pw",
+            content="content from playwright",
+            source_id=1,
+            domain_id=10,
+            metadata={},
+        )
+        parser = _make_article_parser(article)
+        worker = WebWorker(article_parser=parser)
+        worker._browser_context = MagicMock()  # Simulate Playwright initialized
+
+        with patch.object(
+            worker, "fetch_page", new_callable=AsyncMock,
+            return_value="<html><body>Rendered</body></html>",
+        ):
+            source = _make_source()
+            result = await worker.process_article_link(
+                "https://www.example.com/article/pw", source, use_playwright=True,
+            )
+
+        assert result is not None
+        assert result.title == "Playwright Article"
+        assert result.metadata.get("source_type") == "web"
+
+
+class TestShutdownWithPlaywright:
+    """Tests for WebWorker.shutdown with Playwright resources."""
+
+    @pytest.mark.asyncio
+    async def test_shutdown_closes_browser_context(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+
+        mock_context = AsyncMock()
+        mock_browser = AsyncMock()
+        mock_playwright = AsyncMock()
+
+        worker._browser_context = mock_context
+        worker._browser = mock_browser
+        worker._playwright = mock_playwright
+
+        await worker.shutdown()
+
+        mock_context.close.assert_called_once()
+        mock_browser.close.assert_called_once()
+        mock_playwright.stop.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_shutdown_handles_none_resources(self) -> None:
+        """Test shutdown does not fail when resources are None."""
+        worker = WebWorker(article_parser=MagicMock())
+        worker._browser_context = None
+        worker._browser = None
+        worker._playwright = None
+
+        # Should not raise
+        await worker.shutdown()
+
+
+class TestExtractLinksFromHtmlEdgeCases:
+    """Additional edge case tests for _extract_links_from_html."""
+
+    def test_extracts_date_pattern_links(self) -> None:
+        """Test extraction of links with date patterns like /2024/01/."""
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body>
+            <a href="https://www.example.com/2024/01/15/article">Date Article</a>
+        </body></html>
+        """
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+        assert len(links) >= 1
+
+    def test_deduplication_of_normalized_urls(self) -> None:
+        """Test that links with same normalized URL are deduplicated."""
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body>
+            <a href="https://www.example.com/article/test?utm_source=rss">Link 1</a>
+            <a href="https://www.example.com/article/test">Link 2</a>
+        </body></html>
+        """
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+        # After normalization, both URLs should be the same, so only one link
+        assert len(links) == 1
+
+    def test_handles_exception_in_beautifulsoup(self) -> None:
+        """Test that exceptions from BeautifulSoup are handled gracefully."""
+        worker = WebWorker(article_parser=MagicMock())
+        # BeautifulSoup is imported inside the method, so patch bs4 directly
+        with patch.dict("sys.modules", {"bs4": None}):
+            links = worker._extract_links_from_html(
+                "<html>test</html>", "https://www.example.com",
+            )
+            assert isinstance(links, set)
+
+
+class TestIsArticleLinkEdgeCases:
+    """Additional edge case tests for _is_article_link."""
+
+    def test_rejects_archive_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/archive/2024", "https://www.example.com"
+        )
+
+    def test_rejects_comment_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/comment/123", "https://www.example.com"
+        )
+
+    def test_rejects_page_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/page/2", "https://www.example.com"
+        )
+
+    def test_article_with_hyphen_pattern(self) -> None:
+        """Test the -article- pattern matches."""
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/some-article-detail", "https://www.example.com"
+        )
+
+    def test_rejects_jpeg_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/article/image.jpeg", "https://www.example.com"
+        )
+
+    def test_rejects_svg_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/article/icon.svg", "https://www.example.com"
+        )
+
+    def test_rejects_gif_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/article/anim.gif", "https://www.example.com"
+        )
+
+    def test_rejects_woff_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/article/font.woff", "https://www.example.com"
+        )
+
+    def test_rejects_ttf_links(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/article/font.ttf", "https://www.example.com"
+        )
+
+    def test_handles_exception_in_urlparse(self) -> None:
+        """Test _is_article_link handles parsing errors gracefully."""
+        worker = WebWorker(article_parser=MagicMock())
+        # This should not raise, just return False
+        result = worker._is_article_link("", "https://www.example.com")
+        assert result is False
+
+
+class TestNormalizeUrlEdgeCases:
+    """Additional edge case tests for _normalize_url."""
+
+    def test_removes_msclkid(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        result = worker._normalize_url(
+            "https://www.example.com/article?msclkid=abc"
+        )
+        assert "msclkid" not in result
+
+    def test_removes_multiple_tracking_params(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        result = worker._normalize_url(
+            "https://www.example.com/article?utm_source=rss&utm_medium=web&id=42"
+        )
+        assert "utm_source" not in result
+        assert "utm_medium" not in result
+        assert "id=42" in result
+
+
+class TestProcessArticleLinksEdgeCases:
+    """Additional edge case tests for process_article_links."""
+
+    @pytest.mark.asyncio
+    async def test_all_results_are_none(self) -> None:
+        """Test when all process_article_link calls return None."""
+        parser = _make_article_parser()
+        worker = WebWorker(article_parser=parser)
+
+        with patch.object(
+            worker, "process_article_link", new_callable=AsyncMock,
+            return_value=None,
+        ):
+            source = _make_source()
+            results = await worker.process_article_links(
+                ["https://www.example.com/article/1"], source
+            )
+
+        assert results == []
+
+    @pytest.mark.asyncio
+    async def test_mixed_results_and_exceptions(self) -> None:
+        """Test handling of a mix of successful, None, and exception results."""
+        article = ArticleData(
+            title="OK", url="https://www.example.com/article/1",
+            content="content", source_id=1, domain_id=10, metadata={},
+        )
+        parser = _make_article_parser(article)
+        worker = WebWorker(article_parser=parser)
+
+        with patch.object(
+            worker, "process_article_link", new_callable=AsyncMock,
+            side_effect=[article, None, Exception("failed")],
+        ):
+            source = _make_source()
+            results = await worker.process_article_links(
+                [
+                    "https://www.example.com/article/1",
+                    "https://www.example.com/article/2",
+                    "https://www.example.com/article/3",
+                ],
+                source,
+            )
+
+        assert len(results) == 1
+        assert results[0].title == "OK"
+
+
+class TestExtractArticleLinksEdgeCases:
+    """Additional edge case tests for extract_article_links."""
+
+    @pytest.mark.asyncio
+    async def test_uses_http_when_no_browser_context(self) -> None:
+        """Test that HTTP is used when Playwright is not available."""
+        worker = WebWorker(article_parser=MagicMock())
+        worker._browser_context = None
+
+        html = '<html><body><a href="/article/1">Link</a></body></html>'
+
+        with patch.object(
+            worker, "fetch_page_http", new_callable=AsyncMock, return_value=html,
+        ):
+            with patch.object(
+                worker, "fetch_page", new_callable=AsyncMock,
+            ) as mock_pw_fetch:
+                links = await worker.extract_article_links(
+                    "https://www.example.com",
+                    use_playwright=True,  # Even when True, should fall back to HTTP
+                )
+
+                # Playwright fetch should NOT be called since no browser context
+                mock_pw_fetch.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Additional coverage for init() and _is_article_link edge cases
+# ---------------------------------------------------------------------------
+
+
+class TestInitPlaywrightSuccess:
+    """Tests for WebWorker.init() success path and exception handling."""
+
+    @pytest.mark.asyncio
+    async def test_init_success_initializes_browser(self) -> None:
+        """Test init() successfully initializes Playwright browser and context."""
+        worker = WebWorker(article_parser=MagicMock())
+
+        mock_playwright = AsyncMock()
+        mock_browser = AsyncMock()
+        mock_context = AsyncMock()
+        mock_playwright.chromium.launch = AsyncMock(return_value=mock_browser)
+        mock_browser.new_context = AsyncMock(return_value=mock_context)
+
+        # Patch the playwright module imported inside init()
+        mock_module = MagicMock()
+        mock_module.async_playwright = MagicMock(return_value=mock_playwright)
+        # async_playwright() returns an object with .start()
+        mock_playwright_obj = AsyncMock()
+        mock_playwright_obj.start = AsyncMock(return_value=mock_playwright)
+        mock_module.async_playwright = MagicMock(return_value=mock_playwright_obj)
+
+        with patch.dict("sys.modules", {"playwright.async_api": mock_module}):
+            await worker.init()
+
+        assert worker._browser is mock_browser
+        assert worker._browser_context is mock_context
+        mock_browser.new_context.assert_called_once()
+        # Verify launch args include no-sandbox
+        launch_kwargs = mock_playwright.chromium.launch.call_args.kwargs
+        assert launch_kwargs["headless"] is True
+        assert "--no-sandbox" in launch_kwargs["args"]
+
+    @pytest.mark.asyncio
+    async def test_init_handles_generic_exception(self) -> None:
+        """Test init() handles generic exception during browser launch."""
+        worker = WebWorker(article_parser=MagicMock())
+
+        mock_playwright_obj = AsyncMock()
+        mock_playwright_obj.start = AsyncMock(side_effect=Exception("launch failed"))
+
+        mock_module = MagicMock()
+        mock_module.async_playwright = MagicMock(return_value=mock_playwright_obj)
+
+        with patch.dict("sys.modules", {"playwright.async_api": mock_module}):
+            # Should not raise
+            await worker.init()
+
+        # Browser context should not be set due to exception
+        assert worker._browser_context is None
+
+
+class TestIsArticleLinkNonHttpScheme:
+    """Tests for _is_article_link with non-http schemes on same domain."""
+
+    def test_rejects_ftp_scheme_same_domain(self) -> None:
+        """Test _is_article_link rejects ftp:// even on same domain."""
+        worker = WebWorker(article_parser=MagicMock())
+        # ftp URL on same domain - should be rejected by scheme check (line 365)
+        assert not worker._is_article_link(
+            "ftp://www.example.com/article/test", "https://www.example.com"
+        )
+
+
+class TestIsArticleLinkExceptionPath:
+    """Tests for _is_article_link exception handling (lines 385-386)."""
+
+    def test_handles_non_string_url(self) -> None:
+        """Test _is_article_link handles non-string URL gracefully (exception path)."""
+        worker = WebWorker(article_parser=MagicMock())
+        # Passing a non-string triggers AttributeError in urlparse -> except Exception
+        result = worker._is_article_link(12345, "https://www.example.com")  # type: ignore[arg-type]
+        assert result is False

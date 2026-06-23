@@ -1,0 +1,454 @@
+"""
+Celery tasks for source discovery and validation.
+
+These tasks handle:
+- Discovering new sources using various strategies
+- Validating discovered sources
+- Evaluating source quality
+"""
+import asyncio
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import and_, select
+
+from app.db.base import get_db_context
+from app.models.domain import Domain
+from app.models.source import Source
+from app.models.source_discovery import SourceDiscovery
+from app.tasks.celery_app import celery_app
+from app.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+@celery_app.task(
+    name="app.tasks.discovery_tasks.discover_sources_task",
+)
+def discover_sources_task(
+    domain_id: int | None = None,
+    strategies: list[str] | None = None,
+) -> dict[str, Any]:
+    """
+    Discover new information sources using configured strategies.
+
+    Args:
+        domain_id: Optional domain ID to focus discovery
+        strategies: Optional list of strategy names to use
+
+    Returns:
+        Dictionary with discovery results
+    """
+    try:
+        return asyncio.run(_discover_sources_async(domain_id, strategies))
+    except Exception as e:
+        logger.error(f"Error in discover_sources_task: {e}", exc_info=True)
+        return {
+            "success": False,
+            "error": str(e),
+            "sources_found": 0,
+            "sources_validated": 0,
+        }
+
+
+async def _discover_sources_async(
+    domain_id: int | None = None,
+    strategies: list[str] | None = None,
+) -> dict[str, Any]:
+    """
+    Async implementation of source discovery.
+
+    Args:
+        domain_id: Optional domain ID
+        strategies: Optional list of strategy names
+
+    Returns:
+        Dictionary with discovery results
+    """
+    from app.services.source_discovery.discoverer import SourceDiscoverer
+
+    async with get_db_context() as db:
+        # Get domain config if provided
+        if domain_id:
+            result = await db.execute(
+                select(Domain).where(Domain.id == domain_id)
+            )
+            domain = result.scalar_one_or_none()
+            if domain:
+                pass
+
+        # Initialize discoverer
+        config = {}
+        # Add API credentials if available
+        from app.core.config import settings
+        if hasattr(settings, 'google_api_key'):
+            config['google_api_key'] = settings.google_api_key
+        if hasattr(settings, 'google_search_engine_id'):
+            config['google_search_engine_id'] = settings.google_search_engine_id
+
+        discoverer = SourceDiscoverer(session=db, config=config)
+
+        try:
+            # Run discovery
+            stats = await discoverer.discover(
+                domain_id=domain_id,
+                strategies=strategies,
+            )
+
+            await db.commit()
+
+            logger.info(f"Discovery completed: {stats.to_dict()}")
+
+            return {
+                "success": True,
+                "sources_found": stats.total_processed,
+                "new_discoveries": stats.new_discoveries,
+                "updated_discoveries": stats.updated_discoveries,
+                "skipped_duplicates": stats.skipped_duplicates,
+                "validation_failed": stats.validation_failed,
+                "errors": stats.errors,
+                "strategy_counts": stats.strategy_counts,
+            }
+
+        finally:
+            await discoverer.close()
+
+
+@celery_app.task(
+    name="app.tasks.discovery_tasks.validate_sources_task",
+)
+def validate_sources_task(discovery_ids: list[int] | None = None) -> dict[str, Any]:
+    """
+    Validate discovered sources.
+
+    Args:
+        discovery_ids: Optional list of discovery IDs to validate.
+                      If None, validates all pending discoveries.
+
+    Returns:
+        Dictionary with validation results
+    """
+    try:
+        return asyncio.run(_validate_sources_async(discovery_ids))
+    except Exception as e:
+        logger.error(f"Error in validate_sources_task: {e}", exc_info=True)
+        return {
+            "success": False,
+            "error": str(e),
+            "validated": 0,
+            "failed": 0,
+        }
+
+
+async def _validate_sources_async(
+    discovery_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    """
+    Async implementation of source validation.
+
+    Args:
+        discovery_ids: Optional list of discovery IDs
+
+    Returns:
+        Dictionary with validation results
+    """
+    from app.services.source_discovery.validators import ContentValidator, URLValidator
+
+    async with get_db_context() as db:
+        # Build query
+        query = select(SourceDiscovery).where(
+            and_(
+                SourceDiscovery.is_validated.is_not(True),
+                SourceDiscovery.is_promoted.is_not(True),
+            )
+        )
+
+        if discovery_ids:
+            query = query.where(SourceDiscovery.id.in_(discovery_ids))
+
+        result = await db.execute(query)
+        discoveries = result.scalars().all()
+
+        if not discoveries:
+            return {
+                "success": True,
+                "validated": 0,
+                "failed": 0,
+                "message": "No discoveries to validate",
+            }
+
+        validated = 0
+        failed = 0
+
+        url_validator = URLValidator()
+        content_validator = ContentValidator()
+
+        for discovery in discoveries:
+            try:
+                # Validate URL
+                url_result = await url_validator.validate(discovery.url)
+
+                if not url_result.is_valid:
+                    discovery.mark_rejected(f"URL validation failed: {url_result.reason}")
+                    failed += 1
+                    continue
+
+                # Validate RSS feed if available
+                if discovery.rss_url:
+                    feed_result = await content_validator.validate_feed(discovery.rss_url)
+
+                    if not feed_result.is_valid:
+                        discovery.mark_rejected(f"Feed validation failed: {feed_result.error}")
+                        failed += 1
+                        continue
+
+                    # Update metadata from feed
+                    if feed_result.feed_info:
+                        discovery.name = feed_result.feed_info.get("title", discovery.name)
+                        discovery.description = feed_result.feed_info.get("description", discovery.description)
+
+                # Mark as validated
+                discovery.is_validated = True
+                discovery.last_checked = datetime.now(UTC)
+                validated += 1
+
+            except Exception as e:
+                logger.error(f"Error validating discovery {discovery.id}: {e}")
+                failed += 1
+
+        await db.commit()
+
+        return {
+            "success": True,
+            "validated": validated,
+            "failed": failed,
+            "total": len(discoveries),
+        }
+
+
+@celery_app.task(
+    name="app.tasks.discovery_tasks.evaluate_sources_task",
+)
+def evaluate_sources_task(
+    domain_id: int | None = None,
+    source_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    """
+    Evaluate quality of existing sources.
+
+    Args:
+        domain_id: Optional domain ID to filter sources
+        source_ids: Optional list of specific source IDs to evaluate
+
+    Returns:
+        Dictionary with evaluation results
+    """
+    try:
+        return asyncio.run(_evaluate_sources_async(domain_id, source_ids))
+    except Exception as e:
+        logger.error(f"Error in evaluate_sources_task: {e}", exc_info=True)
+        return {
+            "success": False,
+            "error": str(e),
+            "evaluated": 0,
+        }
+
+
+async def _evaluate_sources_async(
+    domain_id: int | None = None,
+    source_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    """
+    Async implementation of source evaluation.
+
+    Args:
+        domain_id: Optional domain ID
+        source_ids: Optional list of source IDs
+
+    Returns:
+        Dictionary with evaluation results
+    """
+    from app.services.source_management.services.source_service import SourceService
+
+    async with get_db_context() as db:
+        # Build query
+        query = select(Source).where(
+            and_(
+                Source.is_active,
+                Source.status == "active",
+            )
+        )
+
+        if domain_id:
+            query = query.where(Source.domain_id == domain_id)
+
+        if source_ids:
+            query = query.where(Source.id.in_(source_ids))
+
+        result = await db.execute(query)
+        sources = result.scalars().all()
+
+        if not sources:
+            return {
+                "success": True,
+                "evaluated": 0,
+                "message": "No sources to evaluate",
+            }
+
+        service = SourceService(db)
+        evaluated = 0
+        failed = 0
+
+        for source in sources:
+            try:
+                await service.evaluate_source_quality(source.id)
+                evaluated += 1
+            except Exception as e:
+                logger.error(f"Error evaluating source {source.id}: {e}")
+                failed += 1
+
+        return {
+            "success": True,
+            "evaluated": evaluated,
+            "failed": failed,
+            "total": len(sources),
+        }
+
+
+@celery_app.task(
+    name="app.tasks.discovery_tasks.promote_sources_task",
+)
+def promote_sources_task(
+    min_confidence: float = 0.6,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """
+    Promote validated discoveries to active sources.
+
+    Args:
+        min_confidence: Minimum confidence threshold for promotion
+        limit: Optional limit on number of promotions
+
+    Returns:
+        Dictionary with promotion results
+    """
+    try:
+        return asyncio.run(_promote_sources_async(min_confidence, limit))
+    except Exception as e:
+        logger.error(f"Error in promote_sources_task: {e}", exc_info=True)
+        return {
+            "success": False,
+            "error": str(e),
+            "promoted": 0,
+        }
+
+
+async def _promote_sources_async(
+    min_confidence: float,
+    limit: int | None,
+) -> dict[str, Any]:
+    """
+    Async implementation of source promotion.
+
+    Args:
+        min_confidence: Minimum confidence threshold
+        limit: Optional limit on promotions
+
+    Returns:
+        Dictionary with promotion results
+    """
+    from app.services.source_discovery.discoverer import SourceDiscoverer
+
+    async with get_db_context() as db:
+        discoverer = SourceDiscoverer(session=db)
+
+        try:
+            promoted = await discoverer.batch_promote(
+                min_confidence=min_confidence,
+                limit=limit,
+            )
+
+            await db.commit()
+
+            return {
+                "success": True,
+                "promoted": len(promoted),
+                "source_ids": [s.id for s in promoted],
+            }
+
+        finally:
+            await discoverer.close()
+
+
+@celery_app.task(
+    name="app.tasks.discovery_tasks.cleanup_discoveries_task",
+)
+def cleanup_discoveries_task(
+    days: int = 30,
+    keep_promoted: bool = True,
+) -> dict[str, Any]:
+    """
+    Clean up old, unpromoted discoveries.
+
+    Args:
+        days: Age threshold in days
+        keep_promoted: Whether to keep promoted discoveries
+
+    Returns:
+        Dictionary with cleanup results
+    """
+    try:
+        return asyncio.run(_cleanup_discoveries_async(days, keep_promoted))
+    except Exception as e:
+        logger.error(f"Error in cleanup_discoveries_task: {e}", exc_info=True)
+        return {
+            "success": False,
+            "error": str(e),
+            "deleted": 0,
+        }
+
+
+async def _cleanup_discoveries_async(
+    days: int,
+    keep_promoted: bool,
+) -> dict[str, Any]:
+    """
+    Async implementation of discovery cleanup.
+
+    Args:
+        days: Age threshold in days
+        keep_promoted: Whether to keep promoted
+
+    Returns:
+        Dictionary with cleanup results
+    """
+    from app.services.source_discovery.discoverer import SourceDiscoverer
+
+    async with get_db_context() as db:
+        discoverer = SourceDiscoverer(session=db)
+
+        try:
+            deleted = await discoverer.cleanup_old_discoveries(
+                days=days,
+                keep_promoted=keep_promoted,
+            )
+
+            await db.commit()
+
+            return {
+                "success": True,
+                "deleted": deleted,
+                "days_threshold": days,
+            }
+
+        finally:
+            await discoverer.close()
+
+
+__all__ = [
+    "discover_sources_task",
+    "validate_sources_task",
+    "evaluate_sources_task",
+    "promote_sources_task",
+    "cleanup_discoveries_task",
+]

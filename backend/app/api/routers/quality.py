@@ -1,0 +1,598 @@
+"""
+API router for quality scoring endpoints.
+
+Provides endpoints for:
+- Triggering quality scoring for articles/sources
+- Listing and querying quality scores
+- Getting scoring statistics
+- Triggering batch scoring operations
+"""
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.db.base import get_db
+from app.models.article import Article
+from app.models.domain import Domain
+from app.models.scoring_feedback import ScoringFeedback
+from app.tasks.scoring_tasks import generate_daily_top20, score_domain_articles
+
+router = APIRouter(prefix="/quality", tags=["quality"])
+
+
+class ScoringTrigger(BaseModel):
+    """Request model for triggering scoring."""
+
+    domain_id: int = Field(..., description="Domain ID to score")
+    date: str | None = Field(None, description="Date in YYYY-MM-DD format (default: today)")
+    force: bool = Field(False, description="Force re-scoring even if already scored")
+
+
+@router.post("/score/trigger")
+async def trigger_scoring(
+    trigger: ScoringTrigger,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Trigger quality scoring for a domain and date.
+
+    Args:
+        trigger: Scoring trigger request
+        db: Database session
+
+    Returns:
+        Task information
+    """
+    # Verify domain exists
+    domain_result = await db.execute(
+        select(Domain).where(Domain.id == trigger.domain_id)
+    )
+    domain = domain_result.scalar_one_or_none()
+
+    if not domain:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Domain with id {trigger.domain_id} not found"
+        )
+
+    # Trigger scoring task
+    from datetime import datetime
+
+    score_date = trigger.date or datetime.utcnow().strftime("%Y-%m-%d")
+
+    task = score_domain_articles.delay(
+        domain_id=trigger.domain_id,
+        date=score_date,
+        force=trigger.force
+    )
+
+    # Estimate completion time based on article count
+    count_result = await db.execute(
+        select(func.count(Article.id))
+        .where(
+            Article.domain_id == trigger.domain_id,
+            Article.processing_status == "fetched"
+        )
+    )
+    unscored_count = count_result.scalar() or 0
+    estimated_time = max(60, unscored_count * 3)  # 3 seconds per article
+
+    return {
+        "success": True,
+        "message": f"Quality scoring triggered for domain {domain.name}",
+        "domain_id": trigger.domain_id,
+        "domain_name": domain.name,
+        "date": score_date,
+        "task_id": task.id,
+        "articles_to_score": unscored_count,
+        "estimated_time_seconds": estimated_time,
+        "force_rescoring": trigger.force,
+    }
+
+
+@router.post("/score/top20/{domain_id}")
+async def trigger_top20_generation(
+    domain_id: int,
+    date: str | None = Query(None, description="Date in YYYY-MM-DD format"),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Trigger Top20 generation for a domain and date.
+
+    Args:
+        domain_id: Domain ID
+        date: Optional date string
+        db: Database session
+
+    Returns:
+        Task information
+    """
+    # Verify domain exists
+    domain_result = await db.execute(
+        select(Domain).where(Domain.id == domain_id)
+    )
+    domain = domain_result.scalar_one_or_none()
+
+    if not domain:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Domain with id {domain_id} not found"
+        )
+
+    # Trigger Top20 task
+    from datetime import datetime
+
+    score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+
+    task = generate_daily_top20.delay(domain_id, score_date)
+
+    return {
+        "success": True,
+        "message": f"Top20 generation triggered for domain {domain.name}",
+        "domain_id": domain_id,
+        "domain_name": domain.name,
+        "date": score_date,
+        "task_id": task.id,
+        "estimated_time_seconds": 30,
+    }
+
+
+@router.get("/scores/{domain_id}")
+async def list_domain_scores(
+    domain_id: int,
+    date: str | None = Query(None, description="Filter by scoring date"),
+    min_score: float | None = Query(0.0, description="Minimum score"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    List quality scores for articles in a domain.
+
+    Args:
+        domain_id: Domain ID
+        date: Optional date filter
+        min_score: Minimum score threshold
+        skip: Pagination offset
+        limit: Maximum results
+        db: Database session
+
+    Returns:
+        Paginated list of scores
+    """
+    query = select(Article).where(
+        Article.domain_id == domain_id,
+        Article.final_rank_score.is_not(None)
+    ).order_by(Article.final_rank_score.desc())
+
+    if date:
+        from datetime import datetime as dt
+        try:
+            filter_date = dt.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            filter_date = dt.utcnow()
+        query = query.where(
+            Article.fetched_at >= filter_date
+        )
+    if min_score > 0:
+        query = query.where(Article.final_rank_score >= min_score)
+
+    # Get total count
+    count_result = await db.execute(
+        select(func.count()).select_from(query.subquery())
+    )
+    total = count_result.scalar() or 0
+
+    # Apply pagination
+    query = query.options(
+        selectinload(Article.source)
+    ).offset(skip).limit(limit)
+
+    result = await db.execute(query)
+    articles = result.scalars().all()
+
+    return {
+        "domain_id": domain_id,
+        "date": date,
+        "total": total,
+        "skip": skip,
+        "limit": limit,
+        "items": [
+            {
+                "article_id": article.id,
+                "title": article.title,
+                "url": article.url,
+                "source_name": article.source.name if article.source else None,
+                "published_at": article.published_at.isoformat() if article.published_at else None,
+                "p1_scores": {
+                    "relevance": article.p1_relevance_score,
+                    "timeliness": article.p1_timeliness_score,
+                    "importance": article.p1_importance_score,
+                    "raw": article.p1_raw_score,
+                },
+                "p2_scores": {
+                    "citation": article.p2_citation_score,
+                    "cross_link": article.p2_cross_link_score,
+                    "reference_count": article.p2_reference_count,
+                    "reference_quality": article.p2_reference_quality,
+                    "raw": article.p2_raw_score,
+                },
+                "final_score": article.final_rank_score,
+                "confidence": article.final_rank_confidence,
+                "percentile": article.final_rank_percentile,
+                "is_top20": article.is_top20,
+                "daily_rank": article.daily_rank,
+            }
+            for article in articles
+        ],
+    }
+
+
+@router.get("/scores/article/{article_id}")
+async def get_article_scores(
+    article_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Get detailed quality scores for a specific article.
+
+    Args:
+        article_id: Article ID
+        db: Database session
+
+    Returns:
+        Detailed scoring information
+
+    Raises:
+        HTTPException: If article not found
+    """
+    result = await db.execute(
+        select(Article)
+        .options(selectinload(Article.source))
+        .where(Article.id == article_id)
+    )
+    article = result.scalar_one_or_none()
+
+    if not article:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Article with id {article_id} not found"
+        )
+
+    return {
+        "article_id": article.id,
+        "title": article.title,
+        "url": article.url,
+        "source_name": article.source.name if article.source else None,
+        "published_at": article.published_at.isoformat() if article.published_at else None,
+        "processing_status": article.processing_status,
+        "stage1_scores": {
+            "relevance": {
+                "score": article.p1_relevance_score,
+                "description": "Domain relevance score from embedding similarity"
+            },
+            "timeliness": {
+                "score": article.p1_timeliness_score,
+                "description": "Time decay score based on publication age"
+            },
+            "importance": {
+                "score": article.p1_importance_score,
+                "description": "Heuristic quality score (length, structure, title)"
+            },
+            "raw_score": article.p1_raw_score,
+            "weight_relevance": 0.4,
+            "weight_timeliness": 0.3,
+            "weight_importance": 0.3,
+        },
+        "stage2_scores": {
+            "citation": {
+                "score": article.p2_citation_score,
+                "description": "Citation-based authority score"
+            },
+            "cross_link": {
+                "score": article.p2_cross_link_score,
+                "description": "Cross-linking diversity score"
+            },
+            "reference_count": article.p2_reference_count,
+            "reference_quality": article.p2_reference_quality,
+            "raw_score": article.p2_raw_score,
+            "weight_citation": 0.40,
+            "weight_cross_link": 0.35,
+            "weight_reference": 0.25,
+        },
+        "final_score": {
+            "score": article.final_rank_score,
+            "confidence": article.final_rank_confidence,
+            "percentile": article.final_rank_percentile,
+            "calculation": (
+                "Stage1 * 0.3 + Stage2 * 0.7"
+                if article.p2_raw_score
+                else "Stage1 (no Stage2 performed)"
+            ),
+        },
+        "ranking": {
+            "is_top20": article.is_top20,
+            "daily_rank": article.daily_rank,
+        },
+        "human_feedback": {
+            "relevance_score": article.human_relevance_score,
+            "quality_score": article.human_quality_score,
+            "notes": article.human_feedback_notes,
+            "reviewed_at": article.human_reviewed_at.isoformat() if article.human_reviewed_at else None,
+        },
+    }
+
+
+@router.get("/stats/{domain_id}")
+async def get_quality_stats(
+    domain_id: int,
+    date: str | None = Query(None, description="Filter by date"),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Get quality scoring statistics for a domain.
+
+    Args:
+        domain_id: Domain ID
+        date: Optional date filter
+        db: Database session
+
+    Returns:
+        Quality statistics
+    """
+    base_conditions = [
+        Article.domain_id == domain_id,
+        Article.final_rank_score.is_not(None)
+    ]
+    if date:
+        from datetime import datetime as dt
+        try:
+            filter_date = dt.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            filter_date = dt.utcnow()
+        base_conditions.append(
+            Article.fetched_at >= filter_date
+        )
+
+    # Total scored articles
+    total_result = await db.execute(
+        select(func.count())
+        .select_from(Article)
+        .where(and_(*base_conditions))
+    )
+    total = total_result.scalar() or 0
+
+    # Score distribution
+    high_quality_result = await db.execute(
+        select(func.count())
+        .select_from(Article)
+        .where(and_(*base_conditions, Article.final_rank_score >= 0.8))
+    )
+    high_quality = high_quality_result.scalar() or 0
+
+    medium_quality_result = await db.execute(
+        select(func.count())
+        .select_from(Article)
+        .where(and_(*base_conditions, Article.final_rank_score >= 0.6, Article.final_rank_score < 0.8))
+    )
+    medium_quality = medium_quality_result.scalar() or 0
+
+    low_quality_result = await db.execute(
+        select(func.count())
+        .select_from(Article)
+        .where(and_(*base_conditions, Article.final_rank_score < 0.6))
+    )
+    low_quality = low_quality_result.scalar() or 0
+
+    # Average scores
+    avg_p1_result = await db.execute(
+        select(func.avg(Article.p1_raw_score))
+        .select_from(Article)
+        .where(and_(*base_conditions))
+    )
+    avg_p1 = avg_p1_result.scalar() or 0.0
+
+    avg_p2_result = await db.execute(
+        select(func.avg(Article.p2_raw_score))
+        .select_from(Article)
+        .where(and_(*base_conditions, Article.p2_raw_score.is_not(None)))
+    )
+    avg_p2 = avg_p2_result.scalar() or 0.0
+
+    avg_final_result = await db.execute(
+        select(func.avg(Article.final_rank_score))
+        .select_from(Article)
+        .where(and_(*base_conditions))
+    )
+    avg_final = avg_final_result.scalar() or 0.0
+
+    # Stage2 coverage
+    stage2_count_result = await db.execute(
+        select(func.count())
+        .select_from(Article)
+        .where(and_(*base_conditions, Article.p2_raw_score.is_not(None)))
+    )
+    stage2_count = stage2_count_result.scalar() or 0
+
+    # Top20 count
+    top20_result = await db.execute(
+        select(func.count())
+        .select_from(Article)
+        .where(and_(*base_conditions, Article.is_top20))
+    )
+    top20_count = top20_result.scalar() or 0
+
+    return {
+        "domain_id": domain_id,
+        "date": date,
+        "total_scored": total,
+        "score_distribution": {
+            "high_quality_80plus": high_quality,
+            "medium_quality_60_79": medium_quality,
+            "low_quality_below60": low_quality,
+        },
+        "average_scores": {
+            "stage1": round(float(avg_p1), 3),
+            "stage2": round(float(avg_p2), 3) if avg_p2 else None,
+            "final": round(float(avg_final), 3),
+        },
+        "stage2_coverage": {
+            "count": stage2_count,
+            "percentage": round((stage2_count / total * 100) if total > 0 else 0, 1),
+        },
+        "top20_count": top20_count,
+    }
+
+
+@router.get("/unscored/{domain_id}")
+async def list_unscored_articles(
+    domain_id: int,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    List articles that haven't been scored yet.
+
+    Args:
+        domain_id: Domain ID
+        skip: Pagination offset
+        limit: Maximum results
+        db: Database session
+
+    Returns:
+        List of unscored articles
+    """
+    query = select(Article).where(
+        Article.domain_id == domain_id,
+        Article.processing_status == "fetched",
+        Article.final_rank_score.is_(None)
+    ).order_by(Article.published_at.desc())
+
+    # Get total count
+    count_result = await db.execute(
+        select(func.count()).select_from(query.subquery())
+    )
+    total = count_result.scalar() or 0
+
+    # Apply pagination
+    query = query.options(selectinload(Article.source)).offset(skip).limit(limit)
+    result = await db.execute(query)
+    articles = result.scalars().all()
+
+    return {
+        "domain_id": domain_id,
+        "total_unscored": total,
+        "skip": skip,
+        "limit": limit,
+        "items": [
+            {
+                "article_id": article.id,
+                "title": article.title,
+                "url": article.url,
+                "source_name": article.source.name if article.source else None,
+                "published_at": article.published_at.isoformat() if article.published_at else None,
+                "fetched_at": article.fetched_at.isoformat() if article.fetched_at else None,
+                "processing_status": article.processing_status,
+            }
+            for article in articles
+        ],
+    }
+
+
+@router.get("/feedback/{domain_id}")
+async def get_feedback_stats(
+    domain_id: int,
+    days: int = Query(30, ge=1, le=365, description="Period in days"),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Get human feedback statistics for quality assessment.
+
+    Args:
+        domain_id: Domain ID
+        days: Period in days
+        db: Database session
+
+    Returns:
+        Feedback statistics
+    """
+    from datetime import datetime, timedelta
+
+    cutoff_date = datetime.utcnow() - timedelta(days=days)
+
+    # Get feedback records via Article relationship
+    result = await db.execute(
+        select(ScoringFeedback)
+        .join(Article, ScoringFeedback.article_id == Article.id)
+        .where(
+            Article.domain_id == domain_id,
+            ScoringFeedback.created_at >= cutoff_date
+        )
+        .order_by(ScoringFeedback.created_at.desc())
+    )
+    feedback_records = result.scalars().all()
+
+    if not feedback_records:
+        return {
+            "domain_id": domain_id,
+            "period_days": days,
+            "total_feedback": 0,
+            "message": "No feedback records found for this period"
+        }
+
+    # Calculate statistics
+    total = len(feedback_records)
+
+    # Average scores
+    avg_relevance = sum(
+        f.corrected_relevance_score or f.auto_relevance_score or 0.5
+        for f in feedback_records
+    ) / total if total > 0 else 0.0
+
+    avg_quality = sum(
+        f.corrected_final_score or f.auto_final_score or 0.5
+        for f in feedback_records
+    ) / total if total > 0 else 0.0
+
+    # Good rating percentage (>= 0.6)
+    good_count = sum(
+        1 for f in feedback_records
+        if (f.corrected_final_score or f.auto_final_score or 0.5) >= 0.6
+    )
+    good_percentage = (good_count / total * 100) if total > 0 else 0
+
+    # Model accuracy (comparison with auto scores)
+    comparison_count = sum(
+        1 for f in feedback_records
+        if f.corrected_final_score is not None and f.auto_final_score is not None
+    )
+
+    accuracy = 0.0
+    if comparison_count > 0:
+        deviations = [
+            abs(f.corrected_final_score - f.auto_final_score)
+            for f in feedback_records
+            if f.corrected_final_score is not None and f.auto_final_score is not None
+        ]
+        avg_deviation = sum(deviations) / len(deviations)
+        accuracy = max(0, 1 - avg_deviation)  # Convert deviation to accuracy
+
+    return {
+        "domain_id": domain_id,
+        "period_days": days,
+        "cutoff_date": cutoff_date.isoformat(),
+        "total_feedback": total,
+        "average_scores": {
+            "relevance": round(float(avg_relevance), 3),
+            "quality": round(float(avg_quality), 3),
+        },
+        "good_rating_percentage": round(good_percentage, 1),
+        "model_accuracy": round(accuracy, 3),
+        "feedback_coverage": round((total / comparison_count * 100) if comparison_count > 0 else 0, 1),
+    }

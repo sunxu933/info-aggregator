@@ -1,0 +1,633 @@
+"""
+API router for admin endpoints.
+
+Provides administrative endpoints:
+- System statistics and monitoring
+- Manual task triggering
+- System health checks
+- Configuration management
+"""
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.base import get_db
+from app.models.article import Article
+from app.models.domain import Domain
+from app.models.fetch_task import FetchTask
+from app.models.source import Source
+from app.tasks.discovery_tasks import discover_sources_task
+from app.tasks.fetch_tasks import batch_fetch_task, fetch_source_task
+from app.tasks.scoring_tasks import generate_top20_task, score_stage1_task
+
+# Aliases matching the names used in this router's endpoint bodies
+discover_sources_for_domain = discover_sources_task
+score_domain_articles = score_stage1_task
+generate_daily_top20 = generate_top20_task
+fetch_from_source = fetch_source_task
+
+router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+@router.get("/stats")
+async def get_system_stats(
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Get overall system statistics.
+
+    Returns:
+        System-wide statistics across all domains
+    """
+    # Domain statistics
+    domain_result = await db.execute(
+        select(func.count(Domain.id))
+    )
+    total_domains = domain_result.scalar() or 0
+
+    active_domains_result = await db.execute(
+        select(func.count(Domain.id))
+        .where(Domain.status == "active")
+    )
+    active_domains = active_domains_result.scalar() or 0
+
+    # Source statistics
+    source_result = await db.execute(
+        select(func.count(Source.id))
+    )
+    total_sources = source_result.scalar() or 0
+
+    active_sources_result = await db.execute(
+        select(func.count(Source.id))
+        .where(Source.is_active)
+    )
+    active_sources = active_sources_result.scalar() or 0
+
+    # Article statistics
+    article_result = await db.execute(
+        select(func.count(Article.id))
+    )
+    total_articles = article_result.scalar() or 0
+
+    top20_result = await db.execute(
+        select(func.count(Article.id))
+        .where(Article.is_top20)
+    )
+    top20_count = top20_result.scalar() or 0
+
+    duplicate_result = await db.execute(
+        select(func.count(Article.id))
+        .where(Article.is_duplicate)
+    )
+    duplicate_count = duplicate_result.scalar() or 0
+
+    # Task statistics
+    task_result = await db.execute(
+        select(func.count(FetchTask.id))
+    )
+    total_tasks = task_result.scalar() or 0
+
+    pending_tasks_result = await db.execute(
+        select(func.count(FetchTask.id))
+        .where(FetchTask.status == "pending")
+    )
+    pending_tasks = pending_tasks_result.scalar() or 0
+
+    running_tasks_result = await db.execute(
+        select(func.count(FetchTask.id))
+        .where(FetchTask.status == "running")
+    )
+    running_tasks = running_tasks_result.scalar() or 0
+
+    # Average quality scores
+    avg_quality_result = await db.execute(
+        select(func.avg(Article.final_rank_score))
+        .where(Article.final_rank_score.is_not(None))
+    )
+    avg_quality = avg_quality_result.scalar() or 0.0
+
+    return {
+        "domains": {
+            "total": total_domains,
+            "active": active_domains,
+            "inactive": total_domains - active_domains,
+        },
+        "sources": {
+            "total": total_sources,
+            "active": active_sources,
+            "inactive": total_sources - active_sources,
+        },
+        "articles": {
+            "total": total_articles,
+            "top20": top20_count,
+            "duplicates": duplicate_count,
+            "unique": total_articles - duplicate_count,
+            "average_quality": round(float(avg_quality), 3),
+        },
+        "tasks": {
+            "total": total_tasks,
+            "pending": pending_tasks,
+            "running": running_tasks,
+        },
+    }
+
+
+@router.get("/stats/domains")
+async def get_domains_stats(
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Get statistics grouped by domain.
+
+    Returns:
+        Domain-wise statistics
+    """
+    result = await db.execute(
+        select(Domain)
+        .order_by(Domain.name)
+    )
+    domains = result.scalars().all()
+
+    domain_stats = []
+    for domain in domains:
+        # Source count
+        source_result = await db.execute(
+            select(func.count(Source.id))
+            .where(Source.domain_id == domain.id)
+        )
+        source_count = source_result.scalar() or 0
+
+        # Article count
+        article_result = await db.execute(
+            select(func.count(Article.id))
+            .where(Article.domain_id == domain.id)
+        )
+        article_count = article_result.scalar() or 0
+
+        # Top20 count
+        top20_result = await db.execute(
+            select(func.count(Article.id))
+            .where(
+                Article.domain_id == domain.id,
+                Article.is_top20
+            )
+        )
+        top20_count = top20_result.scalar() or 0
+
+        # Average quality
+        avg_quality_result = await db.execute(
+            select(func.avg(Article.final_rank_score))
+            .where(
+                Article.domain_id == domain.id,
+                Article.final_rank_score.is_not(None)
+            )
+        )
+        avg_quality = avg_quality_result.scalar() or 0.0
+
+        domain_stats.append({
+            "domain_id": domain.id,
+            "name": domain.name,
+            "is_active": domain.is_active(),
+            "sources": source_count,
+            "articles": article_count,
+            "top20_articles": top20_count,
+            "average_quality": round(float(avg_quality), 3),
+            "created_at": domain.created_at.isoformat() if domain.created_at else None,
+        })
+
+    return {
+        "total": len(domain_stats),
+        "domains": domain_stats,
+    }
+
+
+@router.get("/health")
+async def get_system_health(
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Get system health status.
+
+    Checks:
+    - Database connectivity
+    - Active domain count
+    - Task queue status
+    - Error rates
+
+    Returns:
+        System health report
+    """
+    health_status = "healthy"
+    issues = []
+
+    # Check database connectivity
+    try:
+        await db.execute(select(func.count()).select_from(Domain))
+    except Exception as e:
+        health_status = "critical"
+        issues.append(f"Database connectivity issue: {str(e)}")
+
+    # Check for active domains
+    active_domains_result = await db.execute(
+        select(func.count(Domain.id))
+        .where(Domain.status == "active")
+    )
+    active_domains = active_domains_result.scalar() or 0
+
+    if active_domains == 0:
+        health_status = "warning"
+        issues.append("No active domains configured")
+
+    # Check for stuck tasks
+    stuck_tasks_result = await db.execute(
+        select(func.count(FetchTask.id))
+        .where(FetchTask.status == "running")
+    )
+    running_tasks = stuck_tasks_result.scalar() or 0
+
+    if running_tasks > 50:
+        health_status = "warning"
+        issues.append(f"High number of running tasks: {running_tasks}")
+
+    # Check for failed tasks
+    from datetime import datetime, timedelta
+
+    recent_failed_result = await db.execute(
+        select(func.count(FetchTask.id))
+        .where(
+            FetchTask.status == "failed",
+            FetchTask.created_at >= datetime.utcnow() - timedelta(hours=1)
+        )
+    )
+    recent_failed = recent_failed_result.scalar() or 0
+
+    if recent_failed > 10:
+        health_status = "warning"
+        issues.append(f"High recent task failures: {recent_failed} in last hour")
+
+    return {
+        "status": health_status,
+        "issues": issues,
+        "active_domains": active_domains,
+        "running_tasks": running_tasks,
+        "recent_failures": recent_failed,
+    }
+
+
+@router.post("/tasks/discover")
+async def trigger_discovery_task(
+    domain_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Manually trigger source discovery task for a domain.
+
+    Args:
+        domain_id: Domain ID
+        db: Database session
+
+    Returns:
+        Task trigger confirmation
+    """
+    # Verify domain exists
+    domain_result = await db.execute(
+        select(Domain).where(Domain.id == domain_id)
+    )
+    domain = domain_result.scalar_one_or_none()
+
+    if not domain:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Domain with id {domain_id} not found"
+        )
+
+    # Trigger discovery task
+    task = discover_sources_for_domain.delay(domain_id)
+
+    return {
+        "success": True,
+        "message": f"Source discovery triggered for domain {domain.name}",
+        "domain_id": domain_id,
+        "domain_name": domain.name,
+        "task_id": task.id,
+        "estimated_time_seconds": 300,
+    }
+
+
+@router.post("/tasks/fetch")
+async def trigger_fetch_task(
+    domain_id: int,
+    source_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Manually trigger content fetch task.
+
+    Args:
+        domain_id: Domain ID
+        source_id: Optional specific source ID
+        db: Database session
+
+    Returns:
+        Task trigger confirmation
+    """
+    # Verify domain exists
+    domain_result = await db.execute(
+        select(Domain).where(Domain.id == domain_id)
+    )
+    domain = domain_result.scalar_one_or_none()
+
+    if not domain:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Domain with id {domain_id} not found"
+        )
+
+    # Trigger fetch task
+    if source_id:
+        # Single source fetch
+        from app.tasks.fetch_tasks import fetch_from_source
+        task = fetch_from_source.delay(source_id)
+        estimated_time = 60
+    else:
+        # Domain-wide batch fetch
+        task = batch_fetch_task.delay(domain_id)
+        estimated_time = 600
+
+    return {
+        "success": True,
+        "message": f"Content fetch triggered for domain {domain.name}",
+        "domain_id": domain_id,
+        "source_id": source_id,
+        "task_id": task.id,
+        "estimated_time_seconds": estimated_time,
+    }
+
+
+@router.post("/tasks/score")
+async def trigger_scoring_task(
+    domain_id: int,
+    date: str | None = None,
+    force: bool = False,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Manually trigger quality scoring task.
+
+    Args:
+        domain_id: Domain ID
+        date: Optional date string (YYYY-MM-DD)
+        force: Force re-scoring
+        db: Database session
+
+    Returns:
+        Task trigger confirmation
+    """
+    # Verify domain exists
+    domain_result = await db.execute(
+        select(Domain).where(Domain.id == domain_id)
+    )
+    domain = domain_result.scalar_one_or_none()
+
+    if not domain:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Domain with id {domain_id} not found"
+        )
+
+    from datetime import datetime
+
+    score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+
+    # Trigger scoring task
+    task = score_domain_articles.delay(domain_id, score_date, force)
+
+    # Estimate completion time
+    unscored_result = await db.execute(
+        select(func.count(Article.id))
+        .where(
+            Article.domain_id == domain_id,
+            Article.processing_status == "fetched",
+            Article.final_rank_score.is_(None)
+        )
+    )
+    unscored_count = unscored_result.scalar() or 0
+    estimated_time = max(60, unscored_count * 3)
+
+    return {
+        "success": True,
+        "message": f"Quality scoring triggered for domain {domain.name}",
+        "domain_id": domain_id,
+        "date": score_date,
+        "force": force,
+        "task_id": task.id,
+        "articles_to_score": unscored_count,
+        "estimated_time_seconds": estimated_time,
+    }
+
+
+@router.post("/tasks/top20")
+async def trigger_top20_task(
+    domain_id: int,
+    date: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Manually trigger Top20 generation task.
+
+    Args:
+        domain_id: Domain ID
+        date: Optional date string
+        db: Database session
+
+    Returns:
+        Task trigger confirmation
+    """
+    # Verify domain exists
+    domain_result = await db.execute(
+        select(Domain).where(Domain.id == domain_id)
+    )
+    domain = domain_result.scalar_one_or_none()
+
+    if not domain:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Domain with id {domain_id} not found"
+        )
+
+    from datetime import datetime
+
+    score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+
+    # Trigger Top20 task
+    task = generate_daily_top20.delay(domain_id, score_date)
+
+    return {
+        "success": True,
+        "message": f"Top20 generation triggered for domain {domain.name}",
+        "domain_id": domain_id,
+        "date": score_date,
+        "task_id": task.id,
+        "estimated_time_seconds": 30,
+    }
+
+
+@router.get("/tasks/summary")
+async def get_tasks_summary(
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Get summary of recent task activity.
+
+    Returns:
+        Task summary statistics
+    """
+    from datetime import datetime, timedelta
+
+    # Recent tasks (last 24 hours)
+    cutoff = datetime.utcnow() - timedelta(hours=24)
+
+    total_recent_result = await db.execute(
+        select(func.count(FetchTask.id))
+        .where(FetchTask.created_at >= cutoff)
+    )
+    total_recent = total_recent_result.scalar() or 0
+
+    # By status
+    completed_result = await db.execute(
+        select(func.count(FetchTask.id))
+        .where(
+            FetchTask.created_at >= cutoff,
+            FetchTask.status == "completed"
+        )
+    )
+    completed = completed_result.scalar() or 0
+
+    failed_result = await db.execute(
+        select(func.count(FetchTask.id))
+        .where(
+            FetchTask.created_at >= cutoff,
+            FetchTask.status == "failed"
+        )
+    )
+    failed = failed_result.scalar() or 0
+
+    running_result = await db.execute(
+        select(func.count(FetchTask.id))
+        .where(
+            FetchTask.created_at >= cutoff,
+            FetchTask.status == "running"
+        )
+    )
+    running = running_result.scalar() or 0
+
+    # Success rate
+    finished_total = completed + failed
+    success_rate = (completed / finished_total * 100) if finished_total > 0 else 0.0
+
+    # Average duration
+    avg_duration_result = await db.execute(
+        select(func.avg(
+            FetchTask.completed_at - FetchTask.started_at
+        ))
+        .where(
+            FetchTask.created_at >= cutoff,
+            FetchTask.status == "completed",
+            FetchTask.started_at.is_not(None),
+            FetchTask.completed_at.is_not(None)
+        )
+    )
+    avg_duration_seconds = avg_duration_result.scalar()
+    avg_duration = float(avg_duration_seconds.total_seconds()) if avg_duration_seconds else 0.0
+
+    return {
+        "period": "last_24_hours",
+        "total_tasks": total_recent,
+        "by_status": {
+            "completed": completed,
+            "failed": failed,
+            "running": running,
+            "pending": total_recent - completed - failed - running,
+        },
+        "success_rate": round(success_rate, 1),
+        "average_duration_seconds": round(avg_duration, 1),
+    }
+
+
+@router.get("/config")
+async def get_system_config(
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Get system configuration overview.
+
+    Returns:
+        System configuration summary
+    """
+    from app.core.config import settings
+
+    return {
+        "environment": settings.ENVIRONMENT,
+        "debug": settings.DEBUG,
+        "embedding": {
+            "provider": settings.EMBEDDING_PROVIDER,
+            "model": getattr(settings, "EMBEDDING_MODEL", "default"),
+        },
+        "scoring": {
+            "provider": settings.SCORING_PROVIDER,
+            "daily_limit": settings.SCORING_DAILY_LIMIT,
+        },
+        "database": {
+            "echo": settings.DB_ECHO,
+        },
+        "redis": {
+            "url": settings.REDIS_URL.split("@")[1] if "@" in settings.REDIS_URL else "configured",
+        },
+    }
+
+
+@router.post("/maintenance/reset-stuck-tasks")
+async def reset_stuck_tasks(
+    hours: int = Query(2, ge=1, le=24, description="Hours threshold for stuck tasks"),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Reset tasks that have been running for too long.
+
+    Args:
+        hours: Hours threshold
+        db: Database session
+
+    Returns:
+        Reset operation result
+    """
+    from datetime import datetime, timedelta
+
+    cutoff = datetime.utcnow() - timedelta(hours=hours)
+
+    result = await db.execute(
+        select(FetchTask)
+        .where(
+            FetchTask.status == "running",
+            FetchTask.started_at < cutoff
+        )
+    )
+    stuck_tasks = result.scalars().all()
+
+    reset_count = 0
+    for task in stuck_tasks:
+        task.status = "failed"
+        task.error_message = f"Marked as stuck (running > {hours} hours)"
+        reset_count += 1
+
+    await db.commit()
+
+    return {
+        "success": True,
+        "hours_threshold": hours,
+        "cutoff_time": cutoff.isoformat(),
+        "tasks_reset": reset_count,
+    }

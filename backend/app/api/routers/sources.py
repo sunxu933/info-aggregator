@@ -1,0 +1,392 @@
+"""
+Source management API router.
+
+Provides endpoints for CRUD operations on information sources,
+triggering fetch/evaluation tasks, and retrieving source statistics.
+"""
+
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import and_, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.base import get_db
+from app.models.article import Article
+from app.models.domain import Domain
+from app.models.source import Source
+from app.schemas.source import (
+    EvaluationTriggerResponse,
+    FetchTriggerResponse,
+    SourceCreate,
+    SourceListResponse,
+    SourceResponse,
+    SourceStatsResponse,
+    SourceUpdate,
+)
+
+router = APIRouter(prefix="/sources", tags=["sources"])
+
+
+async def get_source_or_404(
+    source_id: int,
+    session: AsyncSession,
+) -> Source:
+    """
+    Get source by ID or raise 404.
+
+    Args:
+        source_id: Source ID
+        session: Database session
+
+    Returns:
+        Source instance
+
+    Raises:
+        HTTPException: If source not found
+    """
+    result = await session.execute(select(Source).where(Source.id == source_id))
+    source = result.scalar_one_or_none()
+    if source is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Source with id {source_id} not found",
+        )
+    return source
+
+
+@router.get("/", response_model=SourceListResponse)
+async def list_sources(
+    domain_id: int | None = Query(None, description="Filter by domain ID"),
+    status: str | None = Query(None, description="Filter by status"),
+    source_type: str | None = Query(None, description="Filter by source type"),
+    is_active: bool | None = Query(None, description="Filter by active status"),
+    skip: int = Query(0, ge=0, description="Number of items to skip"),
+    limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Get list of sources with optional filtering.
+
+    Args:
+        domain_id: Optional domain filter
+        status: Optional status filter
+        source_type: Optional source type filter
+        is_active: Optional active status filter
+        skip: Number of items to skip
+        limit: Number of items to return
+        session: Database session
+
+    Returns:
+        Paginated list of sources
+    """
+    query = select(Source)
+
+    if domain_id is not None:
+        query = query.where(Source.domain_id == domain_id)
+    if status:
+        query = query.where(Source.status == status)
+    if source_type:
+        query = query.where(Source.source_type == source_type)
+    if is_active is not None:
+        query = query.where(Source.is_active == is_active)
+
+    # Get total count
+    count_query = select(func.count()).select_from(query.subquery())
+    total_result = await session.execute(count_query)
+    total = total_result.scalar() or 0
+
+    # Get paginated results
+    query = query.order_by(Source.name).offset(skip).limit(limit)
+    result = await session.execute(query)
+    sources = result.scalars().all()
+
+    page = skip // limit + 1
+    pages = (total + limit - 1) // limit
+
+    return SourceListResponse(
+        items=[SourceResponse.model_validate(source) for source in sources],
+        total=total,
+        page=page,
+        page_size=limit,
+        pages=pages,
+    )
+
+
+@router.post("/", response_model=SourceResponse, status_code=status.HTTP_201_CREATED)
+async def create_source(
+    source: SourceCreate,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Add a new information source.
+
+    Args:
+        source: Source creation data
+        session: Database session
+
+    Returns:
+        Created source
+    """
+    # Verify domain exists
+    domain_result = await session.execute(
+        select(Domain).where(Domain.id == source.domain_id)
+    )
+    if domain_result.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Domain with id {source.domain_id} not found",
+        )
+
+    # Check for duplicate URL
+    existing = await session.execute(
+        select(Source).where(Source.url == source.url)
+    )
+    if existing.scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Source with URL '{source.url}' already exists",
+        )
+
+    new_source = Source(**source.model_dump())
+    session.add(new_source)
+    await session.commit()
+    await session.refresh(new_source)
+
+    return SourceResponse.model_validate(new_source)
+
+
+@router.get("/{source_id}", response_model=SourceResponse)
+async def get_source(
+    source_id: int,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Get source details by ID.
+
+    Args:
+        source_id: Source ID
+        session: Database session
+
+    Returns:
+        Source details
+    """
+    source = await get_source_or_404(source_id, session)
+    return SourceResponse.model_validate(source)
+
+
+@router.put("/{source_id}", response_model=SourceResponse)
+async def update_source(
+    source_id: int,
+    source: SourceUpdate,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Update source information.
+
+    Args:
+        source_id: Source ID
+        source: Update data
+        session: Database session
+
+    Returns:
+        Updated source
+    """
+    db_source = await get_source_or_404(source_id, session)
+
+    # Check for duplicate URL if URL is being updated
+    if source.url and source.url != db_source.url:
+        existing = await session.execute(
+            select(Source).where(Source.url == source.url)
+        )
+        if existing.scalar_one_or_none():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Source with URL '{source.url}' already exists",
+            )
+
+    # Update fields
+    update_data = source.model_dump(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(db_source, field, value)
+
+    await session.commit()
+    await session.refresh(db_source)
+
+    return SourceResponse.model_validate(db_source)
+
+
+@router.delete("/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_source(
+    source_id: int,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Delete a source.
+
+    Args:
+        source_id: Source ID
+        session: Database session
+    """
+    db_source = await get_source_or_404(source_id, session)
+
+    # Check if source has articles
+    articles_count = await session.execute(
+        select(func.count()).select_from(Article).where(Article.source_id == source_id)
+    )
+    if articles_count.scalar() > 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot delete source with associated articles. "
+            "Please remove articles first.",
+        )
+
+    await session.delete(db_source)
+    await session.commit()
+
+
+@router.post("/{source_id}/fetch", response_model=FetchTriggerResponse)
+async def trigger_fetch(
+    source_id: int,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Manually trigger content fetch for a source.
+
+    Args:
+        source_id: Source ID
+        session: Database session
+
+    Returns:
+        Fetch task trigger response
+    """
+    source = await get_source_or_404(source_id, session)
+
+    if not source.is_healthy():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot fetch from unhealthy source",
+        )
+
+    # Import here to avoid circular dependency
+    from app.tasks.fetch_tasks import fetch_source_task as trigger_fetch_task
+
+    # Trigger async fetch task
+    task_result = trigger_fetch_task.delay(source_id)
+
+    return FetchTriggerResponse(
+        task_id=str(task_result.id),
+        source_id=source_id,
+        status="triggered",
+        message=f"Content fetch triggered for source '{source.name}'",
+    )
+
+
+@router.post("/{source_id}/evaluate", response_model=EvaluationTriggerResponse)
+async def trigger_evaluation(
+    source_id: int,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Trigger quality evaluation for a source.
+
+    Args:
+        source_id: Source ID
+        session: Database session
+
+    Returns:
+        Evaluation task trigger response
+    """
+    source = await get_source_or_404(source_id, session)
+
+    # Import here to avoid circular dependency
+    from app.tasks.scoring_tasks import score_domain_articles as trigger_evaluation_task
+
+    # Trigger async evaluation task for the source's domain
+    task_result = trigger_evaluation_task.delay(source.domain_id)
+
+    # Estimate time based on article count
+    articles_result = await session.execute(
+        select(func.count()).select_from(Article).where(Article.source_id == source_id)
+    )
+    article_count = articles_result.scalar() or 0
+    estimated_time = max(30, article_count * 2)  # Rough estimate: 2 seconds per article
+
+    return EvaluationTriggerResponse(
+        task_id=str(task_result.id),
+        source_id=source_id,
+        status="triggered",
+        message=f"Quality evaluation triggered for source '{source.name}'",
+        estimated_time_seconds=estimated_time,
+    )
+
+
+@router.get("/{source_id}/stats", response_model=SourceStatsResponse)
+async def get_source_stats(
+    source_id: int,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Get statistics for a source.
+
+    Args:
+        source_id: Source ID
+        session: Database session
+
+    Returns:
+        Source statistics
+    """
+    source = await get_source_or_404(source_id, session)
+
+    # Get total articles
+    total_articles_result = await session.execute(
+        select(func.count()).select_from(Article).where(Article.source_id == source_id)
+    )
+    total_articles = total_articles_result.scalar() or 0
+
+    # Get articles in last 7 days
+    week_ago = datetime.utcnow() - timedelta(days=7)
+    recent_articles_result = await session.execute(
+        select(func.count())
+        .select_from(Article)
+        .where(
+            and_(
+                Article.source_id == source_id,
+                Article.fetched_at >= week_ago,
+            )
+        )
+    )
+    articles_last_7d = recent_articles_result.scalar() or 0
+
+    # Get average relevance score
+    avg_relevance_result = await session.execute(
+        select(func.avg(Article.p1_relevance_score)).where(
+            and_(
+                Article.source_id == source_id,
+                Article.p1_relevance_score.is_not(None),
+            )
+        )
+    )
+    avg_relevance_score = avg_relevance_result.scalar()
+
+    # Get Top20 article count
+    top20_result = await session.execute(
+        select(func.count())
+        .select_from(Article)
+        .where(
+            and_(
+                Article.source_id == source_id,
+                Article.final_rank_percentile >= 95,
+            )
+        )
+    )
+    top20_count = top20_result.scalar() or 0
+
+    return SourceStatsResponse(
+        source_id=source_id,
+        source_name=source.name,
+        total_articles=total_articles,
+        articles_last_7d=articles_last_7d,
+        avg_relevance_score=round(avg_relevance_score, 2) if avg_relevance_score else None,
+        top20_count=top20_count,
+    )

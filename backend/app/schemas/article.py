@@ -1,0 +1,174 @@
+"""
+Article-related Pydantic schemas for request/response validation.
+"""
+
+from datetime import date, datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.common import TimestampSchema
+
+
+class ArticleBase(BaseModel):
+    """Base article schema with common fields."""
+
+    source_id: int = Field(..., description="Associated source ID")
+    domain_id: int | None = Field(None, description="Associated domain ID")
+    title: str = Field(..., max_length=500, description="Article title")
+    url: str = Field(..., max_length=1000, description="Article URL")
+    excerpt: str | None = Field(None, max_length=1000, description="Article excerpt")
+    author: str | None = Field(None, max_length=200, description="Article author")
+
+
+class ArticleMetadata(BaseModel):
+    """Schema for article metadata."""
+
+    word_count: int | None = Field(None, ge=0, description="Estimated word count")
+    language: str | None = Field(None, max_length=10, description="Detected language")
+    reading_time_minutes: int | None = Field(
+        None, ge=0, description="Estimated reading time"
+    )
+    is_paywalled: bool = Field(default=False, description="Whether content is paywalled")
+    is_deleted: bool = Field(default=False, description="Whether source was deleted")
+    is_duplicate: bool = Field(default=False, description="Whether this is a duplicate")
+
+
+class Phase1Scores(BaseModel):
+    """Schema for Phase 1 content analysis scores."""
+
+    relevance_score: float | None = Field(
+        None, ge=0, le=1, description="Relevance to domain", alias="p1_relevance_score"
+    )
+    relevance_confidence: float | None = Field(
+        None, ge=0, le=1, description="Relevance confidence", alias="p1_relevance_confidence"
+    )
+    timeliness_score: float | None = Field(
+        None, ge=0, le=1, description="Timeliness freshness score", alias="p1_timeliness_score"
+    )
+    timeliness_confidence: float | None = Field(
+        None, ge=0, le=1, description="Timeliness confidence", alias="p1_timeliness_confidence"
+    )
+    importance_score: float | None = Field(
+        None, ge=0, le=1, description="Importance/significance score", alias="p1_importance_score"
+    )
+    importance_confidence: float | None = Field(
+        None, ge=0, le=1, description="Importance confidence", alias="p1_importance_confidence"
+    )
+    raw_score: float | None = Field(
+        None, ge=0, le=1, description="Raw Phase 1 score", alias="p1_raw_score"
+    )
+    raw_confidence: float | None = Field(
+        None, ge=0, le=1, description="Phase 1 confidence", alias="p1_raw_confidence"
+    )
+
+
+class Phase2Scores(BaseModel):
+    """Schema for Phase 2 reference analysis scores."""
+
+    reference_count: int | None = Field(
+        None, ge=0, description="Number of references", alias="p2_reference_count"
+    )
+    reference_quality: float | None = Field(
+        None, ge=0, le=1, description="Average reference quality", alias="p2_reference_quality"
+    )
+    citation_score: float | None = Field(
+        None, ge=0, le=1, description="Citation-based authority score", alias="p2_citation_score"
+    )
+    cross_link_score: float | None = Field(
+        None, ge=0, le=1, description="Cross-linking diversity score", alias="p2_cross_link_score"
+    )
+    raw_score: float | None = Field(
+        None, ge=0, le=1, description="Raw Phase 2 score", alias="p2_raw_score"
+    )
+    raw_confidence: float | None = Field(
+        None, ge=0, le=1, description="Phase 2 confidence", alias="p2_raw_confidence"
+    )
+
+
+class FinalRank(BaseModel):
+    """Schema for final ranking scores."""
+
+    final_score: float | None = Field(
+        None, ge=0, le=1, description="Final combined score", alias="final_rank_score"
+    )
+    final_confidence: float | None = Field(
+        None, ge=0, le=1, description="Final score confidence", alias="final_rank_confidence"
+    )
+    percentile: float | None = Field(
+        None, ge=0, le=100, description="Percentile rank within domain", alias="final_rank_percentile"
+    )
+
+
+class HumanFeedback(BaseModel):
+    """Schema for human feedback on article."""
+
+    relevance_score: int | None = Field(
+        None, ge=1, le=5, description="Human-rated relevance (1-5)"
+    )
+    quality_score: int | None = Field(
+        None, ge=1, le=5, description="Human-rated quality (1-5)"
+    )
+    feedback_notes: str | None = Field(None, description="Feedback notes")
+    reviewed_at: datetime | None = Field(None, description="Review timestamp")
+
+
+class ArticleResponse(
+    ArticleBase, ArticleMetadata, Phase1Scores, Phase2Scores, FinalRank, HumanFeedback, TimestampSchema
+):
+    """Schema for article response."""
+
+    id: int = Field(..., description="Article ID")
+    published_at: datetime | None = Field(None, description="Publication date")
+    fetched_at: datetime = Field(..., description="When article was fetched")
+    processing_status: str = Field(..., description="Processing status")
+    error_message: str | None = Field(None, description="Error message if any")
+    duplicate_of: int | None = Field(None, description="Original article ID if duplicate")
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True, by_alias=False)
+
+
+class ArticleListResponse(BaseModel):
+    """Schema for article list response."""
+
+    items: list[ArticleResponse] = Field(description="List of articles")
+    total: int = Field(..., description="Total number of articles")
+    page: int = Field(..., description="Current page number")
+    page_size: int = Field(
+        ..., ge=1, le=100, description="Number of items per page"
+    )
+    pages: int = Field(..., description="Total number of pages")
+
+
+class Top20Item(BaseModel):
+    """Schema for Top20 article item."""
+
+    rank: int = Field(..., ge=1, le=20, description="Rank position")
+    article_id: int = Field(..., description="Article ID")
+    title: str = Field(..., description="Article title")
+    url: str = Field(..., description="Article URL")
+    source_name: str = Field(..., description="Source name")
+    published_at: datetime | None = Field(None, description="Publication date")
+    final_score: float = Field(..., description="Final score")
+    percentile: float = Field(..., description="Percentile rank")
+    excerpt: str | None = Field(None, description="Article excerpt")
+
+
+class Top20Response(BaseModel):
+    """Schema for Top20 articles response."""
+
+    domain_id: int = Field(..., description="Domain ID")
+    domain_name: str = Field(..., description="Domain name")
+    score_date: date = Field(..., description="Score calculation date")
+    items: list[Top20Item] = Field(..., description="Top 20 articles")
+    total_articles: int = Field(..., description="Total articles scored")
+    generated_at: datetime = Field(..., description="When list was generated")
+
+
+class ArticleFilterParams(BaseModel):
+    """Schema for article filter parameters."""
+
+    domain_id: int | None = Field(None, description="Filter by domain")
+    source_id: int | None = Field(None, description="Filter by source")
+    is_top20: bool | None = Field(None, description="Filter Top20 articles only")
+    score_date: date | None = Field(None, description="Filter by score date")
+    processing_status: str | None = Field(None, description="Filter by status")
+    language: str | None = Field(None, description="Filter by language")

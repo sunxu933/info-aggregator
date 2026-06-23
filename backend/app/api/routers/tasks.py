@@ -1,0 +1,319 @@
+"""
+Task management API router.
+
+Provides endpoints for monitoring background tasks,
+triggering manual tasks, and retrieving task statistics.
+"""
+
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import and_, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.base import get_db
+from app.models.fetch_task import FetchTask
+from app.schemas.task import (
+    TaskListResponse,
+    TaskResponse,
+    TaskStatsResponse,
+    TaskTriggerResponse,
+)
+from app.tasks.discovery_tasks import discover_sources_task as trigger_discovery_task
+from app.tasks.fetch_tasks import fetch_source_task as trigger_fetch_task
+from app.tasks.scoring_tasks import score_stage1_task as trigger_scoring_task
+
+router = APIRouter(prefix="/tasks", tags=["tasks"])
+
+
+@router.get("/", response_model=TaskListResponse)
+async def list_tasks(
+    status_filter: str | None = Query(None, description="Filter by status"),
+    task_type: str | None = Query(None, description="Filter by task type"),
+    domain_id: int | None = Query(None, description="Filter by domain ID"),
+    skip: int = Query(0, ge=0, description="Number of items to skip"),
+    limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Get list of tasks with optional filtering.
+
+    Args:
+        status_filter: Optional status filter
+        task_type: Optional task type filter
+        domain_id: Optional domain filter
+        skip: Number of items to skip
+        limit: Number of items to return
+        session: Database session
+
+    Returns:
+        Paginated list of tasks
+    """
+    query = select(FetchTask)
+
+    if status_filter:
+        query = query.where(FetchTask.status == status_filter)
+    if task_type:
+        query = query.where(FetchTask.task_type == task_type)
+    if domain_id is not None:
+        query = query.where(FetchTask.domain_id == domain_id)
+
+    # Get total count
+    count_query = select(func.count()).select_from(query.subquery())
+    total_result = await session.execute(count_query)
+    total = total_result.scalar() or 0
+
+    # Get paginated results
+    query = query.order_by(FetchTask.created_at.desc()).offset(skip).limit(limit)
+    result = await session.execute(query)
+    tasks = result.scalars().all()
+
+    page = skip // limit + 1
+    pages = (total + limit - 1) // limit
+
+    return TaskListResponse(
+        items=[TaskResponse.model_validate(task) for task in tasks],
+        total=total,
+        page=page,
+        page_size=limit,
+        pages=pages,
+    )
+
+
+@router.get("/stats", response_model=TaskStatsResponse)
+async def get_task_stats(
+    task_type: str | None = Query(None, description="Filter by task type"),
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Get task statistics.
+
+    Args:
+        task_type: Optional task type filter
+        session: Database session
+
+    Returns:
+        Task statistics
+    """
+    query = select(FetchTask)
+    if task_type:
+        query = query.where(FetchTask.task_type == task_type)
+
+    # Get counts by status
+    total_result = await session.execute(
+        select(func.count()).select_from(query.subquery())
+    )
+    total_tasks = total_result.scalar() or 0
+
+    pending_result = await session.execute(
+        select(func.count())
+        .select_from(query.subquery())
+        .where(FetchTask.status == "pending")
+    )
+    pending_tasks = pending_result.scalar() or 0
+
+    running_result = await session.execute(
+        select(func.count())
+        .select_from(query.subquery())
+        .where(FetchTask.status == "running")
+    )
+    running_tasks = running_result.scalar() or 0
+
+    completed_result = await session.execute(
+        select(func.count())
+        .select_from(query.subquery())
+        .where(FetchTask.status == "completed")
+    )
+    completed_tasks = completed_result.scalar() or 0
+
+    failed_result = await session.execute(
+        select(func.count())
+        .select_from(query.subquery())
+        .where(FetchTask.status == "failed")
+    )
+    failed_tasks = failed_result.scalar() or 0
+
+    # Calculate average duration for completed tasks
+    avg_duration_result = await session.execute(
+        select(
+            func.avg(
+                func.extract(
+                    "epoch", FetchTask.completed_at - FetchTask.started_at
+                )
+            )
+        ).where(
+            and_(
+                FetchTask.status == "completed",
+                FetchTask.started_at.is_not(None),
+                FetchTask.completed_at.is_not(None),
+            )
+        )
+    )
+    avg_duration_seconds = avg_duration_result.scalar()
+
+    return TaskStatsResponse(
+        total_tasks=total_tasks,
+        pending_tasks=pending_tasks,
+        running_tasks=running_tasks,
+        completed_tasks=completed_tasks,
+        failed_tasks=failed_tasks,
+        avg_duration_seconds=round(avg_duration_seconds, 2) if avg_duration_seconds else None,
+    )
+
+
+@router.get("/{task_id}", response_model=TaskResponse)
+async def get_task(
+    task_id: int,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Get task details by ID.
+
+    Args:
+        task_id: Task ID
+        session: Database session
+
+    Returns:
+        Task details
+    """
+    result = await session.execute(select(FetchTask).where(FetchTask.id == task_id))
+    task = result.scalar_one_or_none()
+
+    if task is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Task with id {task_id} not found",
+        )
+
+    return TaskResponse.model_validate(task)
+
+
+@router.post("/trigger/discovery", response_model=TaskTriggerResponse)
+async def trigger_discovery_task_endpoint(
+    domain_id: int,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Manually trigger source discovery task for a domain.
+
+    Args:
+        domain_id: Domain ID
+        session: Database session
+
+    Returns:
+        Task trigger response
+    """
+    from app.models.domain import Domain
+
+    # Verify domain exists
+    domain_result = await session.execute(
+        select(Domain).where(Domain.id == domain_id)
+    )
+    domain = domain_result.scalar_one_or_none()
+    if domain is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Domain with id {domain_id} not found",
+        )
+
+    # Trigger async discovery task
+    task_result = await trigger_discovery_task.delay(domain_id)
+
+    return TaskTriggerResponse(
+        task_id=str(task_result.id),
+        task_type="discovery",
+        status="queued",
+        message=f"Discovery task triggered for domain '{domain.name}'",
+        estimated_time_seconds=300,  # Estimate 5 minutes
+    )
+
+
+@router.post("/trigger/fetch", response_model=TaskTriggerResponse)
+async def trigger_fetch_task_endpoint(
+    domain_id: int,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Manually trigger content fetch task for a domain.
+
+    Args:
+        domain_id: Domain ID
+        session: Database session
+
+    Returns:
+        Task trigger response
+    """
+    from app.models.domain import Domain
+
+    # Verify domain exists
+    domain_result = await session.execute(
+        select(Domain).where(Domain.id == domain_id)
+    )
+    domain = domain_result.scalar_one_or_none()
+    if domain is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Domain with id {domain_id} not found",
+        )
+
+    # Trigger async fetch task
+    task_result = await trigger_fetch_task.delay(domain_id)
+
+    return TaskTriggerResponse(
+        task_id=str(task_result.id),
+        task_type="fetch",
+        status="queued",
+        message=f"Fetch task triggered for domain '{domain.name}'",
+        estimated_time_seconds=600,  # Estimate 10 minutes
+    )
+
+
+@router.post("/trigger/scoring", response_model=TaskTriggerResponse)
+async def trigger_scoring_task_endpoint(
+    domain_id: int,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Manually trigger quality scoring task for a domain.
+
+    Args:
+        domain_id: Domain ID
+        session: Database session
+
+    Returns:
+        Task trigger response
+    """
+    from app.models.article import Article
+    from app.models.domain import Domain
+
+    # Verify domain exists
+    domain_result = await session.execute(
+        select(Domain).where(Domain.id == domain_id)
+    )
+    domain = domain_result.scalar_one_or_none()
+    if domain is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Domain with id {domain_id} not found",
+        )
+
+    # Get article count for time estimation
+    articles_result = await session.execute(
+        select(func.count())
+        .select_from(Article)
+        .where(Article.domain_id == domain_id)
+    )
+    article_count = articles_result.scalar() or 0
+
+    # Trigger async scoring task
+    task_result = await trigger_scoring_task.delay(domain_id)
+
+    # Estimate time based on article count
+    estimated_time = max(60, article_count * 3)  # 3 seconds per article minimum
+
+    return TaskTriggerResponse(
+        task_id=str(task_result.id),
+        task_type="scoring",
+        status="queued",
+        message=f"Scoring task triggered for domain '{domain.name}'",
+        estimated_time_seconds=estimated_time,
+    )

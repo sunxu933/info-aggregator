@@ -1,0 +1,622 @@
+"""
+Link Diffusion Strategy for source discovery.
+
+Extracts external links from known source articles to discover new sources.
+Uses link validation and deduplication to find quality sources.
+"""
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import urljoin, urlparse
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.source_discovery import DISCOVERY_METHODS, DISCOVERY_STATUS, SourceDiscovery
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ExtractedLink:
+    """Immutable data class representing an extracted link."""
+
+    url: str
+    source_url: str
+    anchor_text: str | None = None
+    link_context: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert to dictionary representation."""
+        return {
+            "url": self.url,
+            "source_url": self.source_url,
+            "anchor_text": self.anchor_text,
+            "link_context": self.link_context,
+        }
+
+
+@dataclass(frozen=True)
+class ValidationResult:
+    """Immutable result of source validation."""
+
+    is_valid: bool
+    url: str
+    title: str | None = None
+    description: str | None = None
+    is_feed: bool = False
+    errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert to dictionary representation."""
+        return {
+            "is_valid": self.is_valid,
+            "url": self.url,
+            "title": self.title,
+            "description": self.description,
+            "is_feed": self.is_feed,
+            "errors": self.errors,
+            "warnings": self.warnings,
+            "metadata": self.metadata,
+        }
+
+
+class LinkDiffusionStrategy:
+    """
+    Source discovery strategy using link diffusion.
+
+    Extracts external links from articles fetched from known sources,
+    validates them as potential information sources, and deduplicates
+    against existing discoveries.
+    """
+
+    # Link extraction patterns
+    HTML_LINK_PATTERN = re.compile(
+        r'<a\s+(?:[^>]*?\s+)?href=(["\'])([^"\']*?)\1[^>]*>(.*?)</a>',
+        re.IGNORECASE | re.DOTALL,
+    )
+
+    RSS_LINK_PATTERN = re.compile(
+        r'<(?:atom:)?link\s+(?:[^>]*?\s+)?href=(["\'])([^"\']*?)\1',
+        re.IGNORECASE,
+    )
+
+    # Common feed path patterns
+    FEED_PATH_PATTERNS = [
+        r"/feed/?$",
+        r"/rss/?$",
+        r"/atom/?$",
+        r"/rss\.xml$",
+        r"/atom\.xml$",
+        r"/feed\.xml$",
+        r"/news/?$",
+        r"/blog/?$",
+    ]
+
+    # Domains to exclude (social media, trackers, etc.)
+    EXCLUDED_DOMAINS = {
+        "twitter.com",
+        "x.com",
+        "facebook.com",
+        "instagram.com",
+        "linkedin.com",
+        "youtube.com",
+        "tiktok.com",
+        "reddit.com",
+        "tracking.",
+        "analytics.",
+        "doubleclick.net",
+        "googletagmanager.com",
+        "google-analytics.com",
+    }
+
+    # Protocol for validation timeout (seconds)
+    DEFAULT_TIMEOUT = 10
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        timeout: int = DEFAULT_TIMEOUT,
+        user_agent: str | None = None,
+        max_depth: int = 1,
+    ) -> None:
+        """
+        Initialize the link diffusion strategy.
+
+        Args:
+            session: Async database session
+            timeout: HTTP request timeout in seconds
+            user_agent: Custom User-Agent header for requests
+            max_depth: Maximum link depth to follow (1 = direct links only)
+        """
+        self._session = session
+        self._timeout = timeout
+        self._max_depth = max_depth
+        self._discovered_urls: set[str] = set()
+        self._processed_urls: set[str] = set()
+
+        # Configure HTTP client
+        headers = {
+            "User-Agent": user_agent
+            or "Mozilla/5.0 (compatible; LinkDiffusion/1.0; +https://info-aggregator.bot)"
+        }
+        self._client = httpx.AsyncClient(
+            headers=headers,
+            timeout=timeout,
+            follow_redirects=True,
+            verify_ssl=True,
+        )
+
+    @property
+    def name(self) -> str:
+        """Strategy name for identification."""
+        return "link_diffusion"
+
+    @property
+    def discovered_urls(self) -> set[str]:
+        """Get set of discovered URLs."""
+        return self._discovered_urls.copy()
+
+    @property
+    def processed_urls(self) -> set[str]:
+        """Get set of processed URLs."""
+        return self._processed_urls.copy()
+
+    def clear_cache(self) -> None:
+        """Clear internal URL caches."""
+        self._discovered_urls.clear()
+        self._processed_urls.clear()
+        logger.info("Cleared URL caches")
+
+    async def discover(
+        self,
+        source_urls: list[str] | None = None,
+        limit: int | None = None,
+        discovered_by_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        Discover new sources by extracting links from existing sources.
+
+        Args:
+            source_urls: Optional list of source URLs to process.
+                         If None, fetches all active sources from database.
+            limit: Optional limit on number of discoveries to return
+            discovered_by_id: Optional user ID who initiated discovery
+
+        Returns:
+            List of discovery dictionaries with discovered source information
+        """
+        # Get sources to process
+        if source_urls is None:
+            sources = await self._get_active_sources()
+            source_urls = [s.url for s in sources]
+
+        discoveries: list[dict[str, Any]] = []
+
+        for source_url in source_urls[:limit] if limit else source_urls:
+            # Skip if already processed
+            normalized_url = self._normalize_url(source_url)
+            if normalized_url in self._processed_urls:
+                logger.debug(f"Skipping already processed URL: {normalized_url}")
+                continue
+
+            self._processed_urls.add(normalized_url)
+
+            # Fetch and extract links
+            try:
+                links = await self.extract_links(source_url)
+                logger.info(f"Extracted {len(links)} links from {source_url}")
+            except Exception as e:
+                logger.error(f"Failed to extract links from {source_url}: {e}")
+                continue
+
+            # Validate each link
+            for link in links:
+                if limit and len(discoveries) >= limit:
+                    break
+
+                try:
+                    validation = await self.validate_source(link.url)
+                except Exception as e:
+                    logger.warning(f"Validation failed for {link.url}: {e}")
+                    continue
+
+                if not validation.is_valid:
+                    logger.debug(f"Invalid source: {link.url} - {validation.errors}")
+                    continue
+
+                # Skip if already discovered
+                normalized_link = self._normalize_url(link.url)
+                if normalized_link in self._discovered_urls:
+                    logger.debug(f"Skipping already discovered URL: {normalized_link}")
+                    continue
+
+                # Check database for existing discovery
+                existing = await self._session.execute(
+                    select(SourceDiscovery).where(
+                        SourceDiscovery.url == normalized_link,
+                    )
+                )
+                if existing.scalar_one_or_none():
+                    logger.debug(f"Discovery already exists in database: {normalized_link}")
+                    self._discovered_urls.add(normalized_link)
+                    continue
+
+                self._discovered_urls.add(normalized_link)
+
+                # Create discovery record
+                discovery_data = {
+                    "url": normalized_link,
+                    "title": validation.title,
+                    "description": validation.description,
+                    "discovery_method": DISCOVERY_METHODS[2],  # "link_diffusion"
+                    "discovered_by_id": discovered_by_id,
+                    "metadata": self._serialize_metadata(
+                        {
+                            "source_url": link.source_url,
+                            "anchor_text": link.anchor_text,
+                            "link_context": link.link_context,
+                            "is_feed": validation.is_feed,
+                            "validation_warnings": validation.warnings,
+                            **validation.metadata,
+                        }
+                    ),
+                    "status": DISCOVERY_STATUS[0],  # "pending"
+                    "quality_score": None,
+                }
+
+                discoveries.append(discovery_data)
+                logger.info(f"Created discovery for: {normalized_link}")
+
+        return discoveries
+
+    async def extract_links(
+        self,
+        url: str,
+        content: str | None = None,
+    ) -> list[ExtractedLink]:
+        """
+        Extract external links from article content.
+
+        Args:
+            url: Source URL (for context and relative link resolution)
+            content: Optional HTML content. If None, fetches from URL.
+
+        Returns:
+            List of extracted links
+
+        Raises:
+            httpx.HTTPError: If content fetch fails
+        """
+        # Fetch content if not provided
+        if content is None:
+            response = await self._client.get(url)
+            response.raise_for_status()
+            content = response.text
+
+        links: list[ExtractedLink] = []
+        source_domain = urlparse(url).netloc
+
+        # Extract HTML links
+        for match in self.HTML_LINK_PATTERN.finditer(content):
+            href = match.group(2)
+            anchor = match.group(3).strip()
+
+            # Skip empty anchors
+            if not anchor or anchor.isspace():
+                continue
+
+            # Clean anchor text (strip HTML tags)
+            anchor_clean = re.sub(r"<[^>]+>", "", anchor).strip()
+
+            # Resolve relative URLs
+            absolute_url = urljoin(url, href)
+
+            # Skip if same domain (internal link)
+            link_domain = urlparse(absolute_url).netloc
+            if link_domain == source_domain:
+                continue
+
+            # Skip excluded domains
+            if self._is_excluded_domain(absolute_url):
+                continue
+
+            # Normalize URL
+            normalized_url = self._normalize_url(absolute_url)
+
+            # Skip non-http protocols
+            if not normalized_url.startswith(("http://", "https://")):
+                continue
+
+            links.append(
+                ExtractedLink(
+                    url=normalized_url,
+                    source_url=url,
+                    anchor_text=anchor_clean or None,
+                )
+            )
+
+        return self._deduplicate_links(links)
+
+    async def validate_source(
+        self,
+        url: str,
+    ) -> ValidationResult:
+        """
+        Validate a URL as a potential information source.
+
+        Args:
+            url: URL to validate
+
+        Returns:
+            ValidationResult with validation details
+        """
+        errors: list[str] = []
+        warnings: list[str] = []
+        metadata: dict[str, Any] = {}
+
+        # Normalize URL
+        normalized_url = self._normalize_url(url)
+
+        # Basic URL validation
+        if not self._is_valid_url(normalized_url):
+            errors.append("Invalid URL format")
+            return ValidationResult(is_valid=False, url=normalized_url, errors=errors)
+
+        # Check excluded domains
+        if self._is_excluded_domain(normalized_url):
+            errors.append("Domain is excluded")
+            return ValidationResult(is_valid=False, url=normalized_url, errors=errors)
+
+        # Try to fetch and validate
+        try:
+            response = await self._client.get(normalized_url)
+            response.raise_for_status()
+
+            content = response.text
+            content_type = response.headers.get("content-type", "")
+
+            # Check if it's a feed
+            is_feed = self._is_feed_content(content, content_type)
+
+            # Extract title and description
+            title, description = self._extract_metadata(content)
+
+            # Store metadata
+            metadata = {
+                "status_code": response.status_code,
+                "content_type": content_type,
+                "content_length": len(content),
+                "final_url": str(response.url),
+                "redirected": str(response.url) != normalized_url,
+            }
+
+            # Add warning for redirects
+            if metadata["redirected"]:
+                warnings.append(f"URL redirects to {response.url}")
+
+            return ValidationResult(
+                is_valid=True,
+                url=normalized_url,
+                title=title,
+                description=description,
+                is_feed=is_feed,
+                warnings=warnings,
+                metadata=metadata,
+            )
+
+        except httpx.HTTPStatusError as e:
+            errors.append(f"HTTP status error: {e.response.status_code}")
+        except httpx.TimeoutException:
+            errors.append("Request timeout")
+        except httpx.NetworkError:
+            errors.append("Network error")
+        except Exception as e:
+            errors.append(f"Validation error: {str(e)}")
+
+        return ValidationResult(
+            is_valid=False,
+            url=normalized_url,
+            errors=errors,
+        )
+
+    async def close(self) -> None:
+        """Close HTTP client."""
+        await self._client.aclose()
+        logger.info("Closed HTTP client")
+
+    async def _get_active_sources(self) -> list[SourceDiscovery]:
+        """
+        Get active sources from database.
+
+        Returns:
+            List of active source discoveries
+        """
+        result = await self._session.execute(
+            select(SourceDiscovery).where(
+                SourceDiscovery.is_promoted.is_(True),
+            )
+        )
+        return list(result.scalars().all())
+
+    def _normalize_url(self, url: str) -> str:
+        """
+        Normalize URL for consistent comparison.
+
+        Args:
+            url: URL to normalize
+
+        Returns:
+            Normalized URL
+        """
+        url = url.strip().lower()
+
+        # Add scheme if missing
+        if not url.startswith(("http://", "https://")):
+            url = f"https://{url}"
+
+        # Remove trailing slash
+        if url.endswith("/"):
+            url = url[:-1]
+
+        # Remove common tracking parameters
+        parsed = urlparse(url)
+        # Keep only essential params, remove tracking
+        tracking_params = {
+            "utm_source",
+            "utm_medium",
+            "utm_campaign",
+            "utm_content",
+            "utm_term",
+            "fbclid",
+            "gclid",
+        }
+
+        if parsed.query:
+            params = [
+                p for p in parsed.query.split("&")
+                if p.split("=")[0] not in tracking_params
+            ]
+            query = "&".join(params) if params else ""
+            url = parsed._replace(query=query).geturl()
+
+        return url
+
+    def _is_valid_url(self, url: str) -> bool:
+        """
+        Check if URL has valid format.
+
+        Args:
+            url: URL to validate
+
+        Returns:
+            True if URL format is valid
+        """
+        if not url:
+            return False
+        if not url.startswith(("http://", "https://")):
+            return False
+
+        parsed = urlparse(url)
+        return not (not parsed.netloc or "." not in parsed.netloc)
+
+    def _is_excluded_domain(self, url: str) -> bool:
+        """
+        Check if URL domain is in exclusion list.
+
+        Args:
+            url: URL to check
+
+        Returns:
+            True if domain is excluded
+        """
+        domain = urlparse(url).netloc.lower()
+
+        for excluded in self.EXCLUDED_DOMAINS:
+            if domain == excluded or domain.endswith(f".{excluded}"):
+                return True
+
+        return False
+
+    def _is_feed_content(self, content: str, content_type: str) -> bool:
+        """
+        Check if content appears to be a feed.
+
+        Args:
+            content: HTML/XML content
+            content_type: Content-Type header value
+
+        Returns:
+            True if content appears to be a feed
+        """
+        # Check content type
+        content_type_lower = content_type.lower()
+        if any(ct in content_type_lower for ct in ["application/rss", "application/atom", "application/xml"]):
+            return True
+
+        # Check content for feed markers
+        feed_markers = [
+            "<rss",
+            "<feed",
+            '<rss version=',
+            "<atom:feed",
+            "<?xml",
+        ]
+        content_lower = content[:2000].lower()
+
+        return any(marker in content_lower for marker in feed_markers)
+
+    def _extract_metadata(self, content: str) -> tuple[str | None, str | None]:
+        """
+        Extract title and description from HTML content.
+
+        Args:
+            content: HTML content
+
+        Returns:
+            Tuple of (title, description)
+        """
+        title = None
+        description = None
+
+        # Extract title
+        title_match = re.search(r"<title>(.*?)</title>", content, re.IGNORECASE | re.DOTALL)
+        if title_match:
+            title = title_match.group(1).strip()
+
+        # Extract meta description
+        desc_match = re.search(
+            r'<meta\s+name=["\']description["\']\s+content=(["\'])([^"\']*?)\1',
+            content,
+            re.IGNORECASE,
+        )
+        if desc_match:
+            description = desc_match.group(2).strip()
+
+        return title, description
+
+    def _deduplicate_links(self, links: list[ExtractedLink]) -> list[ExtractedLink]:
+        """
+        Remove duplicate links based on normalized URL.
+
+        Args:
+            links: List of extracted links
+
+        Returns:
+            Deduplicated list of links
+        """
+        seen: set[str] = set()
+        unique_links: list[ExtractedLink] = []
+
+        for link in links:
+            normalized = self._normalize_url(link.url)
+            if normalized not in seen:
+                seen.add(normalized)
+                unique_links.append(link)
+
+        return unique_links
+
+    def _serialize_metadata(self, metadata: dict[str, Any]) -> str:
+        """
+        Serialize metadata to JSON string.
+
+        Args:
+            metadata: Metadata dictionary
+
+        Returns:
+            JSON string
+        """
+        import json
+
+        try:
+            return json.dumps(metadata)
+        except (TypeError, ValueError) as e:
+            logger.warning(f"Failed to serialize metadata: {e}")
+            return "{}"
+
+
+__all__ = ["LinkDiffusionStrategy", "ExtractedLink", "ValidationResult"]

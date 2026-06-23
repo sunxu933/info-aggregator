@@ -1,0 +1,69 @@
+{
+  "domain_name": "地产科技化",
+  "description": "PropTech - 地产科技化领域，包括智能建筑、物业管理数字化、地产数据分析等",
+  "keywords": [
+    "PropTech",
+    "地产科技",
+    "智能建筑",
+    "物业管理数字化",
+    "地产数据分析",
+    "地产SaaS",
+    "建筑IoT",
+    "智慧园区",
+    "房地产科技",
+    "商业地产数字化",
+    "CRE Tech"
+  ],
+  "seed_sources": [
+    {
+      "name": "JLL News",
+      "url": "https://www.jll.com.cn/news",
+      "rss_url": "https://www.jll.com.cn/rss/news",
+      "source_type": "news",
+      "description": "仲量联行中国地产资讯"
+    },
+    {
+      "name": "CBRE Research",
+      "url": "https://www.cbre.com/research",
+      "rss_url": "https://www.cbre.com/research/rss",
+      "source_type": "report",
+      "description": "CBRE研究报告"
+    },
+    {
+      "name": "明源地产研究院",
+      "url": "https://www.mydc.com",
+      "source_type": "blog",
+      "description": "地产数字化研究"
+    },
+    {
+      "name": "克而瑞地产",
+      "url": "https://www.cric.com",
+      "source_type": "news",
+      "description": "地产数据和分析"
+    },
+    {
+      "name": "PropTech China",
+      "url": "https://www.proptechchina.com",
+      "source_type": "blog",
+      "description": "中国PropTech行业资讯"
+    },
+    {
+      "name": "智慧社区网",
+      "url": "https://www.smarthomecn.com",
+      "source_type": "blog",
+      "description": "智慧社区与物业科技"
+    },
+    {
+      "name": "建筑智能化网",
+      "url": "https://www.ibcn.cn",
+      "source_type": "news",
+      "description": "建筑智能化行业资讯"
+    },
+    {
+      "name": "CRE Tech China",
+      "url": "https://www.cretechchina.com",
+      "source_type": "blog",
+      "description": "商业地产科技"
+    }
+  ]
+}

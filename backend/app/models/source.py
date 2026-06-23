@@ -1,0 +1,268 @@
+"""
+Source model for information source tracking.
+
+Represents RSS feeds, blogs, news sites, and other information sources.
+"""
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models.base import Base, IntegerIDMixin, TimestampMixin
+
+
+class Source(Base, IntegerIDMixin, TimestampMixin):
+    """
+    Source model for tracking information sources.
+
+    Attributes:
+        id: Serial primary key
+        domain_id: Foreign key to domains table
+        name: Source name
+        url: Main URL of the source
+        rss_url: RSS feed URL (if applicable)
+        source_type: Type of source (rss, blog, news, social, academic)
+        authority_score: Authority/reliability score (0-100)
+        authority_samples: Number of samples used for authority calculation
+        authority_confidence: Confidence in authority score (0-1)
+        update_frequency: Expected update frequency in hours
+        update_frequency_confidence: Confidence in frequency estimate (0-1)
+        originality_score: Originality score (0-1)
+        originality_confidence: Confidence in originality score (0-1)
+        impact_score: Impact/influence score (0-1)
+        impact_confidence: Confidence in impact score (0-1)
+        quality_score: Overall quality score (aggregated, 0-1)
+        last_crawl_at: Last successful crawl timestamp
+        last_fetch_at: Last fetch attempt timestamp
+        crawl_success_rate: Success rate of crawls (0-1)
+        consecutive_failures: Number of consecutive failed crawls
+        is_active: Whether the source is actively crawled
+        discovery_method: How the source was discovered
+        discovery_metadata: Additional discovery information
+        discovery_confidence: Confidence in discovery quality (0-1)
+        status: Source status (active, inactive, suspended, deleted)
+        created_at: Timestamp when source was created
+        updated_at: Timestamp when source was last updated
+    """
+
+    __tablename__ = "sources"
+
+    # Foreign keys
+    domain_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("domains.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    # Basic information
+    name: Mapped[str] = mapped_column(
+        String(200),
+        nullable=False,
+    )
+    url: Mapped[str] = mapped_column(
+        String(500),
+        nullable=False,
+    )
+    rss_url: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+    )
+    source_type: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="rss",
+    )
+
+    # Authority scoring
+    authority_score: Mapped[float] = mapped_column(
+        Float,
+        nullable=True,
+    )
+    authority_samples: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+    )
+    authority_confidence: Mapped[float] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    # Update frequency
+    update_frequency: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+    update_frequency_confidence: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    # Originality scoring
+    originality_score: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+    originality_confidence: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    # Impact scoring
+    impact_score: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+    impact_confidence: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    # Overall quality
+    quality_score: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    # Operational metrics
+    last_crawl_at: Mapped[datetime | None] = mapped_column(
+        nullable=True,
+    )
+    last_fetch_at: Mapped[datetime | None] = mapped_column(
+        nullable=True,
+    )
+    crawl_success_rate: Mapped[float] = mapped_column(
+        Float,
+        default=0.0,
+    )
+    consecutive_failures: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+    )
+
+    # Discovery information
+    discovery_method: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+    discovery_metadata: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+    discovery_confidence: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    # Status
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="active",
+    )
+
+    # Relationships
+    domain = relationship(
+        "Domain",
+        back_populates="sources",
+        lazy="selectin",
+    )
+    articles = relationship(
+        "Article",
+        back_populates="source",
+        lazy="dynamic",
+        cascade="all, delete-orphan",
+    )
+    links = relationship(
+        "SourceLink",
+        back_populates="source",
+        foreign_keys="SourceLink.source_id",
+        lazy="dynamic",
+        cascade="all, delete-orphan",
+    )
+
+    # Indexes
+    __table_args__ = (
+        Index("ix_sources_name", "name"),
+        Index("ix_sources_source_type", "source_type"),
+        Index("ix_sources_quality_score", "quality_score"),
+        Index("ix_sources_is_active_status", "is_active", "status"),
+        Index("ix_sources_url", "url"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<Source(id={self.id}, name='{self.name}', url='{self.url}', status='{self.status}')>"
+
+    def is_healthy(self) -> bool:
+        """Check if source is healthy for crawling."""
+        return (
+            self.is_active
+            and self.status == "active"
+            and self.consecutive_failures < 5
+        )
+
+    def calculate_quality_score(self) -> float:
+        """
+        Calculate overall quality score from sub-scores.
+
+        Returns:
+            Aggregated quality score (0-1)
+        """
+        if None in (self.authority_score, self.originality_score, self.impact_score):
+            return 0.0
+
+        # Normalize authority score from 0-100 to 0-1
+        normalized_authority = self.authority_score / 100.0
+
+        # Weighted average
+        weights = {
+            "authority": 0.4,
+            "originality": 0.3,
+            "impact": 0.3,
+        }
+
+        quality = (
+            normalized_authority * weights["authority"]
+            + self.originality_score * weights["originality"]
+            + self.impact_score * weights["impact"]
+        )
+
+        return round(quality, 4)
+
+    def record_crawl_result(self, success: bool) -> None:
+        """
+        Record a crawl attempt result.
+
+        Args:
+            success: Whether the crawl was successful
+        """
+        self.last_fetch_at = datetime.now(UTC).replace(tzinfo=None)
+
+        if success:
+            self.last_crawl_at = datetime.now(UTC).replace(tzinfo=None)
+            self.consecutive_failures = 0
+        else:
+            self.consecutive_failures += 1
+
+        # Update success rate (exponential moving average)
+        alpha = 0.1
+        new_value = 1.0 if success else 0.0
+        if self.crawl_success_rate == 0.0:
+            self.crawl_success_rate = new_value
+        else:
+            self.crawl_success_rate = (
+                alpha * new_value
+                + (1 - alpha) * self.crawl_success_rate
+            )

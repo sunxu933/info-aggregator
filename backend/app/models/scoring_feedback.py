@@ -1,0 +1,194 @@
+"""
+ScoringFeedback model for human feedback on article quality scoring.
+
+Tracks human evaluations of automated scoring to improve algorithm accuracy.
+"""
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+)
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models.base import Base, IntegerIDMixin, TimestampMixin
+
+
+class ScoringFeedback(Base, IntegerIDMixin, TimestampMixin):
+    """
+    ScoringFeedback model for human feedback on article quality.
+
+    Collects human evaluations of automatically generated scores to
+    train and improve the scoring algorithms.
+
+    Attributes:
+        id: Serial primary key
+        article_id: Foreign key to articles table
+        user_id: Foreign key to users table (who provided feedback)
+        feedback_type: Type of feedback (correction, validation, ranking)
+        phase: Which scoring phase the feedback applies to (p1, p2, final)
+
+        # Score corrections
+        corrected_relevance_score: Human-provided relevance score (0-1)
+        corrected_timeliness_score: Human-provided timeliness score (0-1)
+        corrected_importance_score: Human-provided importance score (0-1)
+        corrected_citation_score: Human-provided citation score (0-1)
+        corrected_final_score: Human-provided final score (0-1)
+
+        # Agreement metrics
+        auto_relevance_score: Original automated relevance score
+        auto_timeliness_score: Original automated timeliness score
+        auto_importance_score: Original automated importance score
+        auto_citation_score: Original automated citation score
+        auto_final_score: Original automated final score
+
+        # Feedback details
+        confidence: How confident the human is in their correction (0-1)
+        notes: Detailed feedback notes
+        tags: Tags for categorizing feedback
+        is_incorporated: Whether feedback has been incorporated into model
+        weight: Weight of this feedback for training (default 1.0)
+
+        created_at: Timestamp when feedback was provided
+        updated_at: Timestamp when feedback was last updated
+    """
+
+    __tablename__ = "scoring_feedback"
+
+    # Foreign keys
+    article_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("articles.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[str | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    # Feedback metadata
+    feedback_type: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="correction",
+    )
+    phase: Mapped[str] = mapped_column(
+        String(10),
+        nullable=False,
+    )
+
+    # Corrected scores (human-provided)
+    corrected_relevance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    corrected_timeliness_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    corrected_importance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    corrected_citation_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    corrected_final_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    # Original automated scores (for comparison)
+    auto_relevance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    auto_timeliness_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    auto_importance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    auto_citation_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    auto_final_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    # Feedback quality
+    confidence: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+        default=0.8,
+    )
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tags: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+    is_incorporated: Mapped[bool] = mapped_column(Boolean, default=False)
+    weight: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+        default=1.0,
+    )
+
+    # Relationships
+    article = relationship(
+        "Article",
+        lazy="selectin",
+    )
+    user = relationship(
+        "User",
+        lazy="selectin",
+    )
+
+    # Indexes
+    __table_args__ = (
+        Index("ix_scoring_feedback_article_id", "article_id"),
+        Index("ix_scoring_feedback_user_id", "user_id"),
+        Index("ix_scoring_feedback_phase", "phase"),
+        Index("ix_scoring_feedback_is_incorporated", "is_incorporated"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<ScoringFeedback(id={self.id}, article_id={self.article_id}, phase='{self.phase}', type='{self.feedback_type}')>"
+
+    def calculate_relevance_error(self) -> float | None:
+        """
+        Calculate error in relevance score.
+
+        Returns:
+            Absolute difference between auto and corrected score
+        """
+        if None in (self.auto_relevance_score, self.corrected_relevance_score):
+            return None
+        return abs(self.auto_relevance_score - self.corrected_relevance_score)
+
+    def calculate_final_error(self) -> float | None:
+        """
+        Calculate error in final score.
+
+        Returns:
+            Absolute difference between auto and corrected final score
+        """
+        if None in (self.auto_final_score, self.corrected_final_score):
+            return None
+        return abs(self.auto_final_score - self.corrected_final_score)
+
+    def is_high_confidence(self, threshold: float = 0.8) -> bool:
+        """
+        Check if feedback has high confidence.
+
+        Args:
+            threshold: Confidence threshold
+
+        Returns:
+            True if confidence exceeds threshold
+        """
+        return self.confidence >= threshold
+
+    def mark_incorporated(self) -> None:
+        """Mark feedback as incorporated into training model."""
+        self.is_incorporated = True
+        self.updated_at = datetime.now(UTC).replace(tzinfo=None)
+
+    def get_score_corrections(self) -> dict[str, tuple[float | None, float | None]]:
+        """
+        Get all score corrections as a dictionary.
+
+        Returns:
+            Dictionary mapping score names to (auto, corrected) tuples
+        """
+        return {
+            "relevance": (self.auto_relevance_score, self.corrected_relevance_score),
+            "timeliness": (self.auto_timeliness_score, self.corrected_timeliness_score),
+            "importance": (self.auto_importance_score, self.corrected_importance_score),
+            "citation": (self.auto_citation_score, self.corrected_citation_score),
+            "final": (self.auto_final_score, self.corrected_final_score),
+        }

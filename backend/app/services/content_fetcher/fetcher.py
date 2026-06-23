@@ -1,0 +1,347 @@
+"""
+Main content fetcher orchestrator.
+
+Coordinates content fetching from multiple source types using specialized workers.
+"""
+
+import asyncio
+import time
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.domain import Domain
+from app.models.source import Source
+from app.utils.logger import get_logger
+
+from .deduplicator import CrossSourceDeduplicator
+from .models import ArticleData, FetchResult, FetchStatus
+from .parsers import ArticleParser
+from .storage import ArticleStorage
+from .workers import APIWorker, RSSWorker, WebWorker
+
+logger = get_logger(__name__)
+
+
+class ContentFetcher:
+    """
+    Main orchestrator for content fetching.
+
+    Routes fetch requests to appropriate workers based on source type,
+    handles deduplication, and stores results.
+    """
+
+    # Worker type mapping
+    WORKER_TYPES = {
+        "rss": "rss",
+        "blog": "rss",
+        "web": "web",
+        "api": "api",
+        "news": "web",
+    }
+
+    def __init__(
+        self,
+        db_session: AsyncSession,
+        redis_client,
+        config: dict | None = None,
+    ) -> None:
+        """
+        Initialize the content fetcher.
+
+        Args:
+            db_session: Database session
+            redis_client: Redis client for caching
+            config: Optional configuration dictionary
+        """
+        self.session = db_session
+        self.redis = redis_client
+        self.config = config or {}
+
+        # Initialize components
+        self.article_parser = ArticleParser()
+        self.storage = ArticleStorage(db_session)
+
+        # Initialize deduplicator
+        self.deduplicator = CrossSourceDeduplicator(
+            redis_client=redis_client,
+            embedding_service=self._get_embedding_service(),
+        )
+
+        # Workers will be initialized on first use
+        self._workers: dict[str, RSSWorker | WebWorker | APIWorker] | None = None
+        self._logger = logger
+
+    def _get_embedding_service(self):
+        """Get embedding service for vector deduplication."""
+        # Lazy import to avoid circular dependencies
+        try:
+            from app.services.llm_scoring.embedding import EmbeddingService
+            return EmbeddingService()
+        except ImportError:
+            logger.warning("Embedding service not available, vector deduplication disabled")
+            return None
+
+    @property
+    def workers(self) -> dict[str, RSSWorker | WebWorker | APIWorker]:
+        """Lazy initialization of workers."""
+        if self._workers is None:
+            self._workers = {
+                "rss": RSSWorker(
+                    parser_service=None,  # Will use internal parsing
+                    article_parser=self.article_parser,
+                ),
+                "web": WebWorker(article_parser=self.article_parser),
+                "api": APIWorker(article_parser=self.article_parser),
+            }
+        return self._workers
+
+    async def init_workers(self) -> None:
+        """Initialize async workers (like Playwright)."""
+        web_worker = self.workers.get("web")
+        if isinstance(web_worker, WebWorker):
+            await web_worker.init()
+
+    async def shutdown_workers(self) -> None:
+        """Shutdown async workers."""
+        web_worker = self.workers.get("web")
+        if isinstance(web_worker, WebWorker):
+            await web_worker.shutdown()
+
+    async def fetch_source(self, source: Source) -> FetchResult:
+        """
+        Fetch content from a single source.
+
+        Args:
+            source: Source to fetch from
+
+        Returns:
+            FetchResult with articles and metadata
+        """
+        start_time = time.time()
+        result = FetchResult(
+            source_id=source.id,
+            status=FetchStatus.SUCCESS,
+        )
+
+        # Check if source is healthy
+        if not source.is_healthy():
+            result.status = FetchStatus.SKIPPED
+            result.add_error(f"Source {source.id} is not healthy for fetching")
+            result.metadata["skip_reason"] = "unhealthy_source"
+            return result
+
+        try:
+            # Determine worker type
+            worker_type = self._get_worker_type(source)
+
+            # Get appropriate worker
+            worker = self.workers.get(worker_type)
+            if worker is None:
+                result.status = FetchStatus.FAILED
+                result.add_error(f"No worker available for type: {worker_type}")
+                return result
+
+            # Fetch articles
+            articles = await worker.fetch(source)
+            result.articles = articles
+
+            # Update source metrics
+            source.record_crawl_result(len(articles) > 0)
+
+            if len(articles) == 0:
+                result.status = FetchStatus.PARTIAL
+                result.add_error("No articles fetched")
+
+        except Exception as e:
+            self._logger.error(f"Error fetching source {source.id}: {e}")
+            result.status = FetchStatus.FAILED
+            result.add_error(str(e))
+            source.record_crawl_result(False)
+
+        finally:
+            result.fetch_time = time.time() - start_time
+            result.metadata["worker_type"] = self._get_worker_type(source)
+
+        return result
+
+    async def batch_fetch(
+        self,
+        sources: list[Source],
+        concurrency: int = 5,
+    ) -> list[FetchResult]:
+        """
+        Fetch content from multiple sources concurrently.
+
+        Args:
+            sources: List of sources to fetch
+            concurrency: Maximum concurrent fetches
+
+        Returns:
+            List of FetchResults
+        """
+        semaphore = asyncio.Semaphore(concurrency)
+
+        async def fetch_with_semaphore(source: Source) -> FetchResult:
+            async with semaphore:
+                return await self.fetch_source(source)
+
+        tasks = [fetch_with_semaphore(source) for source in sources]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Convert exceptions to failed results
+        fetch_results: list[FetchResult] = []
+        for i, result in enumerate(results):
+            if isinstance(result, Exception):
+                fetch_results.append(
+                    FetchResult(
+                        source_id=sources[i].id,
+                        status=FetchStatus.FAILED,
+                        errors=[str(result)],
+                    )
+                )
+            else:
+                fetch_results.append(result)
+
+        return fetch_results
+
+    async def process_domain(
+        self,
+        domain_id: int,
+        process_and_deduplicate: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Fetch and process all content for a domain.
+
+        Args:
+            domain_id: Domain ID to process
+            process_and_deduplicate: Whether to deduplicate and store
+
+        Returns:
+            Dictionary with processing results
+        """
+        # Get domain
+        domain_result = await self.session.execute(
+            select(Domain).where(Domain.id == domain_id)
+        )
+        domain = domain_result.scalar_one_or_none()
+
+        if domain is None:
+            raise ValueError(f"Domain {domain_id} not found")
+
+        # Get active sources for domain
+        sources_result = await self.session.execute(
+            select(Source)
+            .where(Source.domain_id == domain_id)
+            .where(Source.is_active)
+            .where(Source.status == "active")
+        )
+        sources = list(sources_result.scalars().all())
+
+        if not sources:
+            return {
+                "domain_id": domain_id,
+                "source_count": 0,
+                "article_count": 0,
+                "duplicate_count": 0,
+                "stored_count": 0,
+                "errors": ["No active sources found for domain"],
+            }
+
+        # Batch fetch from all sources
+        results = await self.batch_fetch(sources)
+
+        # Collect all articles
+        all_articles: list[ArticleData] = []
+        total_errors: list[str] = []
+
+        for result in results:
+            all_articles.extend(result.articles)
+            total_errors.extend(result.errors)
+
+        if process_and_deduplicate:
+            # Deduplicate articles
+            unique_articles = await self.deduplicator.deduplicate_articles(
+                all_articles,
+            )
+
+            # Store articles
+            stored_count = 0
+            for article_data in unique_articles:
+                try:
+                    await self.storage.store_article(article_data)
+                    stored_count += 1
+                except Exception as e:
+                    self._logger.error(f"Error storing article: {e}")
+                    total_errors.append(str(e))
+
+            return {
+                "domain_id": domain_id,
+                "domain_name": domain.name,
+                "source_count": len(sources),
+                "article_count": len(all_articles),
+                "duplicate_count": len(all_articles) - len(unique_articles),
+                "stored_count": stored_count,
+                "errors": total_errors[:10],  # Limit errors in response
+            }
+
+        return {
+            "domain_id": domain_id,
+            "domain_name": domain.name,
+            "source_count": len(sources),
+            "article_count": len(all_articles),
+            "duplicate_count": 0,
+            "stored_count": 0,
+            "errors": total_errors[:10],
+        }
+
+    def _get_worker_type(self, source: Source) -> str:
+        """
+        Determine appropriate worker type for a source.
+
+        Args:
+            source: Source to classify
+
+        Returns:
+            Worker type string
+        """
+        # Direct lookup
+        if source.source_type in self.WORKER_TYPES:
+            return self.WORKER_TYPES[source.source_type]
+
+        # Check for RSS URL
+        if source.rss_url:
+            return "rss"
+
+        # Default to web worker
+        return "web"
+
+    async def get_fetch_stats(self, domain_id: int | None = None) -> dict[str, Any]:
+        """
+        Get statistics about recent fetches.
+
+        Args:
+            domain_id: Optional domain ID to filter by
+
+        Returns:
+            Dictionary with fetch statistics
+        """
+        # This would typically query a fetch_stats table or similar
+        # For now, return basic info
+        from sqlalchemy import func, select
+
+        query = select(func.count(Source.id)).where(Source.is_active)
+
+        if domain_id:
+            query = query.where(Source.domain_id == domain_id)
+
+        result = await self.session.execute(query)
+        active_source_count = result.scalar()
+
+        return {
+            "domain_id": domain_id,
+            "active_source_count": active_source_count,
+            "last_fetch_at": datetime.utcnow().isoformat(),
+        }
