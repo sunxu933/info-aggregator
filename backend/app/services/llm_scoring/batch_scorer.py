@@ -8,7 +8,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from .base import LLMClient
@@ -62,7 +62,8 @@ class BatchScorer:
         self,
         llm_client: LLMClient,
         redis_client=None,
-        cache_ttl: timedelta = DEFAULT_CACHE_TTL
+        cache_ttl: timedelta = DEFAULT_CACHE_TTL,
+        daily_limit: int | None = None,
     ):
         """
         初始化批量评分器
@@ -71,10 +72,25 @@ class BatchScorer:
             llm_client: LLM客户端实例
             redis_client: Redis客户端（可选，用于缓存）
             cache_ttl: 缓存过期时间
+            daily_limit: 当日 LLM 调用上限（None = 从 settings 读；0 = 禁用）
         """
         self.llm = llm_client
         self.redis = redis_client
         self.cache_ttl = cache_ttl
+
+        # Cost control: read daily_limit from settings if not provided
+        if daily_limit is None:
+            try:
+                from app.core.config import get_settings
+                daily_limit = get_settings().scoring_daily_limit
+            except Exception:
+                daily_limit = 200  # safe default if settings unavailable
+        self.daily_limit = daily_limit
+        try:
+            from app.core.config import get_settings
+            self.alert_threshold = get_settings().scoring_alert_threshold
+        except Exception:
+            self.alert_threshold = 0.8
 
     async def batch_score(
         self,
@@ -99,70 +115,69 @@ class BatchScorer:
         """
         total = len(articles)
         results = [None] * total
-        pending_indices = []
+        pending_indices = []  # list of (idx, article, content_hash)
         cached_count = 0
 
-        # 第一阶段：检查缓存
+        # 第一阶段：检查缓存（按 content_hash 语义去重，跨 article_id 也命中）
         if use_cache:
             for idx, article in enumerate(articles):
-                article_id = article.get("id")
-                if article_id:
-                    cached_score = await self._get_cached_score(article_id)
-                    if cached_score:
-                        results[idx] = cached_score
-                        cached_count += 1
-                        if progress_callback:
-                            progress_callback(idx + 1, total)
-                    else:
-                        pending_indices.append((idx, article))
+                content_hash = self._get_content_hash(article)
+                cached_score = await self._get_cached_score(content_hash=content_hash)
+                if cached_score:
+                    results[idx] = cached_score
+                    cached_count += 1
+                    if progress_callback:
+                        progress_callback(idx + 1, total)
                 else:
-                    pending_indices.append((idx, article))
+                    pending_indices.append((idx, article, content_hash))
 
             logger.info(f"Found {cached_count} cached scores out of {total} articles")
         else:
-            pending_indices = [(idx, article) for idx, article in enumerate(articles)]
+            pending_indices = [(idx, article, self._get_content_hash(article)) for idx, article in enumerate(articles)]
 
         # 第二阶段：批量调用LLM
+        # 2a) Cost control: 先检查日限额，超限直接降级为 default_score（不消耗 LLM 预算）
         if pending_indices:
-            pending_articles = [article for _, article in pending_indices]
-
-            try:
-                batch_results = await self.llm.batch_score(
-                    pending_articles,
-                    domain,
-                    batch_size=batch_size
+            allowed, current_count = await self._check_and_increment_daily(
+                len(pending_indices)
+            )
+            if not allowed:
+                logger.error(
+                    f"LLM daily limit ({self.daily_limit}) exceeded "
+                    f"(current={current_count}), degrading {len(pending_indices)} articles to default scores"
                 )
+                for idx, article, _ in pending_indices:
+                    results[idx] = self._default_score(article, domain)
+                return results
 
-                # 将结果填入正确位置
-                for (idx, article), score in zip(pending_indices, batch_results, strict=False):
-                    results[idx] = score
+            # 2b) 实际调用 LLM
+            pending_articles = [article for _, article, _ in pending_indices]
 
-                    # 缓存结果
-                    article_id = article.get("id")
-                    if article_id and use_cache and not score.get("error"):
-                        await self._cache_score(article_id, score)
+            batch_results = await self.llm.batch_score(
+                pending_articles,
+                domain,
+                batch_size=batch_size
+            )
 
-                    if progress_callback:
-                        progress_callback(len([r for r in results if r is not None]), total)
+            # 将结果填入正确位置
+            for (idx, article, content_hash), score in zip(pending_indices, batch_results, strict=False):
+                results[idx] = score
 
-            except Exception as e:
-                logger.error(f"Batch scoring failed: {e}")
-                # 填充失败位置为默认值
-                for idx, article in pending_indices:
-                    if results[idx] is None:
-                        results[idx] = self._default_score(article, domain)
+                # 缓存结果（按 content_hash 语义键，跨 article_id 复用）
+                if use_cache and not score.get("error"):
+                    await self._cache_score(content_hash, score, article_id=article.get("id"))
+
+                if progress_callback:
+                    progress_callback(len([r for r in results if r is not None]), total)
 
         return results
 
     def _get_cache_key(self, article_id: str) -> str:
         """
-        生成缓存键
+        基于 article_id 的缓存键（保留旧接口以兼容历史调用方）。
 
-        Args:
-            article_id: 文章ID
-
-        Returns:
-            缓存键
+        新代码应优先使用 :meth:`_get_content_cache_key`（基于 content_hash 语义去重），
+        同一内容跨 article_id 也能命中缓存。
         """
         return f"llm_score:{self.llm.provider_name}:{self.llm.model}:{article_id}"
 
@@ -185,63 +200,127 @@ class BatchScorer:
 
     def _get_content_cache_key(self, content_hash: str) -> str:
         """
-        生成基于内容哈希的缓存键
-
-        Args:
-            content_hash: 内容哈希
-
-        Returns:
-            内容缓存键
+        生成基于内容哈希的缓存键（推荐用法，语义去重）。
         """
         return f"llm_score:content:{self.llm.provider_name}:{self.llm.model}:{content_hash}"
 
-    async def _get_cached_score(self, article_id: str) -> dict[str, Any] | None:
+    def _daily_counter_key(self) -> str:
+        """Return Redis key for today's LLM call counter (UTC)."""
+        return f"llm:calls:{datetime.utcnow().strftime('%Y-%m-%d')}"
+
+    async def _check_and_increment_daily(self, increment: int = 1) -> tuple[bool, int]:
         """
-        获取缓存评分
+        Increment daily LLM call counter and check against limit.
 
         Args:
-            article_id: 文章ID
+            increment: How many calls this batch will make (default 1).
 
         Returns:
-            缓存的评分结果，如果不存在则返回None
+            (allowed, current_count). When allowed is False the caller should
+            degrade to default scores (skip LLM). current_count=-1 means Redis
+            is unavailable (fail-open).
+        """
+        if self.daily_limit <= 0 or not self.redis:
+            return True, -1
+        try:
+            key = self._daily_counter_key()
+            # INCRBY is atomic across the batch
+            count = await self.redis.incrby(key, increment)
+            if count == increment:
+                # First call today — set 48h TTL (covers date rollover + grace)
+                await self.redis.expire(key, 48 * 3600)
+
+            if count > self.daily_limit:
+                # Roll back the increment so retries tomorrow see the right number
+                # (best-effort; if Redis is down here, the next batch will correct it)
+                try:
+                    await self.redis.decrby(key, increment)
+                except Exception:
+                    pass
+                return False, count
+
+            usage_ratio = count / self.daily_limit
+            if usage_ratio >= self.alert_threshold:
+                logger.warning(
+                    f"LLM daily usage at {count}/{self.daily_limit} "
+                    f"({usage_ratio:.0%}), threshold={self.alert_threshold:.0%}"
+                )
+            return True, count
+        except Exception as e:
+            logger.warning(f"Failed to check daily limit (fail-open): {e}")
+            return True, -1
+
+    async def _get_cached_score(
+        self,
+        article_id: str | None = None,
+        content_hash: str | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        获取缓存评分。优先按 content_hash 查（语义去重，跨 article_id 命中），
+        退化到 article_id（兼容旧数据）。
         """
         if not self.redis:
             return None
 
-        try:
-            cache_key = self._get_cache_key(article_id)
-            cached_data = await self.redis.get(cache_key)
+        # Try content_hash first (new behavior)
+        keys_to_try = []
+        if content_hash:
+            keys_to_try.append(("content_hash", self._get_content_cache_key(content_hash)))
+        if article_id:
+            keys_to_try.append(("article_id", self._get_cache_key(article_id)))
 
-            if cached_data:
-                return json.loads(cached_data)
+        try:
+            for label, cache_key in keys_to_try:
+                cached_data = await self.redis.get(cache_key)
+                if cached_data:
+                    return json.loads(cached_data)
         except Exception as e:
-            logger.warning(f"Failed to get cached score for article {article_id}: {e}")
+            logger.warning(f"Failed to get cached score (article_id={article_id}): {e}")
 
         return None
 
-    async def _cache_score(self, article_id: str, score: dict[str, Any]):
+    async def _cache_score(
+        self,
+        cache_key_or_id: str,
+        score: dict[str, Any],
+        article_id: str | None = None,
+    ):
         """
-        缓存评分结果
+        缓存评分结果。
+
+        主键（必传）：content_hash — 语义去重，未来相同内容会命中
+        副键（可选）：article_id — 让其他系统按 article_id 也能查到
 
         Args:
-            article_id: 文章ID
+            cache_key_or_id: 主键（约定为 content_hash）
             score: 评分结果
+            article_id: 文章ID（可选，写入 article_id→content_hash 索引）
         """
         if not self.redis:
             return
 
+        content_hash = cache_key_or_id
         try:
-            cache_key = self._get_cache_key(article_id)
             ttl_seconds = int(self.cache_ttl.total_seconds())
+            content_key = self._get_content_cache_key(content_hash)
 
-            await self.redis.setex(
-                cache_key,
+            # 主键 + 副键 一起写
+            pipeline = self.redis.pipeline()
+            pipeline.setex(
+                content_key,
                 ttl_seconds,
-                json.dumps(score, ensure_ascii=False)
+                json.dumps(score, ensure_ascii=False),
             )
-            logger.debug(f"Cached score for article {article_id}")
+            if article_id:
+                pipeline.setex(
+                    self._get_cache_key(article_id),
+                    ttl_seconds,
+                    json.dumps(score, ensure_ascii=False),
+                )
+            await pipeline.execute()
+            logger.debug(f"Cached score for content_hash={content_hash[:8]}... article_id={article_id}")
         except Exception as e:
-            logger.warning(f"Failed to cache score for article {article_id}: {e}")
+            logger.warning(f"Failed to cache score for content_hash={content_hash[:8]}...: {e}")
 
     async def cache_scores(
         self,

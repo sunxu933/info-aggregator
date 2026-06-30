@@ -2,7 +2,8 @@
 Celery tasks for multi-stage article scoring.
 
 These tasks handle:
-- Stage 1: Heuristic scoring (relevance, timeliness, importance)
+- Article embedding generation (Jina AI, 768 dimensions)
+- Stage 1: Cosine similarity scoring (embedding-based relevance)
 - Stage 2: LLM-based scoring for top candidates
 - Score aggregation and final ranking
 - Top 20 daily selection
@@ -11,7 +12,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from celery import chain
+from celery import chain, group
 from sqlalchemy import and_, desc, select, update
 
 from app.db.base import get_db_context
@@ -19,19 +20,44 @@ from app.models.article import Article
 from app.models.domain import Domain
 from app.services.llm_scoring.batch_scorer import BatchScorer
 from app.services.llm_scoring.factory import create_llm_client
+from app.services.scoring.aggregator import ScoreAggregator
+from app.services.scoring.stage1.timeliness_scorer import TimelinessScorer
 from app.tasks.celery_app import celery_app
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+# 模块级单例 - TimelinessScorer / ScoreAggregator 均无状态,可安全复用
+_TIMELINESS_SCORER = TimelinessScorer()
+_SCORE_AGGREGATOR = ScoreAggregator()
+
+
+def _cosine_similarity(a: list[float], b: list[float]) -> float:
+    """
+    Compute cosine similarity between two vectors.
+
+    cosine(a, b) = dot(a, b) / (||a|| * ||b||)
+    Returns a value in [-1, 1]; 1 means identical, 0 means orthogonal.
+    """
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    norm_a = sum(x * x for x in a) ** 0.5
+    norm_b = sum(y * y for y in b) ** 0.5
+    if norm_a == 0 or norm_b == 0:
+        return 0.0
+    return dot / (norm_a * norm_b)
 
 
 @celery_app.task(
     bind=True,
     max_retries=3,
     default_retry_delay=300,
-    name="app.tasks.scoring.score_stage1_task",
+    name="app.tasks.scoring_tasks.score_stage1_task",
 )
-def score_stage1_task(self, domain_id: int, date: str | None = None) -> dict[str, Any]:
+def score_stage1_task(
+    self, domain_id: int | None = None, date: str | None = None
+) -> dict[str, Any]:
     """
     阶段一评分任务 - 全量文章启发式评分.
 
@@ -41,12 +67,23 @@ def score_stage1_task(self, domain_id: int, date: str | None = None) -> dict[str
     - 重要性评分: 基于来源权威度、内容长度
 
     Args:
-        domain_id: 领域ID
+        domain_id: 领域ID,None 表示扫描所有 active domains（beat schedule 入口）
         date: 目标日期 (YYYY-MM-DD格式)，默认为今天
 
     Returns:
         评分结果字典
     """
+    if domain_id is None:
+        try:
+            return asyncio.run(_score_stage1_all_domains(date))
+        except Exception as e:
+            logger.error(f"Error in score_stage1_task (all-domains): {e}", exc_info=True)
+            return {
+                "success": False,
+                "date": date,
+                "error": str(e),
+                "domains_processed": 0,
+            }
     try:
         return asyncio.run(_score_stage1_async(domain_id, date))
     except Exception as e:
@@ -63,6 +100,56 @@ def score_stage1_task(self, domain_id: int, date: str | None = None) -> dict[str
             "error": str(e),
             "articles_scored": 0,
         }
+
+
+async def _score_stage1_all_domains(date: str | None) -> dict[str, Any]:
+    """
+    Stage1 all-domains dispatch (beat schedule 入口).
+
+    扫描所有 status='active' 的领域，循环调用 _score_stage1_async。
+    单个 domain 失败不影响其它 domain,最终聚合 per-domain 结果。
+    """
+    async with get_db_context() as db:
+        domains_result = await db.execute(
+            select(Domain).where(Domain.status == "active").order_by(Domain.id)
+        )
+        domains = domains_result.scalars().all()
+        domain_meta = [(d.id, d.name) for d in domains]
+
+    if not domain_meta:
+        return {
+            "success": True,
+            "date": date,
+            "domains_processed": 0,
+            "message": "No active domains",
+        }
+
+    per_domain = []
+    for did, name in domain_meta:
+        try:
+            r = await _score_stage1_async(did, date)
+            per_domain.append({"domain_id": did, "domain_name": name, **r})
+        except Exception as e:
+            logger.error(
+                f"score_stage1_all_domains failed for domain {did} ({name}): {e}",
+                exc_info=True,
+            )
+            per_domain.append({
+                "domain_id": did,
+                "domain_name": name,
+                "success": False,
+                "error": str(e),
+            })
+
+    succeeded = sum(1 for r in per_domain if r.get("success"))
+    return {
+        "success": True,
+        "date": date,
+        "domains_processed": len(domain_meta),
+        "domains_succeeded": succeeded,
+        "domains_failed": len(domain_meta) - succeeded,
+        "per_domain": per_domain,
+    }
 
 
 async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[str, Any]:
@@ -133,22 +220,35 @@ async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[s
 
         logger.info(f"Starting Stage 1 scoring for {len(articles)} articles in domain {domain.name}")
 
-        # 提取领域关键词
+        # 提取领域关键词（带权重）和领域中心向量
         domain_keywords = _extract_domain_keywords(domain)
+        domain_keywords_with_weights = _extract_domain_keywords_with_weights(domain)
+        domain_name = domain.name
+        domain_description = domain.description or ""
+        domain_embedding: list[float] | None = domain.embedding  # 768维中心向量
 
         scored_count = 0
+        embedding_used_count = 0
         for article in articles:
-            # 计算各项分数
+            # 计算各项分数（嵌入向量作为第一优先级相关性信号）
             relevance_score, relevance_confidence = _calculate_relevance(
-                article, domain_keywords
+                article,
+                domain_keywords,
+                domain_keywords_with_weights,
+                domain_name,
+                domain_description,
+                domain_embedding,
             )
-            timeliness_score, timeliness_confidence = _calculate_timeliness(
+            if article.embedding is not None and domain_embedding is not None:
+                embedding_used_count += 1
+
+            timeliness_score, timeliness_confidence = await _calculate_timeliness(
                 article, target_date
             )
             importance_score, importance_confidence = _calculate_importance(article)
 
-            # 聚合阶段一原始分数
-            weights = {"relevance": 0.5, "timeliness": 0.3, "importance": 0.2}
+            # 方案设计权重（Section 6.2）：相关性40% + 时效性30% + 启发式30%
+            weights = {"relevance": 0.40, "timeliness": 0.30, "importance": 0.30}
             raw_score = (
                 relevance_score * weights["relevance"]
                 + timeliness_score * weights["timeliness"]
@@ -169,14 +269,15 @@ async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[s
             article.p1_importance_confidence = importance_confidence
             article.p1_raw_score = raw_score
             article.p1_raw_confidence = raw_confidence
-            article.processing_status = "stage1_completed"
+            article.transition_to("stage1_completed")
 
             scored_count += 1
 
         await db.commit()
 
         logger.info(
-            f"Stage 1 scoring completed: {scored_count} articles scored for domain {domain.name}"
+            f"Stage 1 scoring completed: {scored_count} articles scored "
+            f"(embedding used: {embedding_used_count}/{scored_count}) for domain {domain.name}"
         )
 
         return {
@@ -185,6 +286,7 @@ async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[s
             "domain_name": domain.name,
             "date": date,
             "articles_scored": scored_count,
+            "embedding_used_count": embedding_used_count,
         }
 
 
@@ -206,55 +308,182 @@ def _extract_domain_keywords(domain: Domain) -> list[str]:
     return []
 
 
+def _extract_domain_keywords_with_weights(domain: Domain) -> dict[str, float]:
+    """
+    从领域对象提取关键词及其权重.
+
+    Args:
+        domain: 领域对象
+
+    Returns:
+        关键词权重字典
+    """
+    if domain.keywords:
+        if isinstance(domain.keywords, dict):
+            return domain.keywords
+        elif isinstance(domain.keywords, list):
+            # 列表形式默认为权重1.0
+            return {kw: 1.0 for kw in domain.keywords}
+    return {}
+
+
 def _calculate_relevance(
-    article: Article, domain_keywords: list[str]
+    article: Article,
+    domain_keywords: list[str],
+    domain_keywords_with_weights: dict[str, float] | None = None,
+    domain_name: str = "",
+    domain_description: str = "",
+    domain_embedding: list[float] | None = None,
 ) -> tuple[float, float]:
     """
-    计算相关性评分.
+    计算相关性评分 - 嵌入向量版（方案设计 Section 6.2 规范）。
 
-    基于标题和摘要与领域关键词的匹配度.
+    第一优先级：cosine_similarity(article.embedding, domain.embedding)
+    回退策略：无 embedding 时使用关键词+语义分组
+
+    方案设计权重（Section 6.2）：
+        嵌入相关性 = 40%  (cosine similarity, 归一化到 0-1)
+        时效性     = 30%  (时间衰减，在调用方加权)
+        启发式     = 30%  (长度/结构，在调用方加权)
+
+    筛选阈值（Section 6.2）：
+        cosine < 0.3 → 低相关性，大幅惩罚
+        cosine 0.3-0.7 → 中等相关性
+        cosine > 0.7 → 高相关性
 
     Args:
         article: 文章对象
         domain_keywords: 领域关键词列表
+        domain_keywords_with_weights: 关键词权重字典
+        domain_name: 领域名称
+        domain_description: 领域描述
+        domain_embedding: 领域中心向量（768维），来自 domains.embedding
 
     Returns:
         (分数, 置信度) 元组
     """
-    if not domain_keywords:
-        return 0.5, 0.3
+    # ===== 核心：嵌入向量 cosine similarity =====
+    if domain_embedding is not None and article.embedding is not None:
+        cosine_sim = _cosine_similarity(article.embedding, domain_embedding)
+
+        # cosine_similarity 返回 [-1, 1]，归一化到 [0, 1]
+        # cosine=1  → relevance=1.0
+        # cosine=0  → relevance=0.5  (正交向量给0.5分)
+        # cosine<0  → relevance<0.5  (负相关惩罚)
+        embedding_relevance = (cosine_sim + 1.0) / 2.0
+
+        # 置信度：有 embedding 时置信度高（0.6-0.95）
+        confidence = min(0.95, 0.6 + 0.3 * embedding_relevance)
+
+        # 最低阈值过滤：cosine < 0.3 → relevance < 0.65，大幅惩罚
+        if cosine_sim < 0.3:
+            embedding_relevance = embedding_relevance * 0.6
+
+        return (embedding_relevance, confidence)
+
+    # ===== 回退策略：无 embedding 时使用关键词+语义分组 =====
+    if domain_keywords_with_weights is None:
+        domain_keywords_with_weights = {kw: 1.0 for kw in domain_keywords}
 
     title_lower = article.title.lower() if article.title else ""
-    excerpt_lower = article.excerpt.lower() if article.excerpt else ""
+    excerpt_lower = (article.excerpt or "").lower()
+    content_lower = (article.content or "")[:2000].lower()
 
-    # 计算关键词匹配数
-    matched_keywords = 0
-    for keyword in domain_keywords:
+    # 关键词加权匹配
+    matched_score = 0.0
+    for keyword, weight in domain_keywords_with_weights.items():
         keyword_lower = keyword.lower()
-        if keyword_lower in title_lower or keyword_lower in excerpt_lower:
-            matched_keywords += 1
+        if keyword_lower in title_lower:
+            matched_score += weight * 0.5
+        elif keyword_lower in excerpt_lower:
+            matched_score += weight * 0.3
+        elif keyword_lower in content_lower:
+            matched_score += weight * 0.15
 
-    # 计算相关性分数
-    match_ratio = matched_keywords / len(domain_keywords) if domain_keywords else 0
+    max_possible_score = sum(domain_keywords_with_weights.values()) * 0.5
+    keyword_score = min(1.0, matched_score / max_possible_score) if max_possible_score > 0 else 0.0
 
-    # 标题匹配权重更高
-    title_match_bonus = 0.2 if any(
-        kw.lower() in title_lower for kw in domain_keywords
-    ) else 0
+    # PropTech 语义分组
+    proptech_tech_groups = {
+        "地产科技": ["PropTech", "proptech", "PropTech", "房产科技", "地产科技"],
+        "智慧空间": ["智能家居", "智慧楼宇", "智慧社区", "智慧园区", "全屋智能", "智能门锁", "智能安防", "智能照明", "homekit", "米家", "鸿蒙", "smart home system", "building automation"],
+        "物联网AI": ["物联网", "IoT", "iot", "智能硬件", "传感器", "zigbee", "z-wave", "Matter协议", "edge computing"],
+        "BIM与数字化": ["BIM", "bim", "数字孪生", "智慧工地", "智慧消防", "能耗管理", "智能抄表", "digital twin"],
+        "机器人服务": ["建筑机器人", "巡检机器人", "清洁机器人", "配送机器人", "服务机器人", "construction robot", "inspection robot", "drone scanning"],
+        "AI房产应用": ["AI listing", "AI valuation", "AI mortgage", "algorithmic pricing", "machine learning real estate", "AI home search"],
+        "虚拟现实": ["virtual tour", "3D tour", "VR tour", "metaverse real estate", "augmented reality home"],
+        "智能建筑": ["smart building", "intelligent building", "building management system", "HVAC automation", "energy efficient building"],
+    }
+    realestate_news_groups = {
+        "房产买卖": ["housing market", "home price", "mortgage rate", "real estate market", "home sales"],
+        "租金报告": ["rent report", "rental market", "affordable housing", "landlord", "tenant"],
+    }
 
-    relevance_score = min(1.0, match_ratio + title_match_bonus)
+    search_text = title_lower + " " + excerpt_lower
 
-    # 置信度基于匹配数量
-    confidence = min(1.0, 0.3 + matched_keywords * 0.1)
+    tech_matches = 0
+    matched_tech_groups = []
+    for group_name, group_keywords in proptech_tech_groups.items():
+        for kw in group_keywords:
+            if kw.lower() in search_text:
+                tech_matches += 1
+                if group_name not in matched_tech_groups:
+                    matched_tech_groups.append(group_name)
+                break
 
-    return relevance_score, confidence
+    news_matches = 0
+    matched_news_groups = []
+    for group_name, group_keywords in realestate_news_groups.items():
+        for kw in group_keywords:
+            if kw.lower() in search_text:
+                news_matches += 1
+                if group_name not in matched_news_groups:
+                    matched_news_groups.append(group_name)
+                break
+
+    tech_score = min(1.0, len(matched_tech_groups) / 8.0) * 0.6
+
+    if news_matches > 0 and tech_matches == 0:
+        news_penalty = min(0.3, len(matched_news_groups) * 0.1)
+        semantic_score = -news_penalty
+    else:
+        semantic_score = tech_score
+
+    # 离题惩罚
+    off_topic_indicators = {
+        "通用AI": ["ChatGPT", "GPT-4", "OpenAI", "大语言模型", "LLM", "AI聊天", "AI写作", "AI绘画", "artificial general intelligence", "AGI"],
+        "电商消费": ["双十一", "618", "直播带货", "网红", "抖音带货", "shopping", "e-commerce", "Amazon Prime", "retail sale"],
+        "游戏娱乐": ["游戏", "电竞", "王者荣耀", "吃鸡", "原神", "gaming", "esports", "video game", "PlayStation", "Xbox"],
+        "汽车": ["汽车", "电动车", "新能源车", "自动驾驶", "特斯拉", "比亚迪", "electric vehicle", "EV", "Tesla", "self-driving"],
+        "医疗健康": ["医院", "医生", "药品", "医疗", "医保", "healthcare", "hospital", "medical", "drug", "pharma"],
+        "社交媒体": ["twitter", "instagram", "facebook", "tiktok", "社交媒体", "网红", "influencer"],
+    }
+
+    off_topic_penalty = 0.0
+    for category, keywords in off_topic_indicators.items():
+        for kw in keywords:
+            if kw.lower() in search_text:
+                off_topic_penalty += 0.15
+                break
+
+    if semantic_score < 0:
+        final_score = keyword_score * 0.3 + semantic_score + max(0, 1.0 - off_topic_penalty) * 0.1
+    else:
+        final_score = keyword_score * 0.4 + semantic_score + max(0, 1.0 - off_topic_penalty) * 0.1
+
+    final_score = max(0.0, min(1.0, final_score))
+    match_count = sum(1 for kw in domain_keywords if kw.lower() in search_text)
+    confidence = min(1.0, 0.2 + match_count * 0.15 + len(matched_tech_groups) * 0.1)
+
+    return final_score, confidence
 
 
-def _calculate_timeliness(article: Article, target_date: datetime) -> tuple[float, float]:
+async def _calculate_timeliness(article: Article, target_date: datetime) -> tuple[float, float]:
     """
-    计算时效性评分.
+    计算时效性评分 (委托给 service 层 TimelinessScorer).
 
-    基于文章发布时间与目标日期的差距.
+    使用指数衰减模型: timeliness = exp(-λ * age_days),
+    λ = ln(2) / half_life, news 类半衰期 5 天.
 
     Args:
         article: 文章对象
@@ -266,25 +495,23 @@ def _calculate_timeliness(article: Article, target_date: datetime) -> tuple[floa
     if not article.published_at:
         return 0.5, 0.2
 
-    # 计算时间差（小时）- use naive UTC for comparison
-    pub_naive = article.published_at.replace(tzinfo=None) if article.published_at.tzinfo else article.published_at
-    time_diff = (target_date - pub_naive).total_seconds() / 3600
+    # 统一到 naive datetime (DB 列 TIMESTAMP WITHOUT TIME ZONE)
+    pub_naive = (
+        article.published_at.replace(tzinfo=None)
+        if article.published_at.tzinfo
+        else article.published_at
+    )
+    target_naive = (
+        target_date.replace(tzinfo=None) if target_date.tzinfo else target_date
+    )
 
-    # 时效性衰减模型
-    if time_diff <= 6:
-        timeliness_score = 1.0
-    elif time_diff <= 24:
-        timeliness_score = 0.9
-    elif time_diff <= 48:
-        timeliness_score = 0.7
-    elif time_diff <= 72:
-        timeliness_score = 0.5
-    elif time_diff <= 168:  # 一周
-        timeliness_score = 0.3
-    else:
-        timeliness_score = 0.1
+    timeliness_score = await _TIMELINESS_SCORER.calculate_timeliness(
+        published_at=pub_naive,
+        article_type="news",        # 默认 news 类型, 5 天半衰期
+        reference_time=target_naive,
+    )
 
-    # 置信度基于是否有明确的发布时间
+    # 置信度: 有明确发布时间 = 0.8, 否则 0.2
     confidence = 0.8 if article.published_at else 0.2
 
     return timeliness_score, confidence
@@ -330,10 +557,13 @@ def _calculate_importance(article: Article) -> tuple[float, float]:
     bind=True,
     max_retries=2,
     default_retry_delay=600,
-    name="app.tasks.scoring.score_stage2_task",
+    name="app.tasks.scoring_tasks.score_stage2_task",
 )
 def score_stage2_task(
-    self, domain_id: int, date: str | None = None, candidate_count: int = 100
+    self,
+    domain_id: int | None = None,
+    date: str | None = None,
+    candidate_count: int = 100,
 ) -> dict[str, Any]:
     """
     阶段二评分任务 - 候选文章LLM评分.
@@ -346,13 +576,24 @@ def score_stage2_task(
     - 相关性精排: 更精准的相关性判断
 
     Args:
-        domain_id: 领域ID
+        domain_id: 领域ID,None 表示扫描所有 active domains（beat schedule 入口）
         date: 目标日期
         candidate_count: 候选文章数量 (默认100)
 
     Returns:
         评分结果字典
     """
+    if domain_id is None:
+        try:
+            return asyncio.run(_score_stage2_all_domains(date, candidate_count))
+        except Exception as e:
+            logger.error(f"Error in score_stage2_task (all-domains): {e}", exc_info=True)
+            return {
+                "success": False,
+                "date": date,
+                "error": str(e),
+                "domains_processed": 0,
+            }
     try:
         return asyncio.run(_score_stage2_async(domain_id, date, candidate_count))
     except Exception as e:
@@ -368,6 +609,55 @@ def score_stage2_task(
             "error": str(e),
             "articles_scored": 0,
         }
+
+
+async def _score_stage2_all_domains(
+    date: str | None, candidate_count: int
+) -> dict[str, Any]:
+    """
+    Stage2 all-domains dispatch (beat schedule 入口).
+    """
+    async with get_db_context() as db:
+        domains_result = await db.execute(
+            select(Domain).where(Domain.status == "active").order_by(Domain.id)
+        )
+        domains = domains_result.scalars().all()
+        domain_meta = [(d.id, d.name) for d in domains]
+
+    if not domain_meta:
+        return {
+            "success": True,
+            "date": date,
+            "domains_processed": 0,
+            "message": "No active domains",
+        }
+
+    per_domain = []
+    for did, name in domain_meta:
+        try:
+            r = await _score_stage2_async(did, date, candidate_count)
+            per_domain.append({"domain_id": did, "domain_name": name, **r})
+        except Exception as e:
+            logger.error(
+                f"score_stage2_all_domains failed for domain {did} ({name}): {e}",
+                exc_info=True,
+            )
+            per_domain.append({
+                "domain_id": did,
+                "domain_name": name,
+                "success": False,
+                "error": str(e),
+            })
+
+    succeeded = sum(1 for r in per_domain if r.get("success"))
+    return {
+        "success": True,
+        "date": date,
+        "domains_processed": len(domain_meta),
+        "domains_succeeded": succeeded,
+        "domains_failed": len(domain_meta) - succeeded,
+        "per_domain": per_domain,
+    }
 
 
 async def _score_stage2_async(
@@ -482,18 +772,26 @@ async def _score_stage2_async(
                     logger.warning(f"LLM scoring failed for article {article.id}: {score_result.get('reasoning', 'Unknown error')}")
                     continue
 
-                # 映射LLM评分到数据库字段
-                article.p2_citation_score = score_result.get("depth_score", 0.5)
-                article.p2_cross_link_score = score_result.get("uniqueness_score", 0.5)
+                # 映射LLM评分到数据库字段 (真语义列: depth / uniqueness)
+                depth = score_result.get("depth_score")
+                uniqueness = score_result.get("uniqueness_score")
+                relevance_s2 = score_result.get("relevance_score")
+                article.p2_depth_score = depth if depth is not None else 0.5
+                article.p2_uniqueness_score = uniqueness if uniqueness is not None else 0.5
+                # 旧列保留 (观察期 1 周) 以保证既有查询/前端展示不崩
+                article.p2_citation_score = article.p2_depth_score
+                article.p2_cross_link_score = article.p2_uniqueness_score
 
-                # 阶段二原始分数聚合
-                article.p2_raw_score = (
-                    score_result.get("depth_score", 0.5) * 0.4
-                    + score_result.get("uniqueness_score", 0.5) * 0.3
-                    + score_result.get("relevance_score", 0.5) * 0.3
-                )
+                # 阶段二原始分数: 委托 ScoreAggregator (设计 6.3: 5 维加和)
+                article.p2_raw_score = _SCORE_AGGREGATOR.aggregate_stage2({
+                    "depth_score": article.p2_depth_score,
+                    "uniqueness_score": article.p2_uniqueness_score,
+                    "p2_relevance_score": relevance_s2,
+                    "p1_timeliness_score": article.p1_timeliness_score,
+                    "p1_importance_score": article.p1_importance_score,
+                })
                 article.p2_raw_confidence = 0.7  # LLM评分置信度
-                article.processing_status = "stage2_completed"
+                article.transition_to("stage2_completed")
 
                 scored_count += 1
 
@@ -512,29 +810,43 @@ async def _score_stage2_async(
 
         except Exception as e:
             logger.error(f"LLM scoring failed: {e}", exc_info=True)
-            # 更新处理状态为失败
+            # 更新处理状态为失败 (skip already-successful articles)
             for article in candidates:
-                article.processing_status = "stage2_failed"
-                article.error_message = str(e)[:500]
+                if article.processing_status == "stage1_completed":
+                    article.transition_to("stage2_failed")
+                    article.error_message = str(e)[:500]
 
             await db.commit()
             raise
 
 
-@celery_app.task(name="app.tasks.scoring.aggregate_scores_task")
-def aggregate_scores_task(domain_id: int, date: str | None = None) -> dict[str, Any]:
+@celery_app.task(name="app.tasks.scoring_tasks.aggregate_scores_task")
+def aggregate_scores_task(
+    domain_id: int | None = None, date: str | None = None
+) -> dict[str, Any]:
     """
     分数聚合任务 - 计算最终排名分数.
 
     聚合阶段一和阶段二分数，计算最终排名分数和百分位.
 
     Args:
-        domain_id: 领域ID
+        domain_id: 领域ID,None 表示扫描所有 active domains（beat schedule 入口）
         date: 目标日期
 
     Returns:
         聚合结果字典
     """
+    if domain_id is None:
+        try:
+            return asyncio.run(_aggregate_scores_all_domains(date))
+        except Exception as e:
+            logger.error(f"Error in aggregate_scores_task (all-domains): {e}", exc_info=True)
+            return {
+                "success": False,
+                "date": date,
+                "error": str(e),
+                "domains_processed": 0,
+            }
     try:
         return asyncio.run(_aggregate_scores_async(domain_id, date))
     except Exception as e:
@@ -546,6 +858,53 @@ def aggregate_scores_task(domain_id: int, date: str | None = None) -> dict[str, 
             "error": str(e),
             "articles_updated": 0,
         }
+
+
+async def _aggregate_scores_all_domains(date: str | None) -> dict[str, Any]:
+    """
+    Aggregate all-domains dispatch (beat schedule 入口).
+    """
+    async with get_db_context() as db:
+        domains_result = await db.execute(
+            select(Domain).where(Domain.status == "active").order_by(Domain.id)
+        )
+        domains = domains_result.scalars().all()
+        domain_meta = [(d.id, d.name) for d in domains]
+
+    if not domain_meta:
+        return {
+            "success": True,
+            "date": date,
+            "domains_processed": 0,
+            "message": "No active domains",
+        }
+
+    per_domain = []
+    for did, name in domain_meta:
+        try:
+            r = await _aggregate_scores_async(did, date)
+            per_domain.append({"domain_id": did, "domain_name": name, **r})
+        except Exception as e:
+            logger.error(
+                f"aggregate_scores_all_domains failed for domain {did} ({name}): {e}",
+                exc_info=True,
+            )
+            per_domain.append({
+                "domain_id": did,
+                "domain_name": name,
+                "success": False,
+                "error": str(e),
+            })
+
+    succeeded = sum(1 for r in per_domain if r.get("success"))
+    return {
+        "success": True,
+        "date": date,
+        "domains_processed": len(domain_meta),
+        "domains_succeeded": succeeded,
+        "domains_failed": len(domain_meta) - succeeded,
+        "per_domain": per_domain,
+    }
 
 
 async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str, Any]:
@@ -631,7 +990,7 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
             article.final_rank_score = final_score
             article.final_rank_confidence = 0.8  # 综合置信度
             article.final_rank_percentile = percentile
-            article.processing_status = "completed"
+            article.transition_to("completed")
 
         await db.commit()
 
@@ -646,20 +1005,33 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
         }
 
 
-@celery_app.task(name="app.tasks.scoring.generate_top20_task")
-def generate_top20_task(domain_id: int, date: str | None = None) -> dict[str, Any]:
+@celery_app.task(name="app.tasks.scoring_tasks.generate_top20_task")
+def generate_top20_task(
+    domain_id: int | None = None, date: str | None = None
+) -> dict[str, Any]:
     """
     生成Top20任务 - 选择并标记当日Top20文章.
 
     筛选合格文章，按最终分数排序，标记is_top20并设置daily_rank.
 
     Args:
-        domain_id: 领域ID
+        domain_id: 领域ID,None 表示扫描所有 active domains（beat schedule 入口）
         date: 目标日期
 
     Returns:
         Top20生成结果字典
     """
+    if domain_id is None:
+        try:
+            return asyncio.run(_generate_top20_all_domains(date))
+        except Exception as e:
+            logger.error(f"Error in generate_top20_task (all-domains): {e}", exc_info=True)
+            return {
+                "success": False,
+                "date": date,
+                "error": str(e),
+                "domains_processed": 0,
+            }
     try:
         return asyncio.run(_generate_top20_async(domain_id, date))
     except Exception as e:
@@ -671,6 +1043,53 @@ def generate_top20_task(domain_id: int, date: str | None = None) -> dict[str, An
             "error": str(e),
             "top20_count": 0,
         }
+
+
+async def _generate_top20_all_domains(date: str | None) -> dict[str, Any]:
+    """
+    Generate Top20 all-domains dispatch (beat schedule 入口).
+    """
+    async with get_db_context() as db:
+        domains_result = await db.execute(
+            select(Domain).where(Domain.status == "active").order_by(Domain.id)
+        )
+        domains = domains_result.scalars().all()
+        domain_meta = [(d.id, d.name) for d in domains]
+
+    if not domain_meta:
+        return {
+            "success": True,
+            "date": date,
+            "domains_processed": 0,
+            "message": "No active domains",
+        }
+
+    per_domain = []
+    for did, name in domain_meta:
+        try:
+            r = await _generate_top20_async(did, date)
+            per_domain.append({"domain_id": did, "domain_name": name, **r})
+        except Exception as e:
+            logger.error(
+                f"generate_top20_all_domains failed for domain {did} ({name}): {e}",
+                exc_info=True,
+            )
+            per_domain.append({
+                "domain_id": did,
+                "domain_name": name,
+                "success": False,
+                "error": str(e),
+            })
+
+    succeeded = sum(1 for r in per_domain if r.get("success"))
+    return {
+        "success": True,
+        "date": date,
+        "domains_processed": len(domain_meta),
+        "domains_succeeded": succeeded,
+        "domains_failed": len(domain_meta) - succeeded,
+        "per_domain": per_domain,
+    }
 
 
 async def _generate_top20_async(domain_id: int, date: str | None) -> dict[str, Any]:
@@ -770,16 +1189,18 @@ async def _generate_top20_async(domain_id: int, date: str | None) -> dict[str, A
         }
 
 
-@celery_app.task(name="app.tasks.scoring.daily_scoring_workflow")
+@celery_app.task(name="app.tasks.scoring_tasks.daily_scoring_workflow")
 def daily_scoring_workflow(domain_id: int, date: str | None = None) -> dict[str, Any]:
     """
-    每日评分工作流 - 按顺序执行完整评分流程.
+    每日评分工作流 - 按顺序执行完整评分流程。
 
-    工作流:
-    1. 阶段一评分 (全量启发式评分)
-    2. 阶段二评分 (Top N LLM评分)
-    3. 分数聚合 (计算最终分数)
-    4. Top20生成 (标记当日最优文章)
+    工作流（方案设计 Section 3.2）：
+    1. 生成领域中心向量（如尚未生成）
+    2. 生成文章 embedding（如尚未生成）
+    3. 阶段一评分 (cosine similarity + 时效性 + 启发式)
+    4. 阶段二评分 (Top N LLM评分)
+    5. 分数聚合 (计算最终分数)
+    6. Top20生成 (标记当日最优文章)
 
     Args:
         domain_id: 领域ID
@@ -789,25 +1210,40 @@ def daily_scoring_workflow(domain_id: int, date: str | None = None) -> dict[str,
         工作流执行结果字典
     """
     try:
-        # 构建工作流链
-        workflow = chain(
-            score_stage1_task.s(domain_id, date),
-            score_stage2_task.s(domain_id, date),
-            aggregate_scores_task.s(domain_id, date),
-            generate_top20_task.s(domain_id, date),
+        # 动态导入避免循环依赖
+        from app.tasks.embedding_tasks import (
+            generate_article_embeddings,
+            generate_domain_center_embedding,
         )
 
-        # 执行工作流
+        # 使用 chain 确保严格顺序执行
+        # si() = signature immutable，防止 chain 将前一步结果作为参数注入
+        # 每个任务独立接收 domain_id 和 date
+        workflow = chain(
+            # Step 1: 确保领域中心向量存在（幂等，已有则跳过）
+            generate_domain_center_embedding.si(domain_id),
+            # Step 2: 为文章生成 embedding（幂等，已有则跳过）
+            generate_article_embeddings.si(domain_id, date),
+            # Step 3: Stage1 cosine similarity 评分
+            score_stage1_task.si(domain_id, date),
+            # Step 4: Stage2 LLM 评分
+            score_stage2_task.si(domain_id, date),
+            # Step 5: 分数聚合
+            aggregate_scores_task.si(domain_id, date),
+            # Step 6: Top20 生成
+            generate_top20_task.si(domain_id, date),
+        )
+
         result = workflow()
 
-        logger.info(f"Daily scoring workflow initiated for domain {domain_id} on {date}")
+        logger.info(f"Daily scoring workflow completed for domain {domain_id} on {date}")
 
         return {
             "success": True,
             "domain_id": domain_id,
             "date": date,
             "workflow_id": result.id,
-            "message": "Daily scoring workflow initiated",
+            "message": "Daily scoring workflow completed",
         }
 
     except Exception as e:
@@ -820,7 +1256,7 @@ def daily_scoring_workflow(domain_id: int, date: str | None = None) -> dict[str,
         }
 
 
-@celery_app.task(name="app.tasks.scoring.batch_daily_workflow")
+@celery_app.task(name="app.tasks.scoring_tasks.batch_daily_workflow")
 def batch_daily_workflow(date: str | None = None) -> dict[str, Any]:
     """
     批量执行所有活跃领域的每日评分工作流.
@@ -832,7 +1268,19 @@ def batch_daily_workflow(date: str | None = None) -> dict[str, Any]:
         批量执行结果字典
     """
     try:
-        return asyncio.run(_batch_daily_workflow_async(date))
+        # 处理 eager 模式（task_always_eager=True）下已有事件循环的情况
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop and loop.is_running():
+            # Eager 模式：已在事件循环中，使用 ensure_future
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                result = pool.submit(asyncio.run, _batch_daily_workflow_async(date))
+                return result.result()
+        else:
+            return asyncio.run(_batch_daily_workflow_async(date))
     except Exception as e:
         logger.error(f"Error in batch_daily_workflow: {e}", exc_info=True)
         return {
@@ -886,7 +1334,7 @@ async def _batch_daily_workflow_async(date: str | None) -> dict[str, Any]:
         }
 
 
-@celery_app.task(name="app.tasks.scoring.cleanup_old_top20")
+@celery_app.task(name="app.tasks.scoring_tasks.cleanup_old_top20")
 def cleanup_old_top20(days: int = 30) -> dict[str, Any]:
     """
     清理旧的Top20标记.

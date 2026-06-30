@@ -130,3 +130,26 @@ alembic/versions/__pycache__/
 playwright-report/
 test-results/
 playwright/.cache/
+
+# D 类一次性脚本/批处理 (2026-06-30 旭哥拍板加 .gitignore)
+_start_backend.bat
+_start_backend.py
+_start_frontend.py
+check-services.bat
+check_articles.py
+direct_test.py
+manual_score.py
+setup_db.sql
+start.bat
+start-stable.bat
+stop.bat
+start_services.sh
+backend/nul
+docker-compose.override.yml.disabled
+e2e_screenshots/
+scripts/probe_rss.py
+scripts/generate_article_embeddings.py
+scripts/generate_embeddings.py
+scripts/run_embedding_scoring.py
+scripts/run_full_scoring.py
+scripts/score_proptech_articles.py

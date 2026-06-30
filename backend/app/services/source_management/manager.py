@@ -232,7 +232,7 @@ class SourceManager:
         Recalculate quality scores for all sources in a domain.
 
         This updates the quality_score field for each source based on
-        its sub-scores (authority, originality, impact).
+        its 4 sub-scores (authority, originality, impact, frequency).
 
         Args:
             domain_id: Domain ID
@@ -246,6 +246,7 @@ class SourceManager:
         """
         from app.services.source_management.evaluators import (
             AuthorityEvaluator,
+            FrequencyEvaluator,
             InfluenceEvaluator,
             OriginalityEvaluator,
         )
@@ -264,6 +265,7 @@ class SourceManager:
         authority_eval = AuthorityEvaluator(self.session)
         originality_eval = OriginalityEvaluator(self.session)
         influence_eval = InfluenceEvaluator(self.session)
+        frequency_eval = FrequencyEvaluator(self.session)
 
         for source in sources:
             try:
@@ -279,7 +281,11 @@ class SourceManager:
                 source.originality_score = originality
                 source.impact_score = influence
 
-                # Calculate overall quality
+                # Frequency metrics — updates source.update_frequency (hours)
+                await frequency_eval.update_source_frequency(source)
+
+                # Calculate overall quality (4-dim weighted: authority 0.30,
+                # originality 0.25, impact 0.25, frequency 0.20)
                 quality = source.calculate_quality_score()
                 source.quality_score = quality
 

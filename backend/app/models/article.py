@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from math import ceil
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
+
 
 def _naive_utc_now() -> datetime:
     """Return current UTC time as a naive datetime (for columns without timezone)."""
@@ -26,6 +28,55 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, BigIntegerIDMixin, TimestampMixin
+
+
+class ProcessingStatus:
+    """
+    Article processing states with explicit transition rules.
+
+    Valid transitions:
+        pending       → stage1_completed
+        stage1_completed → stage2_completed, stage2_failed
+        stage2_completed → completed
+        stage2_failed → stage2_completed  (retry)
+        completed     → (terminal, no outgoing)
+
+    Any other transition → ValueError at runtime.
+    """
+
+    PENDING = "pending"
+    STAGE1_COMPLETED = "stage1_completed"
+    STAGE2_COMPLETED = "stage2_completed"
+    STAGE2_FAILED = "stage2_failed"
+    COMPLETED = "completed"
+
+    _VALID_TRANSITIONS: dict[str, set[str]] = {
+        PENDING: {STAGE1_COMPLETED},
+        STAGE1_COMPLETED: {STAGE2_COMPLETED, STAGE2_FAILED},
+        STAGE2_COMPLETED: {COMPLETED},
+        STAGE2_FAILED: {STAGE2_COMPLETED},
+        COMPLETED: set(),  # Terminal state
+    }
+
+    VALID_STATES: set[str] = {
+        PENDING, STAGE1_COMPLETED, STAGE2_COMPLETED,
+        STAGE2_FAILED, COMPLETED,
+    }
+
+    @classmethod
+    def validate_transition(cls, current: str, next_state: str) -> None:
+        """Raise ValueError if the transition is not allowed."""
+        allowed = cls._VALID_TRANSITIONS.get(current)
+        if allowed is None:
+            raise ValueError(
+                f"Invalid current processing_status: '{current}'. "
+                f"Valid states: {sorted(cls.VALID_STATES)}"
+            )
+        if next_state not in allowed:
+            raise ValueError(
+                f"Illegal transition: '{current}' → '{next_state}'. "
+                f"Allowed from '{current}': {sorted(allowed)}"
+            )
 
 
 class Article(Base, BigIntegerIDMixin, TimestampMixin):
@@ -137,6 +188,12 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
         default=_naive_utc_now,
     )
 
+    # Embedding - Jina AI v2 (768 dimensions), populated via embedding service
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(768),
+        nullable=True,
+    )
+
     # Phase 1 Scoring - Content Analysis
     p1_relevance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     p1_relevance_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -152,6 +209,8 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
     p2_reference_quality: Mapped[float | None] = mapped_column(Float, nullable=True)
     p2_citation_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     p2_cross_link_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p2_depth_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p2_uniqueness_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     p2_raw_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     p2_raw_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
 
@@ -244,6 +303,19 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
     def is_processed(self) -> bool:
         """Check if article has been fully processed."""
         return self.processing_status == "completed" and self.has_final_rank()
+
+    def transition_to(self, next_state: str) -> None:
+        """
+        Transition to a new processing status with validation.
+
+        Args:
+            next_state: Target processing status
+
+        Raises:
+            ValueError: If the transition is not in the valid transition table
+        """
+        ProcessingStatus.validate_transition(self.processing_status, next_state)
+        self.processing_status = next_state
 
     def calculate_reading_time(self, words_per_minute: int = 250) -> int:
         """

@@ -1,222 +1,487 @@
 """
 Embedding service factory.
 
-Provides factory functions for creating embedding service instances
-based on configuration settings.
+Provides a unified interface for generating text embeddings via configurable
+providers (Jina AI, Zhipu AI, OpenAI, etc.).
 """
+import asyncio
+import os
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Protocol
 
-from typing import Union
+import httpx
+import numpy as np
+import requests
+from pydantic import BaseModel, Field
 
-from app.core.config import settings
-from app.utils.logger import get_logger
-
-from .jina_client import JinaEmbeddingService
-from .local_client import LocalEmbeddingService
-from .openai_client import OpenAIEmbeddingService
-from .zhipu_client import ZhipuEmbeddingService
-
-logger = get_logger(__name__)
-
-# Type alias for all embedding services
-EmbeddingServiceType = Union[
-    JinaEmbeddingService,
-    LocalEmbeddingService,
-    OpenAIEmbeddingService,
-    ZhipuEmbeddingService,
-]
+# Ensure .env is loaded into os.environ (pydantic-settings reads .env but
+# doesn't export to os.getenv(), which EmbeddingConfig depends on)
+_env_path = Path(__file__).parent.parent.parent.parent / ".env"
+if _env_path.exists():
+    import dotenv
+    dotenv.load_dotenv(_env_path)
 
 
-def get_embedding_service(
-    provider: str | None = None,
-    api_key: str | None = None,
-    **kwargs: dict,
-) -> EmbeddingServiceType:
+class EmbeddingConfig(BaseModel):
+    """Embedding service configuration."""
+
+    provider: str = Field(default_factory=lambda: os.getenv("EMBEDDING_PROVIDER", "jina"))
+    model: str = Field(default_factory=lambda: os.getenv("EMBEDDING_MODEL", "jina-embeddings-v2-base-zh"))
+    api_key: str = Field(default_factory=lambda: os.getenv("EMBEDDING_API_KEY", ""))
+    api_base: str = Field(
+        default_factory=lambda: os.getenv(
+            "EMBEDDING_API_BASE",
+            "https://api.jina.ai/v1",
+        )
+    )
+    proxy: str = Field(default_factory=lambda: os.getenv("EMBEDDING_PROXY", ""))
+    dimension: int = 768  # Jina default; overridden per provider
+
+    def validate_config(self) -> None:
+        """Validate that required config is present."""
+        if not self.api_key:
+            raise ValueError(
+                f"EMBEDDING_API_KEY is not set. "
+                f"Get your free API key at https://jina.ai/embeddings/ "
+                f"Current provider: {self.provider}"
+            )
+
+
+class EmbeddingResult(BaseModel):
+    """Result from a single embedding call."""
+
+    embedding: list[float]
+    model: str
+    usage: int  # tokens used
+    provider: str
+
+
+class EmbeddingService(ABC):
+    """Abstract base class for embedding services.
+
+    Subclasses MUST implement :meth:`embed` (batch-oriented, returns ``EmbeddingResult``).
+    The convenience helpers :meth:`encode` (single) and :meth:`batch_encode` are
+    derived from ``embed`` and return ``np.ndarray`` for backward compatibility with
+    callers (relevance_scorer, vector_dedup) that pre-date the factory pattern.
     """
-    Create an embedding service instance based on provider type.
 
-    Args:
-        provider: The embedding provider name (jina, zhipu, openai, local).
-                 If None, reads from settings.EMBEDDING_PROVIDER.
-        api_key: API key for the provider. If None, reads from settings.
-        **kwargs: Additional provider-specific parameters.
+    @abstractmethod
+    async def embed(self, texts: list[str]) -> list[EmbeddingResult]:
+        """
+        Generate embeddings for a batch of texts.
 
-    Returns:
-        EmbeddingService: An instance of the appropriate embedding service.
+        Args:
+            texts: List of text strings to embed (max batch size depends on provider)
 
-    Raises:
-        ValueError: If the provider is unknown or API key is missing.
+        Returns:
+            List of EmbeddingResult, one per input text
+        """
+        ...
+
+    async def encode(self, text: str) -> np.ndarray:
+        """
+        Encode a single text into an embedding vector (ndarray).
+
+        Convenience wrapper over :meth:`embed`. Returns np.float32 array shaped
+        ``(dimension,)``.
+
+        Raises:
+            ValueError: If ``text`` is empty / whitespace-only.
+        """
+        if not text or not text.strip():
+            raise ValueError("Text cannot be empty or only whitespace")
+        cleaned = text.strip()
+        results = await self.embed([cleaned])
+        if not results:
+            raise RuntimeError(f"{type(self).__name__}.embed() returned no result")
+        return np.asarray(results[0].embedding, dtype=np.float32)
+
+    async def batch_encode(self, texts: list[str]) -> np.ndarray:
+        """
+        Encode multiple texts into an embedding matrix (ndarray of shape ``(n, dim)``).
+
+        Splits large inputs into MAX_BATCH_SIZE-sized chunks to avoid provider rate
+        limits. Empty / whitespace-only inputs are filtered out before the call.
+        """
+        if not texts:
+            raise ValueError("Texts list cannot be empty")
+
+        cleaned = [t.strip() for t in texts if t and t.strip()]
+        if not cleaned:
+            raise ValueError("At least one valid (non-empty) text is required")
+
+        all_embeddings: list[list[float]] = []
+        batch_size = 100  # safe default; jina_client.MAX_BATCH_SIZE was 100
+        for i in range(0, len(cleaned), batch_size):
+            chunk = cleaned[i : i + batch_size]
+            results = await self.embed(chunk)
+            all_embeddings.extend(r.embedding for r in results)
+
+        return np.asarray(all_embeddings, dtype=np.float32)
+
+
+# ---------------------------------------------------------------------------
+# Jina AI implementation
+# ---------------------------------------------------------------------------
+
+
+class JinaEmbeddingService(EmbeddingService):
     """
-    if provider is None:
-        # Try to get from settings, fallback to environment
-        provider = getattr(settings, "EMBEDDING_PROVIDER", "openai")
+    Jina AI embedding service.
 
-    provider = provider.lower().strip()
+    Model: jina-embeddings-v2-base-zh
+    Dimensions: 768
+    Free tier: 1,000,000 tokens/month
+    API: https://api.jina.ai/v1/embeddings
+    """
 
-    if api_key is None:
-        # Try to get from settings based on provider
-        if provider == "jina":
-            api_key = getattr(settings, "JINA_API_KEY", "")
-        elif provider == "zhipu":
-            api_key = getattr(settings, "ZHIPU_API_KEY", "")
-        elif provider == "openai":
-            api_key = getattr(settings, "OPENAI_API_KEY", "")
-        elif provider == "local":
-            # Local provider doesn't require API key
-            api_key = None
-        else:
-            api_key = getattr(settings, "EMBEDDING_API_KEY", "")
+    DEFAULT_MODEL = "jina-embeddings-v2-base-zh"
+    DIMENSION = 768
 
-    if not api_key and provider != "local":
-        raise ValueError(f"API key is required for provider '{provider}'")
+    def __init__(self, config: EmbeddingConfig) -> None:
+        self.api_key = config.api_key
+        self.model = config.model or self.DEFAULT_MODEL
+        self.api_base = config.api_base.rstrip("/")
+        self.proxy = config.proxy or None  # None = no proxy
+        self.trust_env = False  # Disable reading HTTP_PROXY/HTTPS_PROXY env vars
 
-    if provider == "jina":
-        logger.info("Creating Jina embedding service")
-        return JinaEmbeddingService(api_key=api_key, **kwargs)
+    async def embed(self, texts: list[str]) -> list[EmbeddingResult]:
+        """Call Jina AI embeddings API."""
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.model,
+            "input": texts,
+        }
 
-    elif provider == "zhipu":
-        logger.info("Creating ZhipuAI embedding service")
-        return ZhipuEmbeddingService(api_key=api_key, **kwargs)
+        async with httpx.AsyncClient(timeout=60.0, proxy=self.proxy, trust_env=self.trust_env) as client:
+            response = await client.post(
+                f"{self.api_base}/embeddings",
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
 
-    elif provider == "openai":
-        # Get base_url from kwargs or settings
-        base_url = kwargs.pop(
-            "base_url",
-            getattr(settings, "EMBEDDING_API_BASE", "https://api.openai.com/v1"),
+        results = []
+        for item in data.get("data", []):
+            results.append(
+                EmbeddingResult(
+                    embedding=item["embedding"],
+                    model=self.model,
+                    usage=data.get("usage", {}).get("total_tokens", 0),
+                    provider="jina",
+                )
+            )
+        return results
+
+
+# ---------------------------------------------------------------------------
+# Zhipu AI implementation (placeholder - same interface)
+# ---------------------------------------------------------------------------
+
+
+class ZhipuEmbeddingService(EmbeddingService):
+    """
+    Zhipu AI embedding service (embedding-3).
+
+    Dimensions: 1024
+    API: https://open.bigmodel.cn/api/paas/v4/embeddings
+    Docs: https://open.bigmodel.cn/dev/api#embedding
+    """
+
+    DEFAULT_MODEL = "embedding-3"
+    DIMENSION = 1024
+    API_BASE = "https://open.bigmodel.cn/api/paas/v4"
+
+    def __init__(self, config: EmbeddingConfig) -> None:
+        self.api_key = config.api_key
+        self.model = config.model or self.DEFAULT_MODEL
+        self.api_base = self.API_BASE
+        self.proxy = config.proxy or None  # None = bypass proxy (trust_env behavior)
+        self.trust_env = False  # Critical: must be False to bypass corporate proxy
+
+    def _sync_embed(self, texts: list[str]) -> list[EmbeddingResult]:
+        """
+        Synchronous embed using requests (avoids httpx/SQLAlchemy SSL conflict in
+        corporate environment where importing SQLAlchemy breaks httpx TLS).
+        """
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.model,
+            "input": texts,
+        }
+
+        # requests respects NO_PROXY; use it to bypass corporate proxy for embedding API
+        resp = requests.post(
+            f"{self.api_base}/embeddings",
+            headers=headers,
+            json=payload,
+            timeout=60,
+            proxies={"http": None, "https": None} if not self.proxy else None,
         )
-        # Get model from kwargs or settings
-        model = kwargs.pop(
-            "model",
-            getattr(settings, "OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"),
-        )
-        logger.info(f"Creating OpenAI embedding service with model '{model}'")
-        return OpenAIEmbeddingService(
-            api_key=api_key,
-            base_url=base_url,
-            model=model,
-            **kwargs,
-        )
+        resp.raise_for_status()
+        data = resp.json()
 
-    elif provider == "local":
-        # Get model_path from kwargs or settings (for future use)
-        model_path = kwargs.pop(
-            "model_path",
-            getattr(settings, "LOCAL_EMBEDDING_MODEL_PATH", None),
-        )
-        logger.info("Creating local embedding service (placeholder)")
-        return LocalEmbeddingService(model_path=model_path, **kwargs)
+        results = []
+        for item in data.get("data", []):
+            embedding = item["embedding"]
+            # Zhipu returns 1024-dim; normalize to 768 for DB consistency
+            if len(embedding) > 768:
+                embedding = embedding[:768]
+            elif len(embedding) < 768:
+                embedding = embedding + [0.0] * (768 - len(embedding))
+            results.append(
+                EmbeddingResult(
+                    embedding=embedding,
+                    model=self.model,
+                    usage=data.get("usage", {}).get("total_tokens", 0),
+                    provider="zhipu",
+                )
+            )
+        return results
 
-    else:
+    async def embed(self, texts: list[str]) -> list[EmbeddingResult]:
+        """
+        Async wrapper that runs the synchronous requests call.
+        Always runs directly (the sync call is non-blocking for our use case).
+        ThreadPoolExecutor is NOT used because it can deadlock in some Windows
+        environments with SSL/requests interaction in async event loops.
+        """
+        return self._sync_embed(texts)
+
+
+# ---------------------------------------------------------------------------
+# MiniMax embedding implementation
+# ---------------------------------------------------------------------------
+
+
+class MiniMaxEmbeddingService(EmbeddingService):
+    """
+    MiniMax embedding service (embo-01).
+
+    Dimensions: 1536 (truncated to 768 for DB consistency)
+    API: https://api.minimax.chat/v1/embeddings?GroupId={group_id}
+    Docs: https://platform.minimax.com/document/embeddings
+    """
+
+    DEFAULT_MODEL = "embo-01"
+    DIMENSION = 1536
+    API_BASE = "https://api.minimax.chat/v1/embeddings"
+
+    def __init__(self, config: EmbeddingConfig) -> None:
+        self.api_key = config.api_key
+        self.model = self.DEFAULT_MODEL  # Always use embo-01, not the global default
+        self.proxy = config.proxy or None
+
+    def _sync_embed(self, texts: list[str]) -> list[EmbeddingResult]:
+        """Synchronous embed using requests (avoids httpx/SQLAlchemy SSL conflict)."""
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.model,
+            "texts": texts,
+            "type": "db",  # "db" = stored vectors (for articles/domains)
+        }
+
+        resp = requests.post(
+            self.API_BASE,
+            headers=headers,
+            json=payload,
+            timeout=60,
+            proxies={"http": None, "https": None} if not self.proxy else None,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+        # MiniMax uses base_resp for status
+        base_resp = data.get("base_resp", {})
+        if base_resp.get("status_code", 0) != 0:
+            raise RuntimeError(
+                f"MiniMax API error: {base_resp.get('status_code')} "
+                f"- {base_resp.get('status_msg', 'unknown')}"
+            )
+
+        vectors = data.get("vectors", [])
+        total_tokens = data.get("total_tokens", 0)
+
+        results = []
+        for embedding in vectors:
+            # MiniMax returns 1536-dim; truncate to 768 for DB consistency
+            if len(embedding) > 768:
+                embedding = embedding[:768]
+            elif len(embedding) < 768:
+                embedding = embedding + [0.0] * (768 - len(embedding))
+            results.append(
+                EmbeddingResult(
+                    embedding=embedding,
+                    model=self.model,
+                    usage=total_tokens // max(len(vectors), 1),
+                    provider="minimax",
+                )
+            )
+        return results
+
+    async def embed(self, texts: list[str]) -> list[EmbeddingResult]:
+        return self._sync_embed(texts)
+
+
+# ---------------------------------------------------------------------------
+# Alibaba DashScope embedding implementation
+# ---------------------------------------------------------------------------
+
+
+class DashScopeEmbeddingService(EmbeddingService):
+    """
+    Alibaba DashScope embedding service.
+
+    Dimensions: 1536 (text-embedding-v1) or 1024 (text-embedding-v2)
+    API: https://dashscope.aliyuncs.com/api/v1/services/embeddings/text-embedding/text-embedding
+    Free tier:有一定免费额度
+    """
+
+    DEFAULT_MODEL = "text-embedding-v2"
+    DIMENSION = 1024
+
+    def __init__(self, config: EmbeddingConfig) -> None:
+        self.api_key = config.api_key
+        self.model = config.model or self.DEFAULT_MODEL
+        self.api_base = config.api_base.rstrip("/") or "https://dashscope.aliyuncs.com/api/v1"
+        self.proxy = config.proxy or None
+        self.trust_env = False
+
+    async def embed(self, texts: list[str]) -> list[EmbeddingResult]:
+        """Call Alibaba DashScope embeddings API."""
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        # DashScope uses a different payload format
+        payload = {
+            "model": self.model,
+            "input": {"texts": texts},
+        }
+
+        async with httpx.AsyncClient(timeout=60.0, proxy=self.proxy, trust_env=self.trust_env) as client:
+            response = await client.post(
+                f"{self.api_base}/services/embeddings/text-embedding/text-embedding",
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+
+        results = []
+        output_data = data.get("data", [])
+        for item in output_data:
+            embedding = item["embedding"]
+            # Normalize to 768-dim for DB consistency
+            if len(embedding) > 768:
+                embedding = embedding[:768]
+            elif len(embedding) < 768:
+                embedding = embedding + [0.0] * (768 - len(embedding))
+            results.append(
+                EmbeddingResult(
+                    embedding=embedding,
+                    model=self.model,
+                    usage=data.get("usage", {}).get("input_tokens", 0),
+                    provider="dashscope",
+                )
+            )
+        return results
+
+
+# ---------------------------------------------------------------------------
+# OpenAI-compatible implementation (placeholder)
+# ---------------------------------------------------------------------------
+
+
+class OpenAIEmbeddingService(EmbeddingService):
+    """
+    OpenAI-compatible embedding service (e.g. text-embedding-3-small).
+
+    Dimensions: 1536
+    """
+
+    DEFAULT_MODEL = "text-embedding-3-small"
+    DIMENSION = 1536
+
+    def __init__(self, config: EmbeddingConfig) -> None:
+        self.api_key = config.api_key
+        self.model = config.model or self.DEFAULT_MODEL
+        self.api_base = config.api_base.rstrip("/") or "https://api.openai.com/v1"
+
+    async def embed(self, texts: list[str]) -> list[EmbeddingResult]:
+        """Call OpenAI-compatible embeddings API."""
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.model,
+            "input": texts,
+        }
+
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            response = await client.post(
+                f"{self.api_base}/embeddings",
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+
+        results = []
+        for item in data.get("data", []):
+            results.append(
+                EmbeddingResult(
+                    embedding=item["embedding"],
+                    model=self.model,
+                    usage=data.get("usage", {}).get("total_tokens", 0),
+                    provider="openai",
+                )
+            )
+        return results
+
+
+# ---------------------------------------------------------------------------
+# Factory
+# ---------------------------------------------------------------------------
+
+_PROVIDER_CLASSES = {
+    "jina": JinaEmbeddingService,
+    "zhipu": ZhipuEmbeddingService,
+    "minimax": MiniMaxEmbeddingService,
+    "dashscope": DashScopeEmbeddingService,
+    "openai": OpenAIEmbeddingService,
+}
+
+
+def get_embedding_service() -> EmbeddingService:
+    """
+    Create an embedding service instance based on environment configuration.
+
+    Environment variables:
+        EMBEDDING_PROVIDER: jina | zhipu | openai  (default: jina)
+        EMBEDDING_MODEL: model name  (default: jina-embeddings-v2-base-zh)
+        EMBEDDING_API_KEY: API key  (required)
+        EMBEDDING_API_BASE: API base URL  (optional)
+    """
+    config = EmbeddingConfig()
+    provider = config.provider.lower()
+
+    if provider not in _PROVIDER_CLASSES:
         raise ValueError(
-            f"Unknown embedding provider: '{provider}'. "
-            f"Supported providers: jina, zhipu, openai, local"
+            f"Unknown EMBEDDING_PROVIDER: {provider}. "
+            f"Supported: {list(_PROVIDER_CLASSES.keys())}"
         )
 
-
-# Singleton instance cache
-_embedding_service_instance: EmbeddingServiceType | None = None
-
-
-def get_embedding(
-    provider: str | None = None,
-    api_key: str | None = None,
-    force_new: bool = False,
-    **kwargs: dict,
-) -> EmbeddingServiceType:
-    """
-    Get a singleton embedding service instance.
-
-    Args:
-        provider: The embedding provider name.
-        api_key: API key for the provider.
-        force_new: If True, create a new instance even if cached.
-        **kwargs: Additional provider-specific parameters.
-
-    Returns:
-        EmbeddingService: A cached or new embedding service instance.
-
-    Raises:
-        ValueError: If the provider is unknown or API key is missing.
-    """
-    global _embedding_service_instance
-
-    if force_new or _embedding_service_instance is None:
-        _embedding_service_instance = get_embedding_service(
-            provider=provider,
-            api_key=api_key,
-            **kwargs,
-        )
-
-    return _embedding_service_instance
-
-
-def reset_embedding_cache() -> None:
-    """
-    Reset the singleton embedding service cache.
-
-    Useful for testing or when switching providers.
-    """
-    global _embedding_service_instance
-
-    if _embedding_service_instance is not None:
-        # Close the existing service if it has a close method
-        if hasattr(_embedding_service_instance, "close"):
-            import asyncio
-
-            try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    # Create a task to close
-                    loop.create_task(_embedding_service_instance.close())
-                else:
-                    loop.run_until_complete(_embedding_service_instance.close())
-            except Exception as e:
-                logger.warning(f"Error closing embedding service: {e}")
-
-    _embedding_service_instance = None
-    logger.info("Embedding service cache reset")
-
-
-async def get_embeddings_batch(texts: list[str]) -> "numpy.ndarray":
-    """
-    Convenience function to get embeddings for a batch of texts.
-
-    Uses the singleton embedding service.
-
-    Args:
-        texts: List of texts to encode.
-
-    Returns:
-        np.ndarray: Array of embedding vectors.
-
-    Raises:
-        ValueError: If texts list is empty or embedding service not configured.
-    """
-    service = get_embedding()
-
-    if service is None:
-        raise ValueError("Embedding service not configured")
-
-    return await service.batch_encode(texts)
-
-
-async def get_embedding_text(text: str) -> "numpy.ndarray":
-    """
-    Convenience function to get embedding for a single text.
-
-    Uses the singleton embedding service.
-
-    Args:
-        text: The text to encode.
-
-    Returns:
-        np.ndarray: The embedding vector.
-
-    Raises:
-        ValueError: If text is empty or embedding service not configured.
-    """
-    service = get_embedding()
-
-    if service is None:
-        raise ValueError("Embedding service not configured")
-
-    return await service.encode(text)
+    return _PROVIDER_CLASSES[provider](config)

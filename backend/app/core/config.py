@@ -7,8 +7,12 @@ Environment variables are loaded from .env file and override default values.
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator
+import logging
+
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -76,6 +80,20 @@ class Settings(BaseSettings):
     celery_beat_schedule_enabled: bool = Field(
         default=True, description="Enable Celery beat schedule"
     )
+
+    # Celery execution mode
+    # - True (default): tasks run synchronously in-process (single-process dev mode).
+    #   Good for unit tests and one-off triggers; no worker/beat needed.
+    # - False: tasks go through Redis broker and are consumed by Celery worker.
+    #   Required for auto-discovery / auto-fetch / beat-scheduled workflows.
+    celery_always_eager: bool = Field(
+        default=True,
+        description="Run Celery tasks synchronously in-process (dev) vs via worker (prod)",
+    )
+    celery_eager_propagates: bool = Field(
+        default=True,
+        description="Re-raise task exceptions to caller when in eager mode",
+    )
     source_discovery_interval_hours: int = Field(
         default=6, description="Source discovery interval in hours"
     )
@@ -90,6 +108,17 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", description="Log level")
     log_format: Literal["json", "text"] = Field(
         default="json", description="Log format"
+    )
+
+    # LLM cost control
+    scoring_daily_limit: int = Field(
+        default=200,
+        description="Max LLM scoring calls per UTC day (set 0 to disable)",
+    )
+    scoring_alert_threshold: float = Field(
+        default=0.8,
+        ge=0.0, le=1.0,
+        description="Fraction of daily_limit at which to emit a warning (0-1)",
     )
 
     # CORS
@@ -114,6 +143,24 @@ class Settings(BaseSettings):
     jina_api_key: str = Field(default="", description="Jina AI API key")
     zhipu_api_key: str = Field(default="", description="ZhipuAI API key")
 
+    # HTTP proxy for outbound HTTP requests (e.g., source discovery).
+    # Set to e.g. "http://127.0.0.1:7892" when corporate firewall blocks direct access.
+    # Leave empty to use system / environment variables.
+    http_proxy: str = Field(
+        default="",
+        description="HTTP proxy URL (e.g. http://127.0.0.1:7892)",
+    )
+    https_proxy: str = Field(
+        default="",
+        description="HTTPS proxy URL (e.g. http://127.0.0.1:7892)",
+    )
+    # Disable SSL verification for outbound HTTPS requests (corporate proxy scenario
+    # where the proxy re-signs certificates). Set to true ONLY for trusted networks.
+    discovery_insecure_ssl: bool = Field(
+        default=True,
+        description="Disable SSL verification for source discovery HTTP requests",
+    )
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -133,6 +180,49 @@ class Settings(BaseSettings):
                 return json.loads(v)
             return [origin.strip() for origin in v.split(",")]
         return v
+
+    @model_validator(mode="after")
+    def _validate_security_settings(self) -> "Settings":
+        """
+        Validate security-critical settings at startup.
+
+        Raises ValueError if:
+        - secret_key or api_key is still the default placeholder in non-dev modes
+        - CORS allows wildcard origin in production mode
+        """
+        default_secret = "change-this-secret-key-in-production"
+        default_api_key = "change-this-api-key-in-production"
+        is_dev = self.app_env == "development" or self.debug
+
+        # ── Secret keys must not be defaults outside development ──
+        if not is_dev:
+            if self.secret_key == default_secret:
+                raise ValueError(
+                    "SECRET_KEY must be changed from the default value in "
+                    "non-development environments. Set SECRET_KEY in .env or "
+                    "environment variables."
+                )
+            if self.api_key == default_api_key:
+                raise ValueError(
+                    "API_KEY must be changed from the default value in "
+                    "non-development environments. Set API_KEY in .env or "
+                    "environment variables."
+                )
+
+        # ── CORS wildcard is never safe ──
+        if "*" in self.cors_origins and not is_dev:
+            raise ValueError(
+                "CORS allow_origins=['*'] is not allowed in production. "
+                "Explicitly list the allowed origins."
+            )
+
+        if "*" in self.cors_origins:
+            logger.warning(
+                "CORS allow_origins=['*'] is insecure. "
+                "Use explicit origins in production."
+            )
+
+        return self
 
 
 @lru_cache

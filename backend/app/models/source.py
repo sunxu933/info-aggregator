@@ -76,6 +76,11 @@ class Source(Base, IntegerIDMixin, TimestampMixin):
         String(500),
         nullable=True,
     )
+    fetch_strategy: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="rss",
+    )
     source_type: Mapped[str] = mapped_column(
         String(50),
         nullable=False,
@@ -217,26 +222,42 @@ class Source(Base, IntegerIDMixin, TimestampMixin):
         """
         Calculate overall quality score from sub-scores.
 
+        Weights (4 dimensions, sum=1.00):
+            authority   0.30   - domain reputation, author credibility
+            originality 0.25   - unique content vs other sources
+            impact      0.25   - social/engagement signals
+            frequency   0.20   - update cadence reliability
+
         Returns:
-            Aggregated quality score (0-1)
+            Aggregated quality score (0-1). Returns 0.0 if any required dimension
+            is missing.
         """
-        if None in (self.authority_score, self.originality_score, self.impact_score):
+        if None in (
+            self.authority_score,
+            self.originality_score,
+            self.impact_score,
+            self.update_frequency,
+        ):
             return 0.0
 
         # Normalize authority score from 0-100 to 0-1
         normalized_authority = self.authority_score / 100.0
 
-        # Weighted average
-        weights = {
-            "authority": 0.4,
-            "originality": 0.3,
-            "impact": 0.3,
-        }
+        # Normalize update_frequency: target = 24h ideal, decay = exp(-hours/72)
+        # (every 24h -> 0.72, every 72h -> 0.37, every 168h -> 0.10)
+        try:
+            freq_hours = float(self.update_frequency)
+            import math
+            frequency_score = max(0.0, min(1.0, math.exp(-freq_hours / 72.0)))
+        except (TypeError, ValueError):
+            frequency_score = 0.0
 
+        # Weighted average across 4 dimensions (sum = 1.00)
         quality = (
-            normalized_authority * weights["authority"]
-            + self.originality_score * weights["originality"]
-            + self.impact_score * weights["impact"]
+            normalized_authority * 0.30
+            + self.originality_score * 0.25
+            + self.impact_score * 0.25
+            + frequency_score * 0.20
         )
 
         return round(quality, 4)

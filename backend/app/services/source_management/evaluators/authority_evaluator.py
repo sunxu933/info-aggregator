@@ -214,8 +214,6 @@ class AuthorityEvaluator:
             True if author page likely exists
         """
         domain = self.extract_domain(url)
-        f"https://{domain}" if not url.startswith("https") else url.split("/")[0] + "//" + domain
-
 
         # In production, actually check these paths
         # For now, use heuristic

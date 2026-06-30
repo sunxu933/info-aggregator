@@ -7,6 +7,13 @@ Factory pattern for creating LLM client instances.
 import logging
 import os
 from enum import StrEnum
+from pathlib import Path
+
+# Ensure .env is loaded into os.environ for API key lookup
+_env_path = Path(__file__).parent.parent.parent.parent / ".env"
+if _env_path.exists():
+    import dotenv
+    dotenv.load_dotenv(_env_path)
 
 from .base import LLMClient
 from .deepseek_client import DeepSeekClient
@@ -30,6 +37,9 @@ API_KEY_ENV_MAP = {
     LLMProvider.KIMI: "KIMI_API_KEY",
     LLMProvider.GLM: "GLM_API_KEY"
 }
+
+# 兼容旧配置：SCORING_API_KEY 用于评分模块
+SCORING_API_KEY_ENV = "SCORING_API_KEY"
 
 
 def create_llm_client(
@@ -75,13 +85,19 @@ def create_llm_client(
 
     # 获取API密钥
     if api_key is None:
-        env_key = API_KEY_ENV_MAP.get(provider)
-        if env_key:
-            api_key = os.getenv(env_key)
+        # 优先使用 SCORING_API_KEY（向后兼容 .env 配置）
+        scoring_key = os.getenv(SCORING_API_KEY_ENV)
+        if scoring_key:
+            api_key = scoring_key
+        else:
+            # 回退到 provider 特定的 API Key
+            env_key = API_KEY_ENV_MAP.get(provider)
+            if env_key:
+                api_key = os.getenv(env_key)
         if not api_key:
             raise ValueError(
                 f"API key not found for {provider.value}. "
-                f"Please provide api_key parameter or set {env_key} environment variable."
+                f"Please provide api_key parameter or set {SCORING_API_KEY_ENV} / {env_key} environment variable."
             )
 
     # 创建客户端实例

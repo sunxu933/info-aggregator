@@ -73,6 +73,9 @@ class ArticleStorage:
         """
         Store multiple articles in batch.
 
+        Bulk-fetches existing articles by URL in one query to avoid
+        N+1 duplicate-check queries (O(N) → O(1)).
+
         Args:
             articles: List of articles to store
 
@@ -87,15 +90,29 @@ class ArticleStorage:
             "errors": [],
         }
 
+        if not articles:
+            return results
+
+        # ── Bulk pre-fetch existing articles by URL ───────────────────
+        urls = [a.url for a in articles]
+        existing_result = await self.session.execute(
+            select(Article).where(Article.url.in_(urls))
+        )
+        existing_map: dict[str, Article] = {
+            a.url: a for a in existing_result.scalars().all()
+        }
+
         for article_data in articles:
             try:
-                result = await self.store_article(article_data)
-
-                if result:
-                    # Check if it was created or updated
-                    # (This is simplified - in practice we'd return status)
-                    results["created"] += 1
+                existing = existing_map.get(article_data.url)
+                if existing:
+                    result = await self._update_article(existing, article_data)
+                    results["updated"] += 1
                 else:
+                    result = await self._create_article(article_data)
+                    results["created"] += 1
+
+                if result is None:
                     results["failed"] += 1
 
             except Exception as e:
@@ -284,7 +301,7 @@ class ArticleStorage:
             status: New processing status
             error_message: Optional error message
         """
-        article.processing_status = status
+        article.transition_to(status)
         article.error_message = error_message
         article.updated_at = datetime.utcnow()
 

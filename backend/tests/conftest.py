@@ -14,6 +14,8 @@ import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.core.config import settings
+
 # ---------------------------------------------------------------------------
 # Event loop fixture (re-exported by e2e/conftest.py)
 # ---------------------------------------------------------------------------
@@ -104,6 +106,15 @@ def _patch_sqlalchemy_not_for_sqlite() -> None:
 _patch_models_for_sqlite()
 _patch_sqlalchemy_not_for_sqlite()
 
+# ---------------------------------------------------------------------------
+# Celery: force non-eager mode in tests
+# ---------------------------------------------------------------------------
+# task_always_eager=True bypasses the broker entirely, hiding serialization
+# issues and risking async deadlocks (task runs in the caller's process).
+# Tests MUST mock .delay() calls (see e2e/conftest.py for the pattern).
+# Without this override, a test that forgets to mock `.delay()` would silently
+# call the task inline — passing green while hiding real broker bugs.
+settings.celery_always_eager = False
 
 # ---------------------------------------------------------------------------
 # Engine / Session fixtures
