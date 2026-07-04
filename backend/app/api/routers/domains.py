@@ -5,11 +5,14 @@ Provides endpoints for CRUD operations on domains,
 triggering discovery tasks, and retrieving domain statistics.
 """
 
+import logging
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 from app.db.base import get_db
 from app.models.article import Article
@@ -18,11 +21,15 @@ from app.models.source import Source
 from app.schemas.domain import (
     DiscoveryTriggerResponse,
     DomainCreate,
+    DomainFetchTriggerResponse,
     DomainListResponse,
     DomainResponse,
     DomainStatsResponse,
     DomainUpdate,
+    KeywordSuggestionRequest,
+    KeywordSuggestionResponse,
 )
+from app.services.keyword_suggester import suggest_keywords
 from app.tasks.discovery_tasks import discover_sources_task as trigger_discovery_task
 
 router = APIRouter(prefix="/domains", tags=["domains"])
@@ -134,6 +141,52 @@ async def create_domain(
     await session.refresh(new_domain)
 
     return DomainResponse.model_validate(new_domain)
+
+
+@router.post("/suggest-keywords", response_model=KeywordSuggestionResponse)
+async def suggest_domain_keywords(payload: KeywordSuggestionRequest):
+    """
+    Use LLM to suggest keywords for a domain based on its name and description.
+
+    This endpoint does NOT require an existing domain record — it is intended to
+    assist users while they are filling out the create-domain form.
+
+    Args:
+        payload: {name, description?, count?}
+
+    Returns:
+        {keywords: {term: weight, ...}, count, provider, model}
+
+    Raises:
+        400: Invalid request (empty name)
+        502: LLM upstream error (API key missing, network failure, bad response)
+    """
+    try:
+        keywords = await suggest_keywords(
+            name=payload.name,
+            description=payload.description,
+            count=payload.count,
+        )
+    except ValueError as exc:
+        # 输入校验失败（如 name 为空）
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
+    except RuntimeError as exc:
+        # LLM 上游错误（API Key 缺失、网络异常、响应无法解析等）
+        logger.error("AI 关键词生成失败: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AI 关键词生成失败：{exc}",
+        )
+
+    return KeywordSuggestionResponse(
+        keywords=keywords,
+        count=len(keywords),
+        provider="deepseek",
+        model="deepseek-chat",
+    )
 
 
 @router.get("/{domain_id}", response_model=DomainResponse)
@@ -256,6 +309,66 @@ async def trigger_discovery(
         domain_id=domain_id,
         status="triggered",
         message=f"Source discovery triggered for domain '{domain.name}'",
+    )
+
+
+@router.post("/{domain_id}/fetch", response_model=DomainFetchTriggerResponse)
+async def trigger_domain_fetch(
+    domain_id: int,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Manually trigger the full end-to-end pipeline for a domain:
+
+    1. **batch_fetch_task** — fetch all active sources in this domain
+    2. **daily_scoring_workflow** — full 6-step chain:
+       embedding x2 -> stage1 -> stage2 -> aggregate -> top20
+
+    The two Celery tasks run in parallel; scoring may start before fetch
+    completes (it will process whatever articles are already in DB).
+    Source list page UI is expected to invalidate queries
+    (['domain', id], ['top20', id], ['sources', id], ['articles', id])
+    to refresh all tabs after this call.
+
+    Args:
+        domain_id: Domain ID
+        session: Database session
+
+    Returns:
+        DomainFetchTriggerResponse with both task IDs.
+    """
+    domain = await get_domain_or_404(domain_id, session)
+
+    if not domain.is_active():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot fetch from inactive domain",
+        )
+
+    # Import here to avoid circular dependency
+    from app.tasks.fetch_tasks import batch_fetch_task
+    from app.tasks.scoring_tasks import daily_scoring_workflow
+    from datetime import datetime
+
+    # Step 1: Trigger batch fetch for all active sources in this domain
+    fetch_task = batch_fetch_task.delay(domain_id=domain_id)
+
+    # Step 2: Trigger full scoring workflow for this domain (today)
+    score_date = datetime.utcnow().strftime("%Y-%m-%d")
+    score_task = daily_scoring_workflow.delay(
+        domain_id=domain_id,
+        date=score_date,
+    )
+
+    return DomainFetchTriggerResponse(
+        fetch_task_id=str(fetch_task.id),
+        score_task_id=str(score_task.id),
+        domain_id=domain_id,
+        status="triggered",
+        message=(
+            f"Domain '{domain.name}': batch_fetch + daily_scoring_workflow triggered. "
+            f"Fetch task {fetch_task.id}, scoring task {score_task.id}."
+        ),
     )
 
 

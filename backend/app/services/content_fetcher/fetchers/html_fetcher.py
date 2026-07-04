@@ -149,7 +149,55 @@ class HTMLFetcher(BaseFetcher):
                     seen_urls.add(full_url)
                     links.append(full_url)
 
+        # Fallback: if CSS selectors found nothing, use URL pattern matching
+        # on ALL <a> tags (same approach as WebWorker._is_article_link)
+        if not links:
+            links = self._find_links_by_pattern(soup, base_url)
+
         return links
+
+    def _find_links_by_pattern(self, soup: BeautifulSoup, base_url: str) -> list[str]:
+        """
+        Fallback: find article links by URL pattern matching on all <a> tags.
+
+        Args:
+            soup: BeautifulSoup object
+            base_url: Base URL for resolving relative links
+
+        Returns:
+            List of article URLs
+        """
+        from urllib.parse import urljoin, urlparse
+        import re
+
+        article_patterns = [
+            r"/article/", r"/news/", r"/post/", r"/blog/",
+            r"/story/", r"/detail/", r"/t/", r"/p/",
+            r"-article-", r"/\d{4}/\d{2}/",
+        ]
+
+        seen = set()
+        found = []
+        parsed_base = urlparse(base_url)
+
+        for a_tag in soup.find_all("a", href=True):
+            href = a_tag["href"]
+            full = urljoin(base_url, href)
+            parsed = urlparse(full)
+
+            # Same-domain only
+            if parsed.netloc != parsed_base.netloc:
+                continue
+            # Skip non-article patterns
+            if self._is_non_article_url(full):
+                continue
+            # Match article URL patterns
+            if any(re.search(p, full.lower()) for p in article_patterns):
+                if full not in seen:
+                    seen.add(full)
+                    found.append(full)
+
+        return found
 
     def _is_non_article_url(self, url: str) -> bool:
         """

@@ -1,4 +1,8 @@
-version: '3.8'
+# 数据层 only - 裁剪版本 (2026-06-29)
+# 完整 6 service 版本见 docker-compose.full.yml
+# 4 进程 (backend/celery_worker/celery_beat/frontend) 改用 Windows nohup 直接跑,
+# 避免 WSL 2GB 内存硬限下容器 SIGTERM.
+# 见 MEMORY.md "重启后启动顺序 (4 进程)".
 
 services:
   postgres:
@@ -11,7 +15,7 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     ports:
-      - "5432:5432"
+      - "5433:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
@@ -21,7 +25,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "6380:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -29,65 +33,6 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
-
-  backend:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-    environment:
-      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/info_aggregator
-      - REDIS_URL=redis://redis:6379/0
-      - ${EMBEDDING_PROVIDER}
-      - ${EMBEDDING_API_KEY}
-      - ${SCORING_PROVIDER}
-      - ${SCORING_API_KEY}
-    ports:
-      - "8000:8000"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    volumes:
-      - ../backend:/app
-
-  celery_worker:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-    command: celery -A app.tasks.celery_app worker --loglevel=info
-    environment:
-      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/info_aggregator
-      - REDIS_URL=redis://redis:6379/0
-    depends_on:
-      - postgres
-      - redis
-    volumes:
-      - ../backend:/app
-
-  celery_beat:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-    command: celery -A app.tasks.celery_app beat --loglevel=info
-    environment:
-      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/info_aggregator
-      - REDIS_URL=redis://redis:6379/0
-    depends_on:
-      - redis
-    volumes:
-      - ../backend:/app
-
-  frontend:
-    build:
-      context: ../frontend
-      dockerfile: Dockerfile
-    ports:
-      - "3000:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
-    depends_on:
-      - backend
 
 volumes:
   postgres_data:

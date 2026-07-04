@@ -111,6 +111,36 @@ class RSSWorker:
             self._client = None
         self._last_fetch_times.clear()
 
+    async def fetch(self, source: Source) -> list[ArticleData]:
+        """
+        Compatibility entry point matching WebWorker.fetch / APIWorker.fetch.
+
+        Delegates to process_feed and unwraps the (articles, update, error)
+        tuple into a flat list[ArticleData] expected by ContentFetcher.
+
+        Args:
+            source: Source with RSS URL configured
+
+        Returns:
+            Extracted articles; empty list on configuration / fetch /
+            processing error (errors are logged at WARNING level).
+        """
+        articles, update, error = await self.process_feed(source)
+
+        if error is not None:
+            self._logger.warning(
+                f"RSS fetch error for source {source.id} ({source.rss_url}): "
+                f"[{error.error_type}] {error.message}"
+            )
+            return []
+
+        if update is not None:
+            self._logger.debug(
+                f"RSS feed {source.rss_url}: {update.new_entries}/{update.entry_count} entries"
+            )
+
+        return articles
+
     async def fetch_feed(
         self,
         rss_url: str,

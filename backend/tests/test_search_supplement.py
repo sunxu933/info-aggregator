@@ -13,6 +13,8 @@ import pytest
 from app.services.source_discovery.strategies.search_supplement import (
     SearchResult,
     SearchSupplementStrategy,
+    URL_BLACKLIST_HOSTS,
+    URL_BLACKLIST_PATTERNS,
 )
 
 
@@ -32,6 +34,22 @@ def strategy(mock_session):
         daily_limit=10,
         results_per_query=5,
     )
+
+
+@pytest.fixture
+def blacklist_strategy(mock_session):
+    """Create a SearchSupplementStrategy instance for Phase 2 blacklist tests.
+
+    Matches the current __init__ signature (no api_key/search_engine_id) and
+    keeps blacklist hit counters and discovered URLs isolated.
+    """
+    s = SearchSupplementStrategy(
+        session=mock_session,
+        daily_limit=10,
+        results_per_query=5,
+    )
+    s.clear_cache()  # ensure clean counters
+    return s
 
 
 # ---------------------------------------------------------------------------
@@ -101,27 +119,25 @@ class TestSearchSupplementStrategyInit:
     """Test strategy initialization."""
 
     def test_init_with_all_params(self, mock_session):
-        """Test initialization with custom parameters."""
+        """Test initialization with custom parameters.
+
+        ``api_key`` and ``search_engine_id`` are accepted but unused (Phase 2:
+        Baidu HTML scraping does not need credentials).
+        """
         strategy = SearchSupplementStrategy(
             session=mock_session,
-            api_key="key123",
-            search_engine_id="engine456",
+            api_key="key123",  # noqa: ARG003 — deprecated, accepted for compat
+            search_engine_id="engine456",  # noqa: ARG003
             daily_limit=50,
             results_per_query=8,
         )
 
-        assert strategy._api_key == "key123"
-        assert strategy._search_engine_id == "engine456"
         assert strategy._daily_limit == 50
         assert strategy._results_per_query == 8
 
     def test_init_default_params(self, mock_session):
         """Test initialization with default parameters."""
-        strategy = SearchSupplementStrategy(
-            session=mock_session,
-            api_key="key",
-            search_engine_id="engine",
-        )
+        strategy = SearchSupplementStrategy(session=mock_session)
 
         assert strategy._daily_limit == SearchSupplementStrategy.DEFAULT_DAILY_LIMIT
         assert strategy._results_per_query == SearchSupplementStrategy.DEFAULT_RESULTS_PER_QUERY
@@ -139,7 +155,10 @@ class TestSearchSupplementStrategyInit:
         """Test initial internal state after construction."""
         assert strategy._queries_today == 0
         assert strategy._discovered_urls == set()
-        assert strategy._client is not None
+        # Phase 2 (2026-07-01): blacklist hit counter starts empty.
+        assert strategy._blacklist_hits == {}
+        # _client was removed when we switched from Google CSE (httpx) to
+        # Baidu HTML scraping (module-level ``requests.get``). See git history.
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +284,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_with_keywords_only(self, strategy, mock_session):
         """Test discover builds queries from keywords when no queries provided."""
-        with patch.object(strategy, "search_google") as mock_search:
+        with patch.object(strategy, "_search_baidu") as mock_search:
             mock_search.return_value = []
             mock_session.execute.return_value = MagicMock(
                 scalar_one_or_none=MagicMock(return_value=None)
@@ -279,7 +298,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_with_prebuilt_queries(self, strategy, mock_session):
         """Test discover with pre-built queries."""
-        with patch.object(strategy, "search_google") as mock_search:
+        with patch.object(strategy, "_search_baidu") as mock_search:
             mock_search.return_value = [
                 SearchResult(
                     url="https://example.com",
@@ -301,7 +320,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_queries_take_priority_over_keywords(self, strategy, mock_session):
         """Test that when both keywords and queries are provided, queries are used directly."""
-        with patch.object(strategy, "search_google") as mock_search, \
+        with patch.object(strategy, "_search_baidu") as mock_search, \
              patch.object(strategy, "_build_queries") as mock_build:
             mock_search.return_value = []
             mock_session.execute.return_value = MagicMock(
@@ -321,7 +340,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_respects_limit(self, strategy, mock_session):
         """Test discover respects the limit parameter."""
-        with patch.object(strategy, "search_google") as mock_search:
+        with patch.object(strategy, "_search_baidu") as mock_search:
             mock_search.return_value = [
                 SearchResult(url=f"https://result{i}.com", title=f"Result {i}", query="test", rank=i)
                 for i in range(5)
@@ -337,7 +356,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_stops_when_limit_reached_mid_query(self, strategy, mock_session):
         """Test discover stops processing when limit is reached during a query's results."""
-        with patch.object(strategy, "search_google") as mock_search:
+        with patch.object(strategy, "_search_baidu") as mock_search:
             mock_search.return_value = [
                 SearchResult(
                     url=f"https://result{i}.com",
@@ -373,7 +392,7 @@ class TestDiscover:
         """Test discover skips already discovered URLs."""
         strategy._discovered_urls.add("https://example.com")
 
-        with patch.object(strategy, "search_google") as mock_search:
+        with patch.object(strategy, "_search_baidu") as mock_search:
             mock_search.return_value = [
                 SearchResult(url="https://example.com", title="Example", query="test", rank=1),
                 SearchResult(url="https://other.com", title="Other", query="test", rank=2),
@@ -390,7 +409,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_skips_existing_in_db(self, strategy, mock_session):
         """Test discover skips URLs already in database and adds to cache."""
-        with patch.object(strategy, "search_google") as mock_search:
+        with patch.object(strategy, "_search_baidu") as mock_search:
             mock_search.return_value = [
                 SearchResult(url="https://existing.com", title="Existing", query="test", rank=1),
             ]
@@ -407,7 +426,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_with_site_filter(self, strategy, mock_session):
         """Test discover passes site_filter to _build_queries."""
-        with patch.object(strategy, "search_google") as mock_search, \
+        with patch.object(strategy, "_search_baidu") as mock_search, \
              patch.object(strategy, "_build_queries") as mock_build:
             mock_search.return_value = []
             mock_build.return_value = ["site:github.com python rss"]
@@ -422,7 +441,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_with_discovered_by_id(self, strategy, mock_session):
         """Test that discovered_by_id is included in discovery_data."""
-        with patch.object(strategy, "search_google") as mock_search:
+        with patch.object(strategy, "_search_baidu") as mock_search:
             mock_search.return_value = [
                 SearchResult(
                     url="https://example.com",
@@ -447,7 +466,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_discovery_data_fields(self, strategy, mock_session):
         """Test that discovery_data contains all expected fields."""
-        with patch.object(strategy, "search_google") as mock_search:
+        with patch.object(strategy, "_search_baidu") as mock_search:
             mock_search.return_value = [
                 SearchResult(
                     url="https://example.com/article",
@@ -470,7 +489,10 @@ class TestDiscover:
             assert discovery["title"] == "Test Article"
             assert discovery["description"] == "A description"
             assert discovery["discovery_method"] == "search_supplement"
-            assert discovery["discovery_source"] == "google_search"
+            # Phase 2 (2026-07-01): discovery_source is now "search_supplement"
+            # (Baidu HTML scraping). Previously was "google_search" when we
+            # used the Google Custom Search API.
+            assert discovery["discovery_source"] == "search_supplement"
             assert discovery["confidence"] == 0.4
             assert discovery["is_validated"] is False
             assert discovery["discovered_by_id"] is None
@@ -481,10 +503,15 @@ class TestDiscover:
 
     @pytest.mark.asyncio
     async def test_discover_continues_after_search_exception(self, strategy, mock_session):
-        """Test discover continues to next query when search_google raises an exception."""
+        """Test discover continues to next query when _search_baidu raises an exception.
+
+        Note: _search_baidu is a sync method (HTML scrape). The side_effect
+        here is therefore a plain (non-async) function — it's called from
+        a sync context inside ``discover``.
+        """
         call_count = 0
 
-        async def side_effect(query, num_results=10):
+        def side_effect(query, num_results=10):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
@@ -499,7 +526,7 @@ class TestDiscover:
                 )
             ]
 
-        with patch.object(strategy, "search_google", side_effect=side_effect):
+        with patch.object(strategy, "_search_baidu", side_effect=side_effect):
             mock_session.execute.return_value = MagicMock(
                 scalar_one_or_none=MagicMock(return_value=None)
             )
@@ -514,7 +541,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_normalizes_urls(self, strategy, mock_session):
         """Test that discover normalizes URLs before checking cache/db."""
-        with patch.object(strategy, "search_google") as mock_search:
+        with patch.object(strategy, "_search_baidu") as mock_search:
             mock_search.return_value = [
                 SearchResult(url="HTTPS://EXAMPLE.COM/path/", title="Example", query="test", rank=1),
             ]
@@ -530,7 +557,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_passes_num_results_to_search(self, strategy, mock_session):
         """Test that discover passes correct num_results to search_google based on limit."""
-        with patch.object(strategy, "search_google") as mock_search:
+        with patch.object(strategy, "_search_baidu") as mock_search:
             mock_search.return_value = []
             mock_session.execute.return_value = MagicMock(
                 scalar_one_or_none=MagicMock(return_value=None)
@@ -543,213 +570,6 @@ class TestDiscover:
             assert call_args[1]["num_results"] <= strategy._results_per_query
 
 
-# ---------------------------------------------------------------------------
-# 11. search_google() with successful response
-# 12. search_google() with 429 rate limit error
-# 13. search_google() with 403 auth error
-# 14. search_google() with other HTTP error
-# 15. search_google() with generic exception
-# 16. search_google() with no API credentials
-# ---------------------------------------------------------------------------
-
-
-class TestSearchGoogle:
-    """Test Google search functionality."""
-
-    @pytest.mark.asyncio
-    async def test_search_google_success(self, strategy):
-        """Test successful Google search."""
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "items": [
-                {
-                    "link": "https://example.com/article1",
-                    "title": "Article 1",
-                    "snippet": "Description 1",
-                    "displayLink": "example.com",
-                    "formattedUrl": "https://example.com/article1",
-                    "htmlTitle": "<b>Article 1</b>",
-                    "htmlSnippet": "<b>Description</b> 1",
-                },
-                {
-                    "link": "https://example.com/article2",
-                    "title": "Article 2",
-                    "snippet": "Description 2",
-                },
-            ]
-        }
-        mock_response.raise_for_status = MagicMock()
-
-        with patch.object(strategy._client, "get", return_value=mock_response):
-            results = await strategy.search_google("test query", num_results=5)
-
-            assert len(results) == 2
-            assert results[0].url == "https://example.com/article1"
-            assert results[0].title == "Article 1"
-            assert results[0].description == "Description 1"
-            assert results[0].query == "test query"
-            assert results[0].rank == 1
-            assert results[0].metadata["display_link"] == "example.com"
-            assert results[0].metadata["formatted_url"] == "https://example.com/article1"
-            assert results[0].metadata["html_title"] == "<b>Article 1</b>"
-            assert results[1].rank == 2
-
-    @pytest.mark.asyncio
-    async def test_search_google_no_results(self, strategy):
-        """Test Google search with no results."""
-        mock_response = MagicMock()
-        mock_response.json.return_value = {}
-        mock_response.raise_for_status = MagicMock()
-
-        with patch.object(strategy._client, "get", return_value=mock_response):
-            results = await strategy.search_google("obscure query")
-
-            assert results == []
-
-    @pytest.mark.asyncio
-    async def test_search_google_no_credentials(self, mock_session):
-        """Test Google search with no API credentials returns empty and does not increment counter."""
-        strategy = SearchSupplementStrategy(
-            session=mock_session,
-            api_key="",
-            search_engine_id="",
-        )
-
-        initial_count = strategy._queries_today
-        results = await strategy.search_google("test")
-        assert results == []
-        # Counter should NOT increment when credentials are missing
-        assert strategy._queries_today == initial_count
-
-    @pytest.mark.asyncio
-    async def test_search_google_increments_counter(self, strategy):
-        """Test that search_google increments the query counter."""
-        mock_response = MagicMock()
-        mock_response.json.return_value = {}
-        mock_response.raise_for_status = MagicMock()
-
-        initial_count = strategy._queries_today
-
-        with patch.object(strategy._client, "get", return_value=mock_response):
-            await strategy.search_google("test")
-
-        assert strategy._queries_today == initial_count + 1
-
-    @pytest.mark.asyncio
-    async def test_search_google_rate_limit_429(self, strategy):
-        """Test Google search with rate limit error (429)."""
-        mock_response = MagicMock()
-        mock_response.status_code = 429
-
-        with patch.object(strategy._client, "get") as mock_get:
-            mock_get.side_effect = httpx.HTTPStatusError(
-                "Rate limited",
-                request=MagicMock(),
-                response=mock_response,
-            )
-
-            results = await strategy.search_google("test")
-            assert results == []
-
-    @pytest.mark.asyncio
-    async def test_search_google_auth_error_403(self, strategy):
-        """Test Google search with authentication error (403)."""
-        mock_response = MagicMock()
-        mock_response.status_code = 403
-
-        with patch.object(strategy._client, "get") as mock_get:
-            mock_get.side_effect = httpx.HTTPStatusError(
-                "Forbidden",
-                request=MagicMock(),
-                response=mock_response,
-            )
-
-            results = await strategy.search_google("test")
-            assert results == []
-
-    @pytest.mark.asyncio
-    async def test_search_google_other_http_error(self, strategy):
-        """Test Google search with a generic HTTP error (not 429 or 403)."""
-        mock_response = MagicMock()
-        mock_response.status_code = 500
-
-        with patch.object(strategy._client, "get") as mock_get:
-            mock_get.side_effect = httpx.HTTPStatusError(
-                "Internal Server Error",
-                request=MagicMock(),
-                response=mock_response,
-            )
-
-            results = await strategy.search_google("test")
-            assert results == []
-
-    @pytest.mark.asyncio
-    async def test_search_google_generic_exception(self, strategy):
-        """Test Google search with a non-HTTP generic exception."""
-        with patch.object(strategy._client, "get") as mock_get:
-            mock_get.side_effect = ConnectionError("Network unreachable")
-
-            results = await strategy.search_google("test")
-            assert results == []
-
-    @pytest.mark.asyncio
-    async def test_search_google_sends_correct_params(self, strategy):
-        """Test that search_google sends correct parameters to the API."""
-        mock_response = MagicMock()
-        mock_response.json.return_value = {}
-        mock_response.raise_for_status = MagicMock()
-
-        with patch.object(strategy._client, "get", return_value=mock_response) as mock_get:
-            await strategy.search_google("python rss", num_results=7)
-
-            mock_get.assert_called_once()
-            call_kwargs = mock_get.call_args
-            assert call_kwargs[0][0] == SearchSupplementStrategy.GOOGLE_API_ENDPOINT
-            params = call_kwargs[1]["params"]
-            assert params["key"] == "test-api-key"
-            assert params["cx"] == "test-engine-id"
-            assert params["q"] == "python rss"
-            assert params["num"] == 7
-
-    @pytest.mark.asyncio
-    async def test_search_google_counter_increments_even_on_error(self, strategy):
-        """Test that query counter increments even when HTTP error occurs."""
-        initial_count = strategy._queries_today
-
-        with patch.object(strategy._client, "get") as mock_get:
-            mock_get.side_effect = httpx.HTTPStatusError(
-                "Error",
-                request=MagicMock(),
-                response=MagicMock(status_code=500),
-            )
-
-            await strategy.search_google("test")
-
-        # Counter increments before the try block's API call
-        assert strategy._queries_today == initial_count + 1
-
-    @pytest.mark.asyncio
-    async def test_search_google_item_missing_link(self, strategy):
-        """Test handling of search result item with missing link field."""
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "items": [
-                {
-                    "title": "No Link Article",
-                    "snippet": "Description",
-                },
-            ]
-        }
-        mock_response.raise_for_status = MagicMock()
-
-        with patch.object(strategy._client, "get", return_value=mock_response):
-            results = await strategy.search_google("test")
-
-            assert len(results) == 1
-            assert results[0].url == ""
-
-
-# ---------------------------------------------------------------------------
 # 17. check_rate_limit() with daily reset
 # ---------------------------------------------------------------------------
 
@@ -799,11 +619,17 @@ class TestCheckRateLimit:
 class TestClose:
     """Test close method."""
 
-    def test_close_calls_client_close(self, strategy):
-        """Test closing HTTP client."""
-        with patch.object(strategy._client, "close") as mock_close:
-            strategy.close()
-            mock_close.assert_called_once()
+    def test_close_is_idempotent(self, strategy):
+        """Close is a no-op since the strategy no longer holds an httpx client.
+
+        Historical: the strategy used to manage an httpx.Client() and exposed
+        ``self._client``. After the move to Baidu HTML scraping (which uses
+        module-level ``requests.get`` directly), close() is a no-op kept for
+        API compatibility with callers that previously relied on it.
+        """
+        # Should not raise, even though there's no underlying client to close.
+        strategy.close()
+        strategy.close()  # second call is also fine
 
 
 # ---------------------------------------------------------------------------
@@ -829,13 +655,20 @@ class TestBuildQueries:
         assert any("site:github.com" in q for q in queries)
 
     def test_build_queries_includes_feed_terms(self, strategy):
-        """Test that queries include RSS/Atom feed terms."""
+        """Test that English queries include RSS/feed discovery terms.
+
+        Phase 2 (2026-07-01) changed the strategy to focus on industry content
+        rather than direct RSS discovery. The English pattern list now includes
+        ``blog`` but no longer auto-emits ``rss`` / ``atom`` / ``feed`` / ``xml``
+        — RSS discovery is delegated to other strategies. We verify the
+        remaining term ``blog`` is still there.
+        """
         queries = strategy._build_queries(["technology"])
 
-        assert any("rss" in q for q in queries)
-        assert any("atom" in q for q in queries)
-        assert any("feed" in q for q in queries)
-        assert any("xml" in q for q in queries)
+        # English pattern list contains a "blog" term; the legacy four terms
+        # (rss/atom/feed/xml) are no longer auto-emitted.
+        assert any("blog" in q for q in queries)
+        assert all("rss" not in q for q in queries)
 
     def test_build_queries_includes_blog_term(self, strategy):
         """Test that queries include blog term."""
@@ -866,20 +699,20 @@ class TestBuildQueries:
         assert len(ai_queries) > 0
 
     def test_exact_query_count(self, strategy):
-        """Test exact number of queries: 4 feed_terms * num_keywords + num_keywords blog terms."""
+        """Test exact number of queries for English keywords (Phase 2: 7 en patterns)."""
         keywords = ["python", "ai", "security"]
         queries = strategy._build_queries(keywords)
 
-        # 4 feed terms * 3 keywords + 3 blog terms = 12 + 3 = 15
-        expected_count = len(keywords) * 4 + len(keywords)
+        # 7 en patterns * 3 keywords = 21 (Phase 2 changed from 4+1 = 5/keyword).
+        expected_count = len(keywords) * 7
         assert len(queries) == expected_count
 
     def test_single_keyword_exact_query_count(self, strategy):
-        """Test exact query count for a single keyword."""
+        """Test exact query count for a single English keyword."""
         queries = strategy._build_queries(["python"])
 
-        # 4 feed terms * 1 keyword + 1 blog term = 5
-        assert len(queries) == 5
+        # 7 en patterns * 1 keyword = 7 (Phase 2 changed from 5/keyword).
+        assert len(queries) == 7
 
     def test_site_filter_prepended_to_query(self, strategy):
         """Test that site: filter is prepended (inserted at position 0) in feed queries."""
@@ -1032,3 +865,291 @@ class TestCheckDailyReset:
         strategy._reset_time = datetime.now(UTC) - timedelta(days=2)
 
         assert strategy.queries_remaining == strategy._daily_limit
+
+
+# ---------------------------------------------------------------------------
+# 22. Phase 2 (2026-07-01): Discovery-time blacklist
+# ---------------------------------------------------------------------------
+
+
+class TestBlacklistConfigLoading:
+    """Test that the YAML blacklist config loaded at module import is sane."""
+
+    def test_hosts_loaded(self):
+        """Top Phase 0 hostnames must be in the loaded blacklist."""
+        required = {
+            "baijiahao.baidu.com", "blog.csdn.net", "mp.weixin.qq.com",
+            "zhuanlan.zhihu.com", "www.php.cn",
+        }
+        assert required.issubset(URL_BLACKLIST_HOSTS), (
+            f"Missing Phase 0 hosts: {required - URL_BLACKLIST_HOSTS}"
+        )
+
+    def test_patterns_loaded(self):
+        """Phase 0 URL patterns must be in the loaded list."""
+        for p in ("/p/", "/view/", "/article/", "/post/", "/posts/"):
+            assert p in URL_BLACKLIST_PATTERNS, f"Missing pattern {p!r}"
+
+    def test_blog_pattern_excluded(self):
+        """``/blog/`` is intentionally NOT blacklisted to keep legit blogs (BAIR)."""
+        assert "/blog/" not in URL_BLACKLIST_PATTERNS
+
+    def test_hosts_lowercase(self):
+        """All hosts must be lowercased for case-insensitive matching."""
+        for h in URL_BLACKLIST_HOSTS:
+            assert h == h.lower(), f"Non-lowercase host: {h!r}"
+
+
+class TestIsBlacklisted:
+    """Test the ``_is_blacklisted`` method directly."""
+
+    def test_block_baijiahao(self, blacklist_strategy):
+        """Baijiahao (37 quarantined in Phase 0) must be blocked by hostname."""
+        is_bl, reason = blacklist_strategy._is_blacklisted(
+            "https://baijiahao.baidu.com/s?id=1701234567890"
+        )
+        assert is_bl is True
+        assert reason == "hostname:baijiahao.baidu.com"
+
+    def test_block_csdn_blog(self, blacklist_strategy):
+        """CSDN blog (24 quarantined) must be blocked by hostname."""
+        is_bl, reason = blacklist_strategy._is_blacklisted(
+            "https://blog.csdn.net/username/article/details/123"
+        )
+        assert is_bl is True
+        assert reason == "hostname:blog.csdn.net"
+
+    def test_block_weixin_mp(self, blacklist_strategy):
+        """WeChat MP article pages (10 quarantined) must be blocked."""
+        is_bl, reason = blacklist_strategy._is_blacklisted(
+            "https://mp.weixin.qq.com/s?__biz=MzA&mid=100&idx=1"
+        )
+        assert is_bl is True
+        assert reason == "hostname:mp.weixin.qq.com"
+
+    def test_block_zhihu_zhuanlan(self, blacklist_strategy):
+        """Zhihu column (9 quarantined) must be blocked by hostname."""
+        is_bl, reason = blacklist_strategy._is_blacklisted(
+            "https://zhuanlan.zhihu.com/p/123456789"
+        )
+        assert is_bl is True
+        # hostname wins over path pattern
+        assert reason.startswith("hostname:")
+
+    def test_block_php_cn(self, blacklist_strategy):
+        """php.cn tutorial articles must be blocked."""
+        is_bl, _ = blacklist_strategy._is_blacklisted(
+            "https://www.php.cn/article/12345.html"
+        )
+        assert is_bl is True
+
+    def test_block_pattern_p(self, blacklist_strategy):
+        """``/p/`` path pattern (11 quarantined) must be blocked on any host."""
+        is_bl, reason = blacklist_strategy._is_blacklisted(
+            "https://random-host.example.org/p/987654"
+        )
+        assert is_bl is True
+        assert reason == "pattern:/p/"
+
+    def test_block_pattern_view(self, blacklist_strategy):
+        """``/view/`` path pattern must be blocked."""
+        is_bl, reason = blacklist_strategy._is_blacklisted(
+            "https://docs.example.com/view/article/123"
+        )
+        assert is_bl is True
+        assert reason == "pattern:/view/"
+
+    def test_block_pattern_article(self, blacklist_strategy):
+        """``/article/`` path pattern must be blocked."""
+        is_bl, _ = blacklist_strategy._is_blacklisted(
+            "https://news.example.com/article/foo-bar"
+        )
+        assert is_bl is True
+
+    def test_block_pattern_post(self, blacklist_strategy):
+        """``/post/`` and ``/posts/`` patterns must be blocked."""
+        for url in (
+            "https://forum.example.com/post/abc",
+            "https://forum.example.com/posts/abc/1",
+        ):
+            is_bl, _ = blacklist_strategy._is_blacklisted(url)
+            assert is_bl is True, f"Should block {url}"
+
+    def test_allow_legit_blog(self, blacklist_strategy):
+        """BAIR's ``/blog/`` path must NOT be blocked (regression guard)."""
+        is_bl, reason = blacklist_strategy._is_blacklisted(
+            "https://bair.berkeley.edu/blog/2024/01/some-post"
+        )
+        assert is_bl is False
+        assert reason == ""
+
+    def test_allow_legit_news_source(self, blacklist_strategy):
+        """Generic legit news source (e.g. TechCrunch) must NOT be blocked."""
+        is_bl, _ = blacklist_strategy._is_blacklisted(
+            "https://techcrunch.com/2024/01/01/some-article/"
+        )
+        assert is_bl is False
+
+    def test_allow_whitelisted_brand(self, blacklist_strategy):
+        """11 品牌 (Phase 1 whitelisted) must NOT be blocked by hostname."""
+        whitelisted_urls = [
+            "https://www.autodesk.com/bim-360",
+            "https://www.mohurd.gov.cn/xinwen/2024/01",
+            "https://bim.szu.edu.cn/news/2024/01",
+            "https://www.iot-cas.com/article/123",
+            "https://www.home-touch.cn/solution/1",
+            "https://www.ugreen.cn/products/1",
+            "https://bair.berkeley.edu/blog",
+            "https://www.glodon.com/news/1",
+            "https://www.tsinghua.edu.cn/cre/news",
+            "https://www.pwc.co.uk/real-estate",
+            "https://www.hezhihulian.com/news/1",
+        ]
+        for url in whitelisted_urls:
+            is_bl, reason = blacklist_strategy._is_blacklisted(url)
+            assert is_bl is False, f"Whitelisted brand blocked: {url} (reason={reason})"
+
+    def test_subdomain_match(self, blacklist_strategy):
+        """``sub.example.com`` must match ``example.com`` blocklist entry."""
+        # Put a known blocked host in the blocklist with a temp addition
+        original = set(URL_BLACKLIST_HOSTS)
+        URL_BLACKLIST_HOSTS.add("phase2test.example.com")
+        try:
+            is_bl, reason = blacklist_strategy._is_blacklisted(
+                "https://sub.phase2test.example.com/path"
+            )
+            assert is_bl is True
+            assert reason == "hostname:phase2test.example.com"
+        finally:
+            URL_BLACKLIST_HOSTS.discard("phase2test.example.com")
+            URL_BLACKLIST_HOSTS.clear()
+            URL_BLACKLIST_HOSTS.update(original)
+
+    def test_exact_hostname_match(self, blacklist_strategy):
+        """Exact hostname match must work (not just subdomain)."""
+        is_bl, _ = blacklist_strategy._is_blacklisted("https://baijiahao.baidu.com")
+        assert is_bl is True
+
+    def test_empty_url_returns_not_blocked(self, blacklist_strategy):
+        """Empty URL must not crash; returns not-blocked."""
+        is_bl, reason = blacklist_strategy._is_blacklisted("")
+        assert is_bl is False
+        assert reason == ""
+
+    def test_hostname_wins_over_pattern(self, blacklist_strategy):
+        """When both hostname and pattern match, hostname reason is reported.
+
+        The hostname match is the stronger signal (whole-class ban) and gives a
+        more actionable log line. E.g. ``zhuanlan.zhihu.com/p/123`` matches
+        both — the hostname is reported, not the path pattern.
+        """
+        is_bl, reason = blacklist_strategy._is_blacklisted(
+            "https://zhuanlan.zhihu.com/p/123"
+        )
+        assert is_bl is True
+        assert reason.startswith("hostname:")
+
+
+class TestBlacklistHits:
+    """Test the ``_blacklist_hits`` counter and ``blacklist_hits()`` accessor."""
+
+    def test_initial_state(self, blacklist_strategy):
+        """Hit counter starts empty after construction + clear_cache."""
+        assert blacklist_strategy._blacklist_hits == {}
+        assert blacklist_strategy.blacklist_hits() == {}
+
+    def test_hits_increments_per_reason(self, blacklist_strategy):
+        """Each call to ``_is_blacklisted`` increments the matching reason key."""
+        for _ in range(3):
+            blacklist_strategy._is_blacklisted("https://baijiahao.baidu.com/s?id=1")
+        for _ in range(2):
+            blacklist_strategy._is_blacklisted("https://example.com/p/abc")
+        blacklist_strategy._is_blacklisted(
+            "https://blog.csdn.net/user/article/details/1"
+        )
+
+        hits = blacklist_strategy.blacklist_hits()
+        assert hits["hostname:baijiahao.baidu.com"] == 3
+        assert hits["pattern:/p/"] == 2
+        assert hits["hostname:blog.csdn.net"] == 1
+        assert "hostname:mp.weixin.qq.com" not in hits
+
+    def test_blacklist_hits_returns_copy(self, blacklist_strategy):
+        """``blacklist_hits()`` returns a copy — mutating it does not affect internal state."""
+        blacklist_strategy._is_blacklisted("https://baijiahao.baidu.com/s?id=1")
+        snapshot = blacklist_strategy.blacklist_hits()
+        snapshot["hostname:baijiahao.baidu.com"] = 999
+        snapshot["injected:foo"] = 1
+        assert blacklist_strategy._blacklist_hits["hostname:baijiahao.baidu.com"] == 1
+        assert "injected:foo" not in blacklist_strategy._blacklist_hits
+
+    def test_clear_cache_resets_hits(self, blacklist_strategy):
+        """``clear_cache()`` resets the hit counter along with discovered URLs."""
+        blacklist_strategy._is_blacklisted("https://baijiahao.baidu.com/s?id=1")
+        assert blacklist_strategy._blacklist_hits
+        blacklist_strategy.clear_cache()
+        assert blacklist_strategy._blacklist_hits == {}
+
+    def test_allow_url_does_not_increment(self, blacklist_strategy):
+        """Allowed URLs must not create zero-valued entries in the hit counter."""
+        blacklist_strategy._is_blacklisted("https://www.example.com/feed.xml")
+        assert blacklist_strategy._blacklist_hits == {}
+
+
+class TestSearchBaiduBlacklistIntegration:
+    """Test that ``_search_baidu`` actually applies the blacklist to results."""
+
+    def test_baidu_html_filters_blacklisted_results(self, blacklist_strategy, monkeypatch):
+        """Blacklisted data-url values in Baidu HTML must be filtered out."""
+        # Fake HTML containing 3 data-url entries: 1 allowed, 2 blacklisted
+        fake_html = '''
+        <div class="result" data-url="https://www.example.com/feed.xml"></div>
+        <div class="result" data-url="https://baijiahao.baidu.com/s?id=1"></div>
+        <div class="result" data-url="https://example.com/p/quarantine"></div>
+        '''
+
+        class _FakeResp:
+            text = fake_html
+            def raise_for_status(self): pass
+
+        monkeypatch.setattr(
+            "app.services.source_discovery.strategies.search_supplement.requests.get",
+            lambda *a, **kw: _FakeResp(),
+        )
+
+        results = blacklist_strategy._search_baidu(query="test", num_results=10)
+        urls = [r.url for r in results]
+
+        assert "https://www.example.com/feed.xml" in urls
+        assert "https://baijiahao.baidu.com/s?id=1" not in urls
+        assert "https://example.com/p/quarantine" not in urls
+        assert len(results) == 1
+
+        # Hit counter must reflect the 2 blacklisted URLs
+        hits = blacklist_strategy.blacklist_hits()
+        assert hits.get("hostname:baijiahao.baidu.com") == 1
+        assert hits.get("pattern:/p/") == 1
+
+    def test_baidu_html_keeps_legit_blog_path(self, blacklist_strategy, monkeypatch):
+        """Baidu results pointing to ``bair.berkeley.edu/blog/...`` must NOT be filtered."""
+        fake_html = '''
+        <div class="result" data-url="https://bair.berkeley.edu/blog/2024/01/post"></div>
+        <div class="result" data-url="https://www.example.com/feed"></div>
+        '''
+
+        class _FakeResp:
+            text = fake_html
+            def raise_for_status(self): pass
+
+        monkeypatch.setattr(
+            "app.services.source_discovery.strategies.search_supplement.requests.get",
+            lambda *a, **kw: _FakeResp(),
+        )
+
+        results = blacklist_strategy._search_baidu(query="ai research", num_results=10)
+        urls = [r.url for r in results]
+        assert "https://bair.berkeley.edu/blog/2024/01/post" in urls
+        assert "https://www.example.com/feed" in urls
+        assert len(results) == 2
+        assert blacklist_strategy._blacklist_hits == {}
+

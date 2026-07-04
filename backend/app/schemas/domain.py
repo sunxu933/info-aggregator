@@ -79,3 +79,39 @@ class DiscoveryTriggerResponse(BaseModel):
     domain_id: int = Field(..., description="Domain ID")
     status: str = Field(default="triggered", description="Task status")
     message: str = Field(..., description="Status message")
+
+
+class DomainFetchTriggerResponse(BaseModel):
+    """Schema for domain-level fetch trigger (batch fetch + scoring workflow)."""
+
+    fetch_task_id: str = Field(..., description="batch_fetch_task Celery task ID")
+    score_task_id: str = Field(..., description="daily_scoring_workflow Celery task ID")
+    domain_id: int = Field(..., description="Domain ID")
+    status: str = Field(default="triggered", description="Trigger status")
+    message: str = Field(..., description="Human-readable status message")
+
+
+class KeywordSuggestionRequest(BaseModel):
+    """Schema for requesting AI keyword suggestions."""
+
+    name: str = Field(..., min_length=1, max_length=100, description="Domain name")
+    description: str | None = Field(
+        None, max_length=1000, description="Domain description (optional)"
+    )
+    count: int = Field(
+        default=8,
+        ge=1,
+        le=20,
+        description="Number of keywords to suggest (1-20, default 8)",
+    )
+
+
+class KeywordSuggestionResponse(BaseModel):
+    """Schema for keyword suggestion response."""
+
+    keywords: dict[str, float] = Field(
+        ..., description="Suggested keywords with weights (already sorted desc)"
+    )
+    count: int = Field(..., description="Number of keywords returned")
+    provider: str = Field(default="deepseek", description="LLM provider used")
+    model: str = Field(default="deepseek-chat", description="LLM model used")

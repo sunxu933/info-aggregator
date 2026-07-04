@@ -5,7 +5,7 @@ Handles article persistence with duplicate handling and metadata enrichment.
 """
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import case, func, select
@@ -160,6 +160,12 @@ class ArticleStorage:
         word_count = metadata.get("word_count", 0)
         reading_time = max(1, round(word_count / 250))  # 250 words per minute
 
+        # Normalize published_at to naive UTC for TIMESTAMP WITHOUT TIME ZONE column.
+        # Workers (rss/api) emit tz-aware datetimes; asyncpg rejects mixed tz/naive.
+        pub_naive = article_data.published_at
+        if pub_naive is not None and pub_naive.tzinfo is not None:
+            pub_naive = pub_naive.astimezone(timezone.utc).replace(tzinfo=None)
+
         article = Article(
             source_id=article_data.source_id,
             domain_id=article_data.domain_id,
@@ -168,7 +174,7 @@ class ArticleStorage:
             content=article_data.content,
             excerpt=article_data.excerpt,
             author=article_data.author,
-            published_at=article_data.published_at,
+            published_at=pub_naive,
             fetched_at=datetime.utcnow(),
             word_count=word_count,
             language=metadata.get("language"),

@@ -1,0 +1,39 @@
+# Source Discovery Blacklist — Phase 2 (2026-07-01)
+#
+# Prevents 160 quarantined source types from re-entering via search_supplement.
+# Loaded at module-import time by `app.services.source_discovery.strategies.search_supplement`.
+# Edit this file to add/remove blocked hosts or URL patterns; no code change required.
+#
+# Origin: Phase 0 cross-domain audit (2026-07-01 14:53)
+#   - 39% of 190 active sources were content-farm article pages, not real sources
+#   - Top 10 hostnames: baijiahao.baidu.com (37), blog.csdn.net (24),
+#     mp.weixin.qq.com (10), zhuanlan.zhihu.com (9), www.php.cn (8)
+#   - Quarantine breakdown: hostname 102 + URL pattern 26 + manual 32 = 160
+# Goal: block the same patterns at discovery time so quarantined noise can't come back
+
+hostname_blacklist:
+  # Phase 0 confirmed (102 hostname-based quarantines, top 5 by volume)
+  - baijiahao.baidu.com        # 37 sources — 百度百家号
+  - blog.csdn.net              # 24 sources — CSDN blog
+  - mp.weixin.qq.com           # 10 sources — 微信公众号文章页
+  - zhuanlan.zhihu.com         #  9 sources — 知乎专栏
+  - www.php.cn                 #  8 sources — PHP 教程站
+  # Phase 0 secondary hostnames
+  - blog.51cto.com             # 51CTO blog
+  - my.oschina.net             # OSChina 个人博客
+  - zhidao.baidu.com           # 百度知道 (注意: 之前 baidu 内部放行 bug 把它放过了)
+  # Common content farms not in Phase 0 but same class
+  - juejin.cn                  # 掘金文章页
+  - segmentfault.com           # SegmentFault 博客
+  - www.jianshu.com            # 简书
+  - www.cnblogs.com            # 博客园 (article view, not source feed)
+
+# URL path pattern blacklist — substring match on path component only
+# Conservative: excludes /blog/ to keep legit blogs (e.g. bair.berkeley.edu/blog)
+# 5 patterns cover 26 URL-pattern quarantined sources in Phase 0
+url_pattern_blacklist:
+  - /p/                       # 11 sources — generic article slug pattern
+  - /view/                    # CSDN 视图页
+  - /article/                 # php.cn / generic
+  - /post/                    # single-post paths
+  - /posts/                   # collection-of-posts paths

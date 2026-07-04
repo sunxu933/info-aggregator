@@ -187,7 +187,7 @@ COMMENT ON COLUMN quality_scores.scoring_metadata IS 'Additional context: featur
 CREATE TABLE IF NOT EXISTS item_embeddings (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     item_id UUID NOT NULL UNIQUE,
-    embedding FLOAT[] NOT NULL,                   -- 768-dim vector (bge-base-en-v1.5)
+    embedding vector(768) NOT NULL,               -- 768-dim vector (pgvector type for cosine search)
     embedding_model VARCHAR(100),                -- Model name: bge-base-en-v1.5, etc.
     embedding_version VARCHAR(50),                -- Model version
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),

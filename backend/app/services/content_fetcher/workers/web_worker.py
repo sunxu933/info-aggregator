@@ -15,6 +15,7 @@ from app.utils.logger import get_logger
 
 from ..models import ArticleData
 from ..parsers import ArticleParser
+from ..parsers.robots_checker import RobotsChecker
 
 logger = get_logger(__name__)
 
@@ -24,6 +25,7 @@ class WebWorker:
     Worker for fetching content from web pages.
 
     Handles web crawling, article link extraction, and content parsing.
+    Checks robots.txt compliance via RobotsChecker (fail-open on errors).
     """
 
     DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; Info-Aggregator/1.0; +https://info-aggregator.example.com/bot)"
@@ -40,6 +42,9 @@ class WebWorker:
         r"/post/",
         r"/blog/",
         r"/story/",
+        r"/detail/",
+        r"/t/",             # Platform article path (jintiankansha, etc.)
+        r"/p/",
         r"-article-",
         r"/\d{4}/\d{2}/",  # Date patterns like /2024/01/
     ]
@@ -65,6 +70,32 @@ class WebWorker:
         r"\.ttf",
     ]
 
+    # Phase 3A Step 2: 主内容容器选择器（按优先级排列）
+    _MAIN_SELECTORS = (
+        "main",
+        "article",
+        "[role='main']",
+        ".content",
+        ".main-content",
+        ".post-content",
+        ".article-content",
+        ".entry-content",
+        "#content",
+        "#main",
+        ".list",
+        ".news-list",
+        ".article-list",
+        ".post-list",
+    )
+
+    # Phase 3A Step 2: 跳过非文章区的 class/ID 关键词
+    _SKIP_CLASS_KEYWORDS = (
+        "sidebar", "nav", "navbar", "footer", "header", "comment",
+        "related", "widget", "menu", "breadcrumb", "pagination",
+        "search", "social", "share", "advert", "sponsor",
+        "toolbar", "topbar", "subnav",
+    )
+
     # Tracking parameters to remove from URLs
     TRACKING_PARAMS = {
         "utm_source",
@@ -86,6 +117,9 @@ class WebWorker:
         """
         self.article_parser = article_parser
         self._logger = logger
+
+        # P0 #6: robots.txt compliance checker (fail-open on errors)
+        self.robots_checker = RobotsChecker(user_agent=self.DEFAULT_USER_AGENT)
 
         # HTTP client
         self._client: httpx.AsyncClient | None = None
@@ -140,6 +174,8 @@ class WebWorker:
             await self._playwright.stop()
         if self._client:
             await self._client.aclose()
+        # P0 #6: close robots checker HTTP client
+        await self.robots_checker.close()
 
     async def _get_client(self) -> httpx.AsyncClient:
         """Get or create HTTP client."""
@@ -246,6 +282,11 @@ class WebWorker:
         Returns:
             Page HTML or None
         """
+        # P0 #6: robots.txt compliance check (fail-open: allow on error)
+        if not await self.robots_checker.can_fetch(url):
+            self._logger.warning(f"Blocked by robots.txt: {url}")
+            return None
+
         if not self._browser_context:
             self._logger.warning("Playwright browser context not available")
             return None
@@ -287,6 +328,11 @@ class WebWorker:
         Returns:
             Page HTML or None
         """
+        # P0 #6: robots.txt compliance check (fail-open: allow on error)
+        if not await self.robots_checker.can_fetch(url):
+            self._logger.warning(f"Blocked by robots.txt: {url}")
+            return None
+
         try:
             async with self._rate_limiter:  # Rate limiting
                 client = await self._get_client()
@@ -302,6 +348,57 @@ class WebWorker:
         except Exception as e:
             self._logger.error(f"Error fetching {url}: {e}")
             return None
+
+    def _pick_main_container(self, soup) -> object:
+        """
+        Phase 3A Step 2: 定位 HTML 主内容容器.
+        按 _MAIN_SELECTORS 优先级扫描, 避开 _SKIP_CLASS_KEYWORDS 区域.
+        回退: soup.body (退化 = 当前全页扫描行为).
+
+        Args:
+            soup: BeautifulSoup 解析后的 HTML
+
+        Returns:
+            Tag 对象 (容器), 外部只在此容器内搜索文章链接
+        """
+        from bs4 import Tag
+
+        for selector in self._MAIN_SELECTORS:
+            container = soup.select_one(selector)
+            if container is None:
+                continue
+
+            # 检查容器及其父级是否含非文章关键词 (nav/sidebar 等)
+            # 只检查标签的 class 和 id 属性
+            has_skip_keyword = False
+            for parent in (container, container.parent):
+                if parent is None or not isinstance(parent, Tag):
+                    continue
+                class_str = " ".join(parent.get("class", []) or [])
+                id_str = parent.get("id", "") or ""
+                combined = (class_str + " " + id_str).lower()
+                for kw in self._SKIP_CLASS_KEYWORDS:
+                    if kw in combined:
+                        has_skip_keyword = True
+                        break
+                if has_skip_keyword:
+                    break
+
+            if has_skip_keyword:
+                continue
+
+            self._logger.debug(
+                "_pick_main_container: matched selector=%r tag=%s.%s",
+                selector,
+                container.name or "",
+                ".".join(container.get("class", []) or []),
+            )
+            return container
+
+        # Fallback: body (退化 = 当前全页搜索行为)
+        body = soup.body or soup
+        self._logger.debug("_pick_main_container: fallback to body")
+        return body
 
     def _extract_links_from_html(self, html: str, base_url: str) -> set[str]:
         """
@@ -321,8 +418,11 @@ class WebWorker:
 
             soup = BeautifulSoup(html, "html.parser")
 
-            # Find all links
-            for a_tag in soup.find_all("a", href=True):
+            # Phase 3A Step 2: 只在主内容容器内搜链接 (避免 nav/sidebar/footer)
+            container = self._pick_main_container(soup)
+
+            # Find all links within the main container
+            for a_tag in container.find_all("a", href=True):
                 href = a_tag["href"]
 
                 # Resolve relative URLs
@@ -335,10 +435,126 @@ class WebWorker:
                     normalized = self._normalize_url(href)
                     links.add(normalized)
 
+            # Phase 3A Step 3: JSON-LD 提取 (并行链路, 与 HTML <a> 标签互补)
+            jsonld_urls = self._extract_links_from_jsonld(html, base_url)
+            links.update(jsonld_urls)
+
         except Exception as e:
             self._logger.debug(f"Error extracting links from HTML: {e}")
 
         return links
+
+    def _extract_links_from_jsonld(self, html: str, base_url: str) -> set[str]:
+        """
+        Phase 3A Step 3: Extract article links from JSON-LD structured data.
+
+        Many modern websites embed article lists in
+        <script type="application/ld+json"> blocks instead of plain <a> tags.
+        Handles ItemList, Article, BlogPosting, NewsArticle, @graph, etc.
+
+        Args:
+            html: HTML content
+            base_url: Base URL for resolving relative links
+
+        Returns:
+            Set of article URLs
+        """
+        import json
+
+        urls: set[str] = set()
+
+        try:
+            from bs4 import BeautifulSoup
+
+            soup = BeautifulSoup(html, "html.parser")
+
+            for script in soup.find_all("script", type="application/ld+json"):
+                if not script.string:
+                    continue
+
+                try:
+                    data = json.loads(script.string)
+                except json.JSONDecodeError:
+                    continue
+
+                # Handle both list and single object
+                items: list = data if isinstance(data, list) else [data]
+
+                for item in items:
+                    if isinstance(item, dict):
+                        extracted = self._extract_urls_from_ld_item(item, base_url)
+                        urls.update(extracted)
+
+        except Exception as e:
+            self._logger.debug(f"Error extracting links from JSON-LD: {e}")
+
+        return urls
+
+    def _extract_urls_from_ld_item(self, item: dict, base_url: str) -> set[str]:
+        """
+        Recursively extract URLs from a single JSON-LD item.
+
+        Supported patterns:
+        - ItemList / itemListElement[].url
+        - Article / BlogPosting / NewsArticle → mainEntityOfPage / url
+        - @graph array (recursive)
+
+        Args:
+            item: Parsed JSON-LD dictionary
+            base_url: Base URL for resolving relative links
+
+        Returns:
+            Set of article URLs
+        """
+        urls: set[str] = set()
+        item_type: str = item.get("@type", "") or ""
+
+        # --- @graph 递归 (必须在 @type 检查之前, 处理无 @type 的 @graph 包装器) ---
+        graph = item.get("@graph", [])
+        if isinstance(graph, list) and graph:
+            for sub in graph:
+                if isinstance(sub, dict):
+                    urls.update(self._extract_urls_from_ld_item(sub, base_url))
+            return urls
+
+        if not item_type:
+            return urls
+
+        # --- ItemList ---
+        if "ItemList" in item_type or item_type.endswith("ItemList"):
+            elements = item.get("itemListElement", [])
+            if isinstance(elements, list):
+                for elem in elements:
+                    if isinstance(elem, dict):
+                        url = elem.get("url")
+                        if url and isinstance(url, str):
+                            urls.add(self._normalize_url(urljoin(base_url, url)))
+            # ItemList 不继续递归 (其元素不含子图)
+            return urls
+
+        # --- 单文章类型 ---
+        article_types = {
+            "Article", "NewsArticle", "BlogPosting", "TechArticle",
+            "ScholarlyArticle", "Report", "WebPage",
+        }
+        if item_type in article_types:
+            # mainEntityOfPage (对象形式)
+            meop = item.get("mainEntityOfPage")
+            if isinstance(meop, dict):
+                url = meop.get("@id") or meop.get("url")
+                if url and isinstance(url, str):
+                    urls.add(self._normalize_url(urljoin(base_url, url)))
+            elif isinstance(meop, str):
+                urls.add(self._normalize_url(urljoin(base_url, meop)))
+
+            # 直接 url 字段
+            url = item.get("url")
+            if url and isinstance(url, str):
+                urls.add(self._normalize_url(urljoin(base_url, url)))
+
+            return urls
+
+        return urls
 
     def _is_article_link(self, url: str, base_url: str) -> bool:
         """
@@ -381,6 +597,24 @@ class WebWorker:
                 return True
             if re.search(r"/posts?\d+", url_lower):
                 return True
+
+            # Strategy 2 (Phase 3A): path depth + 末段形态启发式
+            # 适配中文 list 页里的 article 链接 (bim.szu/tsinghua-cre/ugreen 等):
+            #   info/1034/1583.htm, digitalDetail/312.html
+            #   slug 形式: /etrit-demaj/ 等
+            path = parsed_url.path.strip("/")
+            segments = [s for s in path.split("/") if s]
+            if len(segments) >= 2:
+                last = segments[-1]
+                # 末段含数字 ID + html/php 扩展名
+                if re.search(r"^[^/]*\d{2,}[^/]*\.(html?|shtml?|php|aspx?)$", last, re.I):
+                    return True
+                # 末段是 slug (英文-英文, 长度 >= 6)
+                if re.search(r"^[a-z0-9]+(-[a-z0-9]+)+$", last, re.I) and len(last) >= 6:
+                    return True
+                # 末段纯数字 ID (>= 3 位), 如 /digitalDetail/1649, /info/1034
+                if re.search(r"^\d{3,}$", last):
+                    return True
 
         except Exception:
             return False
@@ -436,8 +670,11 @@ class WebWorker:
         async def process_with_limit(link: str) -> ArticleData | None:
             """Process single link with semaphore."""
             async with semaphore:
-                # Add delay between requests
-                await asyncio.sleep(self.REQUEST_DELAY)
+                # P0 #6: Use Crawl-Delay from robots.txt (with REQUEST_DELAY as default)
+                delay = await self.robots_checker.get_crawl_delay(
+                    link, default=self.REQUEST_DELAY
+                )
+                await asyncio.sleep(delay)
                 return await self.process_article_link(link, source)
 
         # Process all links concurrently

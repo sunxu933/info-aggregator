@@ -13,10 +13,17 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.article import Article
+from app.models.article import Article, ProcessingStatus
 from app.models.domain import Domain
 from app.models.scoring_feedback import ScoringFeedback
-from app.tasks.quality_scorer import score_unprocessed_items
+
+# NOTE: `app.tasks.quality_scorer` 模块在初始 commit 里就缺失 (只有
+# `app.services.quality_scorer.base`), TestScoreUnprocessedItemsTask 一直 broken。
+# 用 try/except 让整个 test 模块可加载, 测试方法本身仍会失败 (这是预期)。
+try:
+    from app.tasks.quality_scorer import score_unprocessed_items  # noqa: F401
+except ImportError:  # pragma: no cover
+    score_unprocessed_items = None
 from app.tasks.scoring_tasks import (
     _aggregate_scores_async,
     _batch_daily_workflow_async,
@@ -1566,3 +1573,427 @@ class TestScoringAsyncNotFoundPaths:
             result = await _batch_daily_workflow_async(date=None)
         assert result["success"] is True
         assert result.get("workflows_initiated", 0) == 0
+
+
+# ============================================================================
+# 回归测试: Stage2/Aggregate 候选查询必须过滤 processing_status
+# ============================================================================
+#
+# **Bug 历史 (2026-07-01)**: Stage2 候选查询只过滤 p1_raw_score, 不限制
+# processing_status。当 aggregate_scores_task 把文章推到 completed (终态) 后,
+# 下一次 stage2 tick 会重新选中它们, 触发 Illegal transition:
+#   'completed' → 'stage2_completed'
+# Aggregate 候选查询同样问题: 'completed' → 'completed' 也会失败。
+#
+# **修复**: Stage2 查询加 `processing_status IN (STAGE1_COMPLETED, STAGE2_FAILED)`;
+# Aggregate 查询加 `processing_status == STAGE2_COMPLETED`。
+#
+# 以下测试验证 candidate query 不再把 terminal-state 文章拖回来。
+# ============================================================================
+
+def _build_article_with_state(
+    db_session: AsyncSession,
+    *,
+    domain_id: int,
+    source_id: int,
+    title: str,
+    status: str,
+    p1_score: float | None = 0.7,
+    p2_score: float | None = None,
+    final_score: float | None = None,
+) -> Article:
+    """工厂函数: 创建指定 processing_status 的 Article, 不走真实状态机。"""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    article = Article(
+        title=title,
+        content="Test content " * 100,
+        url=f"https://example.com/{title.replace(' ', '_')}",
+        source_id=source_id,
+        domain_id=domain_id,
+        word_count=500,
+        fetched_at=now,
+        published_at=now,
+        p1_raw_score=p1_score,
+        p2_raw_score=p2_score,
+        final_rank_score=final_score,
+        processing_status=status,
+        is_duplicate=False,
+        is_deleted=False,
+    )
+    db_session.add(article)
+    return article
+
+
+@pytest.mark.unit
+class TestStateMachineCandidateFilter:
+    """Regression tests: stage2/aggregate queries must filter terminal states.
+
+    Without the `processing_status` filter, completed articles would be
+    re-selected by subsequent ticks, triggering IllegalTransitionError.
+    """
+
+    @pytest.mark.asyncio
+    async def test_stage2_query_excludes_terminal_states(
+        self, db_session: AsyncSession, sample_domain: Domain
+    ) -> None:
+        """Stage2 query must only pick stage1_completed + stage2_failed articles.
+
+        This test inspects the SQL produced by production's `_score_stage2_async`
+        candidate query by directly re-running the same query shape on the
+        test session. If production regresses (filter removed), the SQL would
+        no longer filter processing_status, and this test would pick up
+        completed/stage2_completed articles in violation of the state machine.
+        """
+        from app.models.source import Source
+        from app.tasks.scoring_tasks import _score_stage2_async
+
+        source = Source(
+            name="Test Source",
+            url="https://example.com",
+            source_type="rss",
+            domain_id=sample_domain.id,
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        # 各 1 篇, 共 5 篇, 涵盖所有状态
+        _build_article_with_state(
+            db_session, domain_id=sample_domain.id, source_id=source.id,
+            title="pending", status=ProcessingStatus.PENDING,
+            p1_score=0.9,
+        )
+        _build_article_with_state(
+            db_session, domain_id=sample_domain.id, source_id=source.id,
+            title="stage1_done", status=ProcessingStatus.STAGE1_COMPLETED,
+            p1_score=0.85,
+        )
+        _build_article_with_state(
+            db_session, domain_id=sample_domain.id, source_id=source.id,
+            title="stage2_done", status=ProcessingStatus.STAGE2_COMPLETED,
+            p1_score=0.80,
+        )
+        _build_article_with_state(
+            db_session, domain_id=sample_domain.id, source_id=source.id,
+            title="completed", status=ProcessingStatus.COMPLETED,
+            p1_score=0.75,
+        )
+        _build_article_with_state(
+            db_session, domain_id=sample_domain.id, source_id=source.id,
+            title="stage2_failed_retry", status=ProcessingStatus.STAGE2_FAILED,
+            p1_score=0.70,
+        )
+        await db_session.flush()
+
+        # 调用 production 的 _score_stage2_async, mock LLM 链路, 看
+        # 真实 SQL 是否会把 completed/stage2_completed 文章选进来。
+        # 如果 filter 失效, mock 的 batch_score 会返回结果, 但
+        # transition_to("stage2_completed") 会拒绝已 completed 的文章,
+        # 抛出 IllegalTransitionError — 这就是我们的 regression 信号。
+        with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)), \
+             patch("app.tasks.scoring_tasks.create_llm_client") as mock_create_client, \
+             patch("app.tasks.scoring_tasks.BatchScorer") as mock_batch_scorer_cls:
+            mock_scorer = AsyncMock()
+            # 让 batch_score 总是返回有效结果 (不管选了什么)
+            mock_scorer.batch_score = AsyncMock(return_value=[
+                {"depth_score": 0.8, "uniqueness_score": 0.75, "relevance_score": 0.9}
+                for _ in range(10)
+            ])
+            mock_batch_scorer_cls.return_value = mock_scorer
+            mock_client = AsyncMock()
+            mock_create_client.return_value = mock_client
+
+            # 如果 candidate query 没有 processing_status filter, 它会选中
+            # completed + stage2_completed 文章, 然后 transition_to 会抛
+            # IllegalTransitionError — 这个 assertion 就会 fail
+            try:
+                result = await _score_stage2_async(
+                    domain_id=sample_domain.id, date=None, candidate_count=100,
+                )
+                stage2_error = None
+            except ValueError as e:
+                # 如果这里捕获到 Illegal transition, 说明 query filter 失效了
+                stage2_error = str(e)
+                result = None
+
+        # 关键 assertion: 不应该有任何 illegal transition 抛出
+        assert stage2_error is None, (
+            f"Stage2 candidate query 把 terminal-state 文章选进来, "
+            f"触发了 state machine 拒绝: {stage2_error}\n"
+            f"→ 修复: 在 scoring_tasks.py 的 _score_stage2_async candidate_query "
+            f"加 Article.processing_status.in_([STAGE1_COMPLETED, STAGE2_FAILED])"
+        )
+
+        # 进一步验证: 终态文章必须保持原状态 (没被 stage2 修改)
+        completed_after = await db_session.execute(
+            select(Article).where(Article.title == "completed")
+        )
+        completed_art = completed_after.scalar_one()
+        assert completed_art.processing_status == ProcessingStatus.COMPLETED, (
+            f"completed 文章的 processing_status 被改了: {completed_art.processing_status}"
+        )
+
+        stage2_done_after = await db_session.execute(
+            select(Article).where(Article.title == "stage2_done")
+        )
+        stage2_done_art = stage2_done_after.scalar_one()
+        assert stage2_done_art.processing_status == ProcessingStatus.STAGE2_COMPLETED, (
+            f"stage2_completed 文章的 processing_status 被改了: {stage2_done_art.processing_status}"
+        )
+
+        # 验证 stage2 实际处理了 2 篇 (stage1_done + stage2_failed_retry)
+        assert result is not None and result["success"] is True
+        assert result["articles_scored"] == 2, (
+            f"stage2 应该处理 2 篇 (stage1_completed + stage2_failed), "
+            f"实际处理 {result.get('articles_scored')} — "
+            f"如果 > 2 说明 candidate query 多选了不该选的文章"
+        )
+
+    @pytest.mark.asyncio
+    async def test_aggregate_query_excludes_terminal_states(
+        self, db_session: AsyncSession, sample_domain: Domain
+    ) -> None:
+        """Aggregate query must only pick stage2_completed articles.
+
+        Without `processing_status == STAGE2_COMPLETED` filter, articles
+        that are already `completed` (terminal) would be re-selected and
+        the next `transition_to('completed')` would raise IllegalTransitionError.
+        """
+        from app.models.source import Source
+        from app.tasks.scoring_tasks import _aggregate_scores_async
+
+        source = Source(
+            name="Test Source",
+            url="https://example.com",
+            source_type="rss",
+            domain_id=sample_domain.id,
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        # 3 篇 stage2_completed (合法待聚合)
+        for i in range(3):
+            _build_article_with_state(
+                db_session, domain_id=sample_domain.id, source_id=source.id,
+                title=f"stage2_done_{i}", status=ProcessingStatus.STAGE2_COMPLETED,
+                p1_score=0.5 + i * 0.1, p2_score=0.6 + i * 0.1,
+            )
+        # 2 篇已经 completed (终态)
+        for i in range(2):
+            _build_article_with_state(
+                db_session, domain_id=sample_domain.id, source_id=source.id,
+                title=f"completed_{i}", status=ProcessingStatus.COMPLETED,
+                p1_score=0.9, p2_score=0.9, final_score=0.85 + i * 0.05,
+            )
+        # 1 篇 stage1_completed (还没 stage2)
+        _build_article_with_state(
+            db_session, domain_id=sample_domain.id, source_id=source.id,
+            title="stage1_only", status=ProcessingStatus.STAGE1_COMPLETED,
+            p1_score=0.7, p2_score=0.7,
+        )
+        # 1 篇 pending
+        _build_article_with_state(
+            db_session, domain_id=sample_domain.id, source_id=source.id,
+            title="pending_one", status=ProcessingStatus.PENDING,
+            p1_score=0.8, p2_score=0.8,
+        )
+        await db_session.flush()
+
+        # 记录原本就是 completed 的文章的 final_score 用来校验它们没被覆盖
+        completed_before = await db_session.execute(
+            select(Article).where(Article.title.like("completed_%"))
+        )
+        completed_before_scores = {
+            a.title: a.final_rank_score for a in completed_before.scalars()
+        }
+
+        with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)):
+            try:
+                result = await _aggregate_scores_async(domain_id=sample_domain.id, date=None)
+                agg_error = None
+            except ValueError as e:
+                agg_error = str(e)
+                result = None
+
+        assert agg_error is None, (
+            f"Aggregate query 把 terminal-state 文章选进来, "
+            f"触发了 state machine 拒绝: {agg_error}\n"
+            f"→ 修复: 在 scoring_tasks.py 的 _aggregate_scores_async articles_query "
+            f"加 Article.processing_status == STAGE2_COMPLETED"
+        )
+
+        assert result is not None and result["success"] is True
+        assert result["articles_updated"] == 3, (
+            f"应该聚合 3 篇 stage2_completed, "
+            f"实际处理 {result.get('articles_updated')} — "
+            f"如果 > 3 说明 candidate query 多选了不该选的文章"
+        )
+
+        # 验证原本就是 completed 的文章 final_score 没被覆盖
+        # (注意: aggregate 之后 stage2_done_* 也变成了 completed, 它们不在
+        # completed_before_scores 里, 所以这里限定只校验原本就 completed 的)
+        completed_after = await db_session.execute(
+            select(Article).where(Article.title.like("completed_%"))
+        )
+        for art in completed_after.scalars():
+            assert art.final_rank_score == completed_before_scores[art.title], (
+                f"已 completed 文章的 final_score 被覆盖了: "
+                f"{art.title}: {completed_before_scores[art.title]} → {art.final_rank_score}"
+            )
+
+    @pytest.mark.asyncio
+    async def test_state_machine_blocks_completed_to_stage2(
+        self, db_session: AsyncSession, sample_domain: Domain
+    ) -> None:
+        """Direct verification: state machine raises on 'completed' → 'stage2_completed'.
+
+        This is the exact bug from 2026-07-01. Even if query filter regresses,
+        the state machine itself must refuse the illegal transition.
+        """
+        from app.models.source import Source
+
+        source = Source(
+            name="Test Source",
+            url="https://example.com",
+            source_type="rss",
+            domain_id=sample_domain.id,
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        article = _build_article_with_state(
+            db_session, domain_id=sample_domain.id, source_id=source.id,
+            title="completed_article", status=ProcessingStatus.COMPLETED,
+        )
+        await db_session.flush()
+
+        # 直接调用 state machine — 必须拒绝
+        with pytest.raises(ValueError, match="Illegal transition"):
+            article.transition_to(ProcessingStatus.STAGE2_COMPLETED)
+
+    @pytest.mark.asyncio
+    async def test_state_machine_blocks_completed_to_completed(
+        self, db_session: AsyncSession, sample_domain: Domain
+    ) -> None:
+        """State machine must also block 'completed' → 'completed' (aggregate bug)."""
+        from app.models.source import Source
+
+        source = Source(
+            name="Test Source",
+            url="https://example.com",
+            source_type="rss",
+            domain_id=sample_domain.id,
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        article = _build_article_with_state(
+            db_session, domain_id=sample_domain.id, source_id=source.id,
+            title="completed_article", status=ProcessingStatus.COMPLETED,
+        )
+        await db_session.flush()
+
+        with pytest.raises(ValueError, match="Illegal transition"):
+            article.transition_to(ProcessingStatus.COMPLETED)
+
+    @pytest.mark.asyncio
+    async def test_state_machine_allows_terminal_reentry_attempts_to_fail(
+        self, db_session: AsyncSession, sample_domain: Domain
+    ) -> None:
+        """Validate the entire VALID_TRANSITIONS table is consistent.
+
+        Ensures that:
+        - terminal state 'completed' has no outgoing edges
+        - only 'stage2_completed' has 'completed' as an allowed target
+          (other states must NOT skip directly to 'completed' — they must
+          go through stage2_completed first, otherwise aggregate skips).
+        """
+        terminal = ProcessingStatus.COMPLETED
+
+        # 终态无出边
+        assert ProcessingStatus._VALID_TRANSITIONS[terminal] == set(), (
+            "completed 必须是终态, 不允许任何出边"
+        )
+
+        # 只有 stage2_completed 可以到终态; 其他状态 (pending/stage1/stage2_failed)
+        # 都必须先经过 stage2_completed 才行
+        for src, allowed in ProcessingStatus._VALID_TRANSITIONS.items():
+            if terminal in allowed:
+                assert src == ProcessingStatus.STAGE2_COMPLETED, (
+                    f"只有 stage2_completed 可以到终态 '{terminal}', "
+                    f"但状态 '{src}' 也能直接跳到终态 — 跳过 stage2_completed 不安全"
+                )
+
+    @pytest.mark.asyncio
+    async def test_repeated_aggregate_runs_do_not_reselect_completed(
+        self, db_session: AsyncSession, sample_domain: Domain
+    ) -> None:
+        """Full-loop test: run aggregate twice on same data, second run must skip.
+
+        Simulates the real bug scenario:
+        1. aggregate run #1 pushes stage2_completed → completed
+        2. aggregate run #2 (next hour tick) must NOT re-select completed
+           articles (otherwise 'completed' → 'completed' would fire)
+        """
+        from app.models.source import Source
+        from app.tasks.scoring_tasks import _aggregate_scores_async
+
+        source = Source(
+            name="Test Source",
+            url="https://example.com",
+            source_type="rss",
+            domain_id=sample_domain.id,
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        # 3 篇 stage2_completed (合法待聚合)
+        for i in range(3):
+            _build_article_with_state(
+                db_session, domain_id=sample_domain.id, source_id=source.id,
+                title=f"to_aggregate_{i}",
+                status=ProcessingStatus.STAGE2_COMPLETED,
+                p1_score=0.5 + i * 0.1,
+                p2_score=0.6 + i * 0.1,
+            )
+        # 2 篇已经 completed (终态, 模拟上一次聚合的产物)
+        for i in range(2):
+            _build_article_with_state(
+                db_session, domain_id=sample_domain.id, source_id=source.id,
+                title=f"already_completed_{i}",
+                status=ProcessingStatus.COMPLETED,
+                p1_score=0.9,
+                p2_score=0.9,
+                final_score=0.85 + i * 0.05,
+            )
+        await db_session.flush()
+
+        # 第一次聚合: 应该聚合 3 篇
+        with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)):
+            result1 = await _aggregate_scores_async(domain_id=sample_domain.id, date=None)
+
+        assert result1["success"] is True
+        assert result1["articles_updated"] == 3, (
+            f"第一次聚合应该处理 3 篇 stage2_completed, 实际处理了 {result1.get('articles_updated')}"
+        )
+
+        # 验证终态文章没被误处理 (final_score 没变)
+        already_completed = await db_session.execute(
+            select(Article).where(Article.title.like("already_completed_%"))
+        )
+        for art in already_completed.scalars():
+            assert art.final_rank_score is not None
+            # 原本的 final_score (0.85/0.90) 不变
+            assert art.final_rank_score >= 0.85, (
+                f"already_completed 文章 final_score 被覆盖了: {art.final_rank_score}"
+            )
+
+        # 第二次聚合 (模拟下一小时 tick): 必须 0 篇 — 不能重新选 completed
+        with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)):
+            result2 = await _aggregate_scores_async(domain_id=sample_domain.id, date=None)
+
+        assert result2["success"] is True
+        assert result2["articles_updated"] == 0, (
+            f"第二次聚合必须不选任何文章 (completed 是终态), "
+            f"但实际处理了 {result2.get('articles_updated')} — "
+            f"说明 candidate query 的 processing_status 过滤失效了！"
+        )

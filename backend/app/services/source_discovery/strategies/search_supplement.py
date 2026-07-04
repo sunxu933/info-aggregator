@@ -1,21 +1,90 @@
 """
 Search Supplement Strategy for source discovery.
 
-Uses search engines (Google Programmable Search API) to discover
+Uses Baidu search (https://www.baidu.com/s) HTML scraping to discover
 additional sources beyond those found by other strategies.
-"""
-import logging
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from typing import Any
 
-import httpx
+Baidu is chosen because:
+- No API key required (HTML scraping)
+- Directly accessible from corporate networks (no proxy needed)
+- Chinese search results are ideal for the 房产科技 PropTech domain
+"""
+
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import requests
+import yaml
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.source_discovery import SourceDiscovery
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 (2026-07-01): Discovery-time blacklist to prevent 160 quarantined
+# source types from re-entering via search_supplement. Source: Phase 0 audit.
+# Config file: app/config/discovery_blacklist.yaml (editable, no code change).
+# ---------------------------------------------------------------------------
+
+_BLACKLIST_CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "discovery_blacklist.yaml"
+
+
+def _load_blacklist_config() -> tuple[set[str], list[str]]:
+    """Load hostname and URL pattern blacklist from YAML config.
+
+    Returns:
+        (hostname_set, pattern_list) — both lowercase. Empty sets if file missing
+        (fail-open: log warning, do not crash strategy on missing config).
+    """
+    try:
+        with _BLACKLIST_CONFIG_PATH.open(encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
+    except FileNotFoundError:
+        logger.warning(
+            f"Discovery blacklist config not found at {_BLACKLIST_CONFIG_PATH}; "
+            "running with empty blacklist (fail-open)"
+        )
+        return set(), []
+    except yaml.YAMLError as e:
+        logger.error(f"Discovery blacklist config parse error: {e}; running empty")
+        return set(), []
+
+    hosts = {h.strip().lower() for h in data.get("hostname_blacklist", []) if h.strip()}
+    patterns = [p.strip() for p in data.get("url_pattern_blacklist", []) if p.strip()]
+    logger.info(
+        f"Loaded discovery blacklist: {len(hosts)} hostnames, {len(patterns)} URL patterns"
+    )
+    return hosts, patterns
+
+
+# Module-level: loaded once at import time. Re-import the module to reload.
+URL_BLACKLIST_HOSTS: set[str]
+URL_BLACKLIST_PATTERNS: list[str]
+URL_BLACKLIST_HOSTS, URL_BLACKLIST_PATTERNS = _load_blacklist_config()
+
+# Whitelist: 11 brands (Phase 1, 2026-07-01) and selected trust roots. These
+# domains are NEVER blocked, even if their URL paths collide with a blacklist
+# pattern. Example: iot-cas.com hosts a product page at ``/article/123`` — it
+# must not be eaten by the ``/article/`` pattern ban meant for php.cn tutorials.
+URL_WHITELIST_HOSTS: set[str] = {
+    # 11 brands kept from Phase 0 (matches authority_evaluator.SEED_WHITELIST)
+    "autodesk.com", "mohurd.gov.cn", "szu.edu.cn", "iot-cas.com",
+    "home-touch.cn", "ugreen.cn", "berkeley.edu", "glodon.com",
+    "tsinghua.edu.cn", "pwc.co.uk", "hezhihulian.com",
+    # International trust roots (subset of SEED_WHITELIST) — global news / universities
+    "techcrunch.com", "wired.com", "arstechnica.com", "theverge.com",
+    "nytimes.com", "washingtonpost.com", "bbc.com", "reuters.com",
+    "apnews.com", "nature.com", "science.org", "ieee.org", "acm.org",
+    "stanford.edu", "mit.edu", "harvard.edu",
+}
 
 
 @dataclass(frozen=True)
@@ -43,63 +112,70 @@ class SearchResult:
 
 class SearchSupplementStrategy:
     """
-    Source discovery strategy using search engines.
+    Source discovery strategy using Baidu HTML search.
 
-    Discovers sources via:
-    - Google Programmable Search API
-    - Rate-limited to manage quota (100 queries/day free tier)
-    - Site-specific queries for known domains
+    No API key required. Uses GET requests to https://www.baidu.com/s
+    and parses the HTML result page. Works directly from corporate
+    networks that block DuckDuckGo but allow Baidu.
+
+    Unlike rss_directory (which searches known RSS directories/registries),
+    this strategy searches for domain-relevant content sources: industry sites,
+    tech blogs, news platforms, and solution providers. The discovered URLs
+    are later checked for RSS feeds during validation.
+
+    Queries are built from domain keywords and are locale-aware:
+    Chinese keywords → Chinese query patterns (资讯, 行业, 解决方案...)
+    English keywords → English query patterns (news, industry, blog...)
     """
 
-    # Search API endpoints
-    GOOGLE_API_ENDPOINT = "https://customsearch.googleapis.com/customsearch/v1"
+    # Baidu search endpoint (HTML, no API key needed)
+    BAIDU_SEARCH_URL = "https://www.baidu.com/s"
 
     # Default rate limits
     DEFAULT_DAILY_LIMIT = 100
     DEFAULT_RESULTS_PER_QUERY = 10
 
     # User agent for search requests
-    USER_AGENT = "Mozilla/5.0 (compatible; SearchSupplement/1.0; +https://info-aggregator.bot)"
+    USER_AGENT = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/125.0.0.0 Safari/537.36"
+    )
 
     def __init__(
         self,
         session: AsyncSession,
-        api_key: str,
-        search_engine_id: str,
+        api_key: str = "",
+        search_engine_id: str = "",
         daily_limit: int = DEFAULT_DAILY_LIMIT,
         results_per_query: int = DEFAULT_RESULTS_PER_QUERY,
     ) -> None:
         """
-        Initialize the search supplement strategy.
+        Initialize the search supplement strategy (Baidu only).
+
+        Note: ``api_key`` and ``search_engine_id`` are accepted for backwards
+        compatibility with callers/tests built around the old Google Custom
+        Search API path. They are unused — the strategy now scrapes Baidu HTML
+        directly and requires no API credentials.
 
         Args:
             session: Async database session
-            api_key: Google Programmable Search API key
-            search_engine_id: Google Custom Search Engine ID
+            api_key: Deprecated, unused (was for Google Custom Search API).
+            search_engine_id: Deprecated, unused (was for Google CSE).
             daily_limit: Daily query limit
             results_per_query: Number of results per query
         """
         self._session = session
-        self._api_key = api_key
-        self._search_engine_id = search_engine_id
         self._daily_limit = daily_limit
         self._results_per_query = results_per_query
 
         self._queries_today = 0
         self._reset_time = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         self._discovered_urls: set[str] = set()
+        # Phase 2: per-strategy blacklist hit counter (key = "hostname:foo" or "pattern:/p/")
+        self._blacklist_hits: dict[str, int] = {}
 
-        # Configure HTTP client
-        self._client = httpx.Client(
-            headers={"User-Agent": self.USER_AGENT},
-            timeout=30,
-            follow_redirects=True,
-        )
-
-        logger.info(
-            "Initialized SearchSupplementStrategy with "
-            f"daily_limit={daily_limit}, results_per_query={results_per_query}"
-        )
+        logger.info("Initialized SearchSupplementStrategy (Baidu) — direct connect, no proxy needed")
 
     @property
     def name(self) -> str:
@@ -120,7 +196,78 @@ class SearchSupplementStrategy:
     def clear_cache(self) -> None:
         """Clear internal URL cache."""
         self._discovered_urls.clear()
-        logger.info("Cleared URL cache")
+        self._blacklist_hits.clear()
+        logger.info("Cleared URL cache + blacklist hit counters")
+
+    def blacklist_hits(self) -> dict[str, int]:
+        """Return a copy of per-key blacklist hit counts for observability.
+
+        Keys are formatted as ``hostname:foo.bar`` or ``pattern:/p/``. Reset on
+        :meth:`clear_cache`; otherwise cumulative for the lifetime of the strategy
+        instance (typically one Celery task).
+        """
+        return dict(self._blacklist_hits)
+
+    def _is_blacklisted(self, url: str) -> tuple[bool, str]:
+        """Check whether a URL hits the discovery-time blacklist.
+
+        Order matters and is stable: **whitelist → hostname → path pattern**.
+        Whitelisted hosts (11 brands + international trust roots) are never
+        blocked, even if their paths match a pattern — this prevents
+        pattern-based false positives (e.g. ``iot-cas.com/article/123`` must
+        not be eaten by the ``/article/`` ban intended for php.cn tutorials).
+
+        Two ban checks, in order (hostname wins on conflict to keep the log
+        line informative — a hostname match implies a whole-class ban, a path
+        match only bans a single article slug):
+
+        1. **Hostname** (subdomain match): ``foo.bar.example.com`` matches
+           ``example.com``; also matches the exact blocklist entry.
+        2. **URL path** (substring): any blocklist pattern that appears in the
+           URL path component counts as a hit.
+
+        Side effect: when a hit is found, ``self._blacklist_hits[reason]`` is
+        incremented. The caller is free to ignore the return value if it only
+        needs the boolean; observability comes for free.
+
+        Args:
+            url: URL string. Should already be normalized (lowercase, no
+                trailing slash) — but the method is defensive and lowercases
+                the hostname itself.
+
+        Returns:
+            ``(is_blocked, reason_key)`` — ``reason_key`` is empty when
+            ``is_blocked`` is ``False``.
+        """
+        if not url:
+            return False, ""
+
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            return False, ""
+
+        hostname = (parsed.hostname or "").lower()
+        path = parsed.path or ""
+
+        # Whitelist check first (subdomain match, like blacklist)
+        for allowed in URL_WHITELIST_HOSTS:
+            if hostname == allowed or hostname.endswith("." + allowed):
+                return False, ""
+
+        for blocked in URL_BLACKLIST_HOSTS:
+            if hostname == blocked or hostname.endswith("." + blocked):
+                reason = f"hostname:{blocked}"
+                self._blacklist_hits[reason] = self._blacklist_hits.get(reason, 0) + 1
+                return True, reason
+
+        for pattern in URL_BLACKLIST_PATTERNS:
+            if pattern in path:
+                reason = f"pattern:{pattern}"
+                self._blacklist_hits[reason] = self._blacklist_hits.get(reason, 0) + 1
+                return True, reason
+
+        return False, ""
 
     async def discover(
         self,
@@ -131,12 +278,17 @@ class SearchSupplementStrategy:
         discovered_by_id: int | None = None,
     ) -> list[dict[str, Any]]:
         """
-        Discover sources using search engine queries.
+        Discover sources using Baidu search queries.
+
+        Uses domain-relevant queries (e.g. "智慧建筑 行业", "PropTech news")
+        to find industry content sources. The strategy is not looking for
+        RSS feeds directly — that's handled by other strategies. Instead,
+        it finds relevant websites that can later be validated for RSS feeds.
 
         Args:
             keywords: Keywords to build queries from
             queries: Pre-built search queries
-            site_filter: Optional site: filter (e.g., "nytimes.com")
+            site_filter: Optional site: filter
             limit: Optional limit on discoveries to return
             discovered_by_id: Optional user ID who initiated discovery
 
@@ -162,65 +314,76 @@ class SearchSupplementStrategy:
                 logger.warning("Rate limit reached for search API")
                 break
 
+            # Run Baidu search (sync wrapped — quick HTML scrape)
             try:
-                results = await self.search_google(
+                remaining = (limit - len(discoveries)) if limit else self._results_per_query
+                results = self._search_baidu(
                     query=query,
-                    num_results=min(self._results_per_query, limit - len(discoveries) if limit else self._results_per_query),
+                    num_results=remaining,
                 )
-
-                for result in results:
-                    if limit and len(discoveries) >= limit:
-                        break
-
-                    # Skip if already discovered
-                    normalized_url = self._normalize_url(result.url)
-                    if normalized_url in self._discovered_urls:
-                        continue
-
-                    # Check database for existing discovery
-                    existing = await self._session.execute(
-                        select(SourceDiscovery).where(SourceDiscovery.url == normalized_url)
-                    )
-                    if existing.scalar_one_or_none():
-                        self._discovered_urls.add(normalized_url)
-                        continue
-
-                    self._discovered_urls.add(normalized_url)
-
-                    # Create discovery record
-                    discovery_data = {
-                        "url": normalized_url,
-                        "title": result.title,
-                        "description": result.description,
-                        "discovery_method": "search_supplement",
-                        "discovered_by_id": discovered_by_id,
-                        "discovery_source": "google_search",
-                        "discovery_metadata": {
-                            "query": result.query,
-                            "rank": result.rank,
-                            **result.metadata,
-                        },
-                        "confidence": 0.4,  # Base confidence for search results
-                        "is_validated": False,
-                        "last_checked": datetime.now(UTC),
-                    }
-
-                    discoveries.append(discovery_data)
-                    logger.info(f"Created discovery from search: {normalized_url}")
-
             except Exception as e:
-                logger.error(f"Error searching for '{query}': {e}")
-                continue
+                logger.warning(f"Baidu search failed for '{query}': {e}")
+                results = []
+
+            # Process search results
+            for result in results:
+                if limit and len(discoveries) >= limit:
+                    break
+
+                # Skip if already discovered
+                normalized_url = self._normalize_url(result.url)
+                if normalized_url in self._discovered_urls:
+                    continue
+
+                # Check database for existing discovery
+                existing = await self._session.execute(
+                    select(SourceDiscovery).where(SourceDiscovery.url == normalized_url)
+                )
+                sd = existing.scalar_one_or_none()
+                if sd:
+                    self._discovered_urls.add(normalized_url)
+                    continue
+
+                self._discovered_urls.add(normalized_url)
+
+                # Create discovery record
+                discovery_data = {
+                    "url": normalized_url,
+                    "title": result.title,
+                    "description": result.description,
+                    "discovery_method": "search_supplement",
+                    "discovered_by_id": discovered_by_id,
+                    "discovery_source": "search_supplement",
+                    "fetch_strategy": "web_scrape",
+                    "source_type": "web",
+                    "discovery_metadata": {
+                        "query": result.query,
+                        "rank": result.rank,
+                        "source": "baidu_search",
+                        **result.metadata,
+                    },
+                    "confidence": 0.4,  # Base confidence for search results
+                    "is_validated": False,
+                    "last_checked": datetime.utcnow(),
+                }
+
+                discoveries.append(discovery_data)
+                logger.info(f"Created discovery from search: {normalized_url}")
 
         return discoveries
 
-    async def search_google(
+    def _search_baidu(
         self,
         query: str,
         num_results: int = 10,
     ) -> list[SearchResult]:
         """
-        Search Google using Programmable Search API.
+        Search using Baidu HTML endpoint (no API key required).
+
+        Parses the HTML result page, extracting:
+        - Real URL from `data-url` attribute on result containers
+        - Title from `<h3 class="t ...">` → `<a>` tags
+        - Description from text content following the title
 
         Args:
             query: Search query string
@@ -229,61 +392,111 @@ class SearchSupplementStrategy:
         Returns:
             List of SearchResult objects
         """
-        if not self._api_key or not self._search_engine_id:
-            logger.error("Google API credentials not configured")
-            return []
-
-        # Increment query counter
         self._queries_today += 1
-
         results: list[SearchResult] = []
 
         try:
-            params = {
-                "key": self._api_key,
-                "cx": self._search_engine_id,
-                "q": query,
-                "num": num_results,
-            }
-
-            response = self._client.get(
-                self.GOOGLE_API_ENDPOINT,
-                params=params,
+            resp = requests.get(
+                self.BAIDU_SEARCH_URL,
+                params={"wd": query},
+                headers={
+                    "User-Agent": self.USER_AGENT,
+                    "Accept": "text/html,application/xhtml+xml",
+                    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+                },
+                timeout=30,
             )
-            response.raise_for_status()
+            resp.raise_for_status()
 
-            data = response.json()
+            html = resp.text
 
-            # Parse search results
-            for idx, item in enumerate(data.get("items", []), start=1):
+            # Strategy: find all result container divs and extract from each
+            # Baidu result structure (as of 2026):
+            #   <div class="result c-container xpath-log new-pmd" data-url="REAL_URL">
+            #     <h3 class="t _sc-title_... title_...">
+            #       <a href="//www.baidu.com/link?url=..." data-module="title">TITLE</a>
+            #     </h3>
+            #   </div>
+
+            # Find each result container by its data-url attribute.
+            # Baidu result structure (as of 2026):
+            #   <div class="result c-container xpath-log new-pmd" data-url="REAL_URL">
+            #     ...
+            #     <h3 class="t _sc-title_... title_...">
+            #       <a href="//www.baidu.com/link?url=..." data-module="title">TITLE</a>
+            #     </h3>
+            #     ...
+            #   </div>
+            #
+            # Strategy: find ALL data-url attributes first, then for each, locate
+            # the nearest preceding/following title tag.
+
+            idx = 0
+            for du_match in re.finditer(r'data-url\s*=\s*"([^"]+)"', html):
+                if len(results) >= num_results:
+                    break
+
+                url = du_match.group(1)
+                url = url.replace("&amp;", "&")
+
+                # Phase 2: discovery-time blacklist (host + path pattern).
+                # Note: Baidu baijiahao / zhidao are now in hostname_blacklist,
+                # so the legacy "skip non-baijiahao/zhidao baidu.com" allow-rule
+                # is gone — anything baidu.com (link.baidu, baike.baidu, etc.)
+                # is dropped unless it has its own positive result. Since
+                # baidu.com itself is NOT in the blacklist, the actual Baidu
+                # internal pages simply don't match and fall through normally.
+                # _is_blacklisted() also updates self._blacklist_hits internally.
+                is_blocked, reason = self._is_blacklisted(url)
+                if is_blocked:
+                    logger.info(
+                        f"Blacklisted discovery result: reason={reason} url={url} query='{query}'"
+                    )
+                    continue
+
+                # Find the containing <div> start by scanning backwards from
+                # the data-url position. The <h3> title may appear either
+                # before or after data-url in the HTML, so we need the full
+                # container block.
+                div_start = html.rfind("<div", 0, du_match.start())
+                if div_start < 0:
+                    continue
+                block = html[div_start:div_start + 4000]
+
+                title_match = re.search(
+                    r'<h3[^>]*class="t[^"]*"[^>]*>.*?<a[^>]*href="[^"]*"[^>]*>(.*?)</a>',
+                    block,
+                    re.DOTALL,
+                )
+                title = ""
+                if title_match:
+                    title = re.sub(r"<[^>]+>", "", title_match.group(1)).strip()
+
+                if not title:
+                    title = url
+
+                idx += 1
+
                 results.append(
                     SearchResult(
-                        url=item.get("link", ""),
-                        title=item.get("title"),
-                        description=item.get("snippet"),
+                        url=url,
+                        title=title,
+                        description=title,
                         query=query,
                         rank=idx,
-                        metadata={
-                            "display_link": item.get("displayLink"),
-                            "formatted_url": item.get("formattedUrl"),
-                            "html_title": item.get("htmlTitle"),
-                            "html_snippet": item.get("htmlSnippet"),
-                        },
                     )
                 )
 
-            logger.info(f"Google search for '{query}' returned {len(results)} results")
+            logger.info(
+                f"Baidu search for '{query}' returned {len(results)} results"
+                f" (blacklist_hits so far: {sum(self._blacklist_hits.values())})"
+            )
 
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code == 429:
-                logger.warning("Google API rate limit exceeded")
-            elif e.response.status_code == 403:
-                logger.error("Google API authentication failed")
-            else:
-                logger.error(f"Google API error: {e.response.status_code}")
+        except requests.RequestException as e:
+            logger.warning(f"Baidu search failed for '{query}': {e}")
 
         except Exception as e:
-            logger.error(f"Google search failed: {e}")
+            logger.error(f"Baidu search error: {e}")
 
         return results
 
@@ -298,9 +511,8 @@ class SearchSupplementStrategy:
         return self._queries_today < self._daily_limit
 
     def close(self) -> None:
-        """Close HTTP client."""
-        self._client.close()
-        logger.info("Closed search supplement HTTP client")
+        """Close HTTP client (no persistent client; nothing to close)."""
+        logger.debug("SearchSupplementStrategy closed (no persistent client)")
 
     def _build_queries(
         self,
@@ -308,7 +520,15 @@ class SearchSupplementStrategy:
         site_filter: str | None = None,
     ) -> list[str]:
         """
-        Build search queries from keywords.
+        Build search queries from keywords, focused on domain-relevant sources.
+
+        Unlike rss_directory (which searches known RSS directories), this
+        strategy searches for domain-relevant content. The goal is to discover
+        industry sites, tech blogs, and news platforms — not to find RSS feeds
+        directly. RSS discovery is handled by other strategies.
+
+        Queries are locale-aware: Chinese keywords get Chinese patterns,
+        English/numeric keywords get English patterns.
 
         Args:
             keywords: Keywords to build from
@@ -319,24 +539,40 @@ class SearchSupplementStrategy:
         """
         queries: list[str] = []
 
-        # RSS/Atom feed specific queries
-        feed_terms = ["rss", "atom", "feed", "xml"]
+        # Patterns for Chinese keywords — find industry content sites
+        cn_patterns = [
+            "{keyword}",
+            "{keyword} 最新",
+            "{keyword} 资讯",
+            "{keyword} 行业",
+            "{keyword} 解决方案",
+            "{keyword} 平台",
+        ]
+
+        # Patterns for English/numeric keywords
+        en_patterns = [
+            "{keyword}",
+            "{keyword} latest",
+            "{keyword} news",
+            "{keyword} industry",
+            "{keyword} solutions",
+            "{keyword} platform",
+            "{keyword} blog",
+        ]
+
+        def _is_chinese(kw: str) -> bool:
+            """Check if keyword is primarily Chinese."""
+            cn_chars = sum(1 for c in kw if '\u4e00' <= c <= '\u9fff')
+            return cn_chars >= len(kw) * 0.5
 
         for keyword in keywords:
-            for feed_term in feed_terms:
-                query_parts = [keyword, feed_term]
+            patterns = cn_patterns if _is_chinese(keyword) else en_patterns
 
+            for pattern in patterns:
+                query = pattern.format(keyword=keyword)
                 if site_filter:
-                    query_parts.insert(0, f"site:{site_filter}")
-
-                queries.append(" ".join(query_parts))
-
-        # Add general queries without feed terms
-        for keyword in keywords:
-            query = f"{keyword} blog"
-            if site_filter:
-                query = f"site:{site_filter} {keyword} blog"
-            queries.append(query)
+                    query = f"site:{site_filter} {query}"
+                queries.append(query)
 
         return queries
 
@@ -368,7 +604,5 @@ class SearchSupplementStrategy:
 
         return url
 
-
-from datetime import timedelta
 
 __all__ = ["SearchSupplementStrategy", "SearchResult"]

@@ -21,7 +21,7 @@ class DeepSeekClient(LLMClient):
     """DeepSeek v4 Pro 客户端"""
 
     API_URL = "https://api.deepseek.com/v1/chat/completions"
-    DEFAULT_MODEL = "deepseek-v4-pro"
+    DEFAULT_MODEL = "deepseek-chat"
     ALTERNATIVE_MODEL = "deepseek-chat"
 
     def __init__(self, api_key: str, model: str | None = None, timeout: float = 120.0):

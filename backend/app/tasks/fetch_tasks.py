@@ -7,19 +7,44 @@ These tasks handle:
 - Scheduled fetching for all active sources
 """
 import asyncio
+import os
 from datetime import UTC, datetime
 from typing import Any
 
+from redis.asyncio import from_url
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.db.base import get_db_context
 from app.models.article import Article
 from app.models.source import Source
+from app.services.content_fetcher import ContentFetcher
+from app.services.content_fetcher.models import FetchStatus
 from app.tasks.celery_app import celery_app
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+# 紧急回滚开关: 设 USE_LEGACY_FETCHER=true 可秒切回 task 内置 fallback 链路
+USE_LEGACY_FETCHER = os.getenv("USE_LEGACY_FETCHER", "false").lower() == "true"
+
+
+def _to_naive_utc(dt: datetime | None) -> datetime | None:
+    """Convert a timezone-aware datetime to naive UTC (remove tzinfo).
+
+    Args:
+        dt: Datetime object, possibly timezone-aware
+
+    Returns:
+        Naive datetime in UTC, or None if input was None
+    """
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        # Convert to UTC first, then strip tzinfo
+        return dt.astimezone(UTC).replace(tzinfo=None)
+    return dt
 
 
 @celery_app.task(
@@ -73,13 +98,146 @@ def fetch_source_task(self, source_id: int) -> dict[str, Any]:
 
 async def _fetch_source_async(source_id: int) -> dict[str, Any]:
     """
-    Async implementation of source fetching.
+    调度入口: 根据 USE_LEGACY_FETCHER 开关选择 service 链或 fallback 链.
 
     Args:
         source_id: ID of the source to fetch
 
     Returns:
         Dictionary with fetch results
+    """
+    if USE_LEGACY_FETCHER:
+        logger.warning(
+            "USE_LEGACY_FETCHER=true, 回退到 task 内置 fallback 链路 "
+            "(URL 唯一性 dedup, 无 4-layer dedup, 无 vector)"
+        )
+        return await _legacy_fetch_source_async(source_id)
+    return await _service_fetch_source_async(source_id)
+
+
+async def _service_fetch_source_async(source_id: int) -> dict[str, Any]:
+    """
+    Service 层实现: 委托 ContentFetcher 走完整链路 (4-layer dedup + vector + ArticleStorage).
+
+    Args:
+        source_id: ID of the source to fetch
+
+    Returns:
+        Dictionary with fetch results
+    """
+    redis_client = from_url(settings.redis_url, decode_responses=True)
+    try:
+        async with get_db_context() as db:
+            # 1. 加载 source
+            result = await db.execute(
+                select(Source).where(Source.id == source_id)
+            )
+            source = result.scalar_one_or_none()
+
+            if not source:
+                logger.warning(f"Source {source_id} not found")
+                return _empty_result(source_id, "Source not found")
+
+            if not source.is_healthy():
+                logger.warning(f"Source {source_id} is not healthy for crawling")
+                return _empty_result(source_id, "Source is not healthy")
+
+            logger.info(
+                f"Fetching via ContentFetcher service: {source.name} (ID: {source_id})"
+            )
+
+            # 2. 构造 fetcher + 初始化 Playwright (web worker)
+            fetcher = ContentFetcher(db_session=db, redis_client=redis_client)
+            await fetcher.init_workers()
+
+            try:
+                # 3. 调用 service.fetch_source (内部已 record_crawl_result)
+                fetch_result = await fetcher.fetch_source(source)
+                articles = fetch_result.articles
+
+                # 4. 跨源 4-layer dedup
+                unique_articles: list = []
+                skipped_dedup = 0
+                if articles:
+                    unique_articles = await fetcher.deduplicator.deduplicate_articles(
+                        articles
+                    )
+                    skipped_dedup = len(articles) - len(unique_articles)
+
+                # 5. 落库 (ArticleStorage 内部会再 URL 唯一一次)
+                added = 0
+                store_errors: list[str] = []
+                for article_data in unique_articles:
+                    try:
+                        stored = await fetcher.storage.store_article(article_data)
+                        if stored is not None:
+                            added += 1
+                    except Exception as store_exc:
+                        logger.warning(
+                            f"store_article failed for "
+                            f"{getattr(article_data, 'url', '<no-url>')}: {store_exc}"
+                        )
+                        store_errors.append(str(store_exc))
+
+                await db.commit()
+                await db.refresh(source)
+
+                success = fetch_result.status in (
+                    FetchStatus.SUCCESS,
+                    FetchStatus.PARTIAL,
+                )
+                logger.info(
+                    f"Service fetch complete for {source.name}: "
+                    f"{len(articles)} found, {added} added, "
+                    f"{skipped_dedup} dedup-skipped "
+                    f"(status={fetch_result.status.value})"
+                )
+
+                return {
+                    "success": success,
+                    "source_id": source_id,
+                    "source_name": source.name,
+                    "articles_found": len(articles),
+                    "articles_added": added,
+                    "articles_skipped": skipped_dedup,
+                    "fetch_status": fetch_result.status.value,
+                    "errors": (fetch_result.errors + store_errors)[:5],
+                }
+
+            finally:
+                # 6. 必走 shutdown_workers (释放 Playwright 资源)
+                try:
+                    await fetcher.shutdown_workers()
+                except Exception as shutdown_exc:
+                    logger.warning(
+                        f"fetcher.shutdown_workers() raised: {shutdown_exc}"
+                    )
+    finally:
+        # 7. 释放 redis 连接
+        try:
+            await redis_client.close()
+        except Exception:
+            pass
+
+
+def _empty_result(source_id: int, error: str) -> dict[str, Any]:
+    """构造一个标准空结果 (用于 early return)."""
+    return {
+        "success": False,
+        "source_id": source_id,
+        "error": error,
+        "articles_found": 0,
+        "articles_added": 0,
+        "articles_skipped": 0,
+    }
+
+
+async def _legacy_fetch_source_async(source_id: int) -> dict[str, Any]:
+    """
+    Fallback 链路 (仅 USE_LEGACY_FETCHER=true 时启用).
+
+    保留原 task 内置实现, 仅做 URL 唯一性 dedup, 不接入 service 层.
+    主要用途: 当 service 层引入回归时快速回滚.
     """
     async with get_db_context() as db:
         # Get source
@@ -90,58 +248,44 @@ async def _fetch_source_async(source_id: int) -> dict[str, Any]:
 
         if not source:
             logger.warning(f"Source {source_id} not found")
-            return {
-                "success": False,
-                "source_id": source_id,
-                "error": "Source not found",
-                "articles_found": 0,
-                "articles_added": 0,
-                "articles_skipped": 0,
-            }
+            return _empty_result(source_id, "Source not found")
 
         if not source.is_healthy():
             logger.warning(f"Source {source_id} is not healthy for crawling")
-            return {
-                "success": False,
-                "source_id": source_id,
-                "error": "Source is not healthy",
-                "articles_found": 0,
-                "articles_added": 0,
-                "articles_skipped": 0,
-            }
+            return _empty_result(source_id, "Source is not healthy")
 
-        logger.info(f"Fetching content from source: {source.name} (ID: {source_id})")
+        logger.info(
+            f"[LEGACY] Fetching content from source: {source.name} (ID: {source_id})"
+        )
 
         # Select worker based on source type
-        fetcher = _get_fetcher_for_source(source)
+        fetcher = _legacy_get_fetcher_for_source(source)
 
         if not fetcher:
-            logger.warning(f"No fetcher available for source type: {source.source_type}")
-            return {
-                "success": False,
-                "source_id": source_id,
-                "error": f"No fetcher for source type: {source.source_type}",
-                "articles_found": 0,
-                "articles_added": 0,
-                "articles_skipped": 0,
-            }
+            logger.warning(
+                f"No fetcher available for source type: {source.source_type}"
+            )
+            return _empty_result(
+                source_id, f"No fetcher for source type: {source.source_type}"
+            )
 
         # Execute fetch
         try:
             entries = await fetcher.fetch(source)
 
-            # Deduplicate and store
-            added, skipped = await _store_articles(db, source, entries)
+            # Deduplicate and store (URL-only)
+            added, skipped = await _legacy_store_articles(db, source, entries)
 
             # Record success
             source.record_crawl_result(success=True)
-            source.last_fetch_at = datetime.now(UTC)
+            # Use naive datetime for TIMESTAMP WITHOUT TIME ZONE column
+            source.last_fetch_at = datetime.utcnow()
 
             await db.commit()
             await db.refresh(source)
 
             logger.info(
-                f"Fetch complete for {source.name}: "
+                f"[LEGACY] Fetch complete for {source.name}: "
                 f"{len(entries)} found, {added} added, {skipped} skipped"
             )
 
@@ -157,49 +301,45 @@ async def _fetch_source_async(source_id: int) -> dict[str, Any]:
         except Exception as e:
             # Record failure
             source.record_crawl_result(success=False)
-            source.last_fetch_at = datetime.now(UTC)
+            # Use naive datetime to match database expectations
+            source.last_fetch_at = datetime.utcnow()
 
             await db.commit()
 
-            logger.error(f"Fetch failed for {source.name}: {e}", exc_info=True)
+            logger.error(f"[LEGACY] Fetch failed for {source.name}: {e}", exc_info=True)
             raise
 
 
-def _get_fetcher_for_source(source: Source):
+def _legacy_get_fetcher_for_source(source: Source):
     """
-    Get appropriate fetcher for source type.
-
-    Args:
-        source: Source instance
-
-    Returns:
-        Fetcher instance or None
+    Legacy fetcher 选择 (仅 fallback 链路使用).
     """
     from app.services.content_fetcher.fetchers import HTMLFetcher, RSSFetcher
 
+    # fetch_strategy takes priority
+    if source.fetch_strategy == "rss" and source.rss_url:
+        return RSSFetcher()
+    elif source.fetch_strategy == "web_scrape":
+        return HTMLFetcher()
+    elif source.fetch_strategy == "api":
+        return None
+
+    # Legacy routing by source_type
     if source.source_type == "rss" and source.rss_url:
         return RSSFetcher()
-    elif source.source_type in ("blog", "news"):
+    elif source.source_type in ("blog", "news", "web", "report"):
         return HTMLFetcher()
 
     return None
 
 
-async def _store_articles(
+async def _legacy_store_articles(
     db: AsyncSession,
     source: Source,
     entries: list[dict[str, Any]],
 ) -> tuple[int, int]:
     """
-    Store articles from fetched entries, deduplicating by URL.
-
-    Args:
-        db: Database session
-        source: Source instance
-        entries: List of article entries
-
-    Returns:
-        Tuple of (articles_added, articles_skipped)
+    Legacy 存储 (URL 唯一性 dedup only).
     """
     added = 0
     skipped = 0
@@ -228,9 +368,9 @@ async def _store_articles(
             content=entry.get("content", "") or entry.get("summary", ""),
             excerpt=entry.get("excerpt") or entry.get("summary", "")[:1000] if entry.get("summary") else None,
             author=entry.get("author", ""),
-            published_at=entry.get("published"),
-            fetched_at=datetime.now(UTC),
-            metadata={
+            published_at=_to_naive_utc(entry.get("published")),
+            fetched_at=datetime.utcnow(),
+            extra_metadata={
                 "entry_tags": entry.get("tags", []),
                 "language": entry.get("language"),
                 "word_count": entry.get("word_count"),
@@ -332,16 +472,50 @@ async def _batch_fetch_async(
             for source in sources
         )
 
-        # Execute group
-        result = job.apply_async()
+        # Execute group — fire-and-forget pattern.
+        # NOTE: Calling `result.get()` inside a Celery task deadlocks the worker
+        # event loop ("Never call result.get() within a task!").
+        # Strategy: dispatch all sub-tasks, then return immediately. The fetch
+        # tasks update source/article records on success themselves. To get a
+        # summary later, inspect the source rows' last_fetch_at / updated_at.
+        async_result = job.apply_async()
 
-        # Wait for completion
-        results = result.get(timeout=3600)  # 1 hour timeout
+        logger.info(
+            f"Batch fetch dispatched: {len(sources)} sub-tasks, group_id={async_result.id}"
+        )
 
-        # Aggregate results
-        successful = sum(1 for r in results if r.get("success"))
+        # Give sub-tasks a head start and let some finish for a quick summary.
+        # join() polls without blocking the worker event loop (unlike get()).
+        try:
+            results = async_result.join(timeout=60, propagate=False)
+        except Exception:
+            results = None
+
+        if results is None or not isinstance(results, list):
+            # Either timed out (>60s) or sub-tasks still running. Return
+            # immediately with a fire-and-forget acknowledgment.
+            return {
+                "success": True,
+                "total_sources": len(sources),
+                "successful_fetches": 0,
+                "failed_fetches": 0,
+                "total_articles": 0,
+                "group_id": str(async_result.id),
+                "message": (
+                    f"Dispatched {len(sources)} fetch tasks "
+                    f"(group_id={async_result.id}); will populate in background"
+                ),
+                "completed_inline": False,
+            }
+
+        # Aggregate inline results
+        successful = sum(
+            1 for r in results if isinstance(r, dict) and r.get("success")
+        )
         failed = len(results) - successful
-        total_articles = sum(r.get("articles_added", 0) for r in results)
+        total_articles = sum(
+            r.get("articles_added", 0) for r in results if isinstance(r, dict)
+        )
 
         return {
             "success": True,
@@ -349,6 +523,9 @@ async def _batch_fetch_async(
             "successful_fetches": successful,
             "failed_fetches": failed,
             "total_articles": total_articles,
+            "group_id": str(async_result.id),
+            "completed_inline": True,
+            "message": f"Batch fetch complete: {successful}/{len(sources)} succeeded, {total_articles} new articles",
         }
 
 
@@ -383,7 +560,7 @@ async def _schedule_fetch_async() -> dict[str, Any]:
     """
     async with get_db_context() as db:
         # Get all healthy active sources that haven't been fetched today
-        today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
 
         query = select(Source).where(
             and_(
@@ -456,7 +633,7 @@ async def _cleanup_old_articles_async(days: int) -> dict[str, Any]:
 
     from sqlalchemy import delete
 
-    cutoff = datetime.now(UTC) - timedelta(days=days)
+    cutoff = datetime.utcnow() - timedelta(days=days)
 
     async with get_db_context() as db:
         # Delete old articles that are not duplicates
@@ -516,7 +693,7 @@ async def _recent_fetch_async(hours: int) -> dict[str, Any]:
     """
     from datetime import timedelta
 
-    cutoff = datetime.now(UTC) - timedelta(hours=hours)
+    cutoff = datetime.utcnow() - timedelta(hours=hours)
 
     async with get_db_context() as db:
         # Get sources with recent successful crawls

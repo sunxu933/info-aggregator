@@ -1,7 +1,8 @@
 'use client'
 
+import { useState } from 'react'
 import { useParams } from 'next/navigation'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -9,12 +10,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Badge } from '@/components/ui/badge'
 import { Top20List } from '@/components/top20-list'
 import { SourceList } from '@/components/source-list'
+import { ArticleList } from '@/components/article-list'
+import { EditDomainDialog } from '@/components/edit-domain-dialog'
+import { useToast } from '@/components/ui/use-toast'
 import apiClient from '@/lib/api'
-import { ArrowLeft, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Pencil, PlayCircle, RefreshCw } from 'lucide-react'
 
 export default function DomainDetailPage() {
   const params = useParams()
   const domainId = parseInt(params.id as string)
+  const [editOpen, setEditOpen] = useState(false)
 
   const { data: domain, isLoading: domainLoading, isError: domainError, error: domainErr, refetch: refetchDomain } = useQuery({
     queryKey: ['domain', domainId],
@@ -26,6 +31,25 @@ export default function DomainDetailPage() {
     queryKey: ['domain-stats', domainId],
     queryFn: () => apiClient.domains.getStats(domainId),
     enabled: !!domainId
+  })
+
+  const queryClient = useQueryClient()
+  const { toast } = useToast()
+
+  const fetchAllMutation = useMutation({
+    mutationFn: () => apiClient.domains.fetchAll(domainId),
+    onSuccess: (data) => {
+      toast({
+        title: '已触发采集+评分',
+        description: '采集中（约 2-5 分钟完成），完成后下方 Tab 会自动刷新。fetch_task_id=' + String(data && data.fetch_task_id || '').slice(0, 8),
+      })
+      queryClient.invalidateQueries({ queryKey: ['domain-stats', domainId] })
+      queryClient.invalidateQueries({ queryKey: ['top20', domainId] })
+      queryClient.invalidateQueries({ queryKey: ['articles'] })
+    },
+    onError: (err: Error) => {
+      toast({ title: '触发失败', description: err.message, variant: 'destructive' })
+    },
   })
 
   if (domainLoading) {
@@ -62,9 +86,18 @@ export default function DomainDetailPage() {
       title: '关键词',
       content: (
         <div className="flex flex-wrap gap-2">
-          {domain?.keywords?.map((keyword: string, index: number) => (
-            <Badge key={index} variant="secondary">{keyword}</Badge>
-          ))}
+          {domain?.keywords && typeof domain.keywords === 'object' && !Array.isArray(domain.keywords)
+            ? Object.entries(domain.keywords as Record<string, number>).map(([keyword, weight], index: number) => (
+                <Badge key={index} variant="secondary" title={`权重: ${weight}`}>
+                  {keyword}
+                </Badge>
+              ))
+            : Array.isArray(domain?.keywords)
+              ? (domain.keywords as string[]).map((keyword: string, index: number) => (
+                  <Badge key={index} variant="secondary">{keyword}</Badge>
+                ))
+              : <span className="text-sm text-muted-foreground">无关键词</span>
+          }
         </div>
       )
     },
@@ -102,6 +135,22 @@ export default function DomainDetailPage() {
           <h1 className="text-3xl font-bold">{domain?.name}</h1>
           <p className="text-muted-foreground">{domain?.description}</p>
         </div>
+        <Button
+          onClick={() => setEditOpen(true)}
+          variant="outline"
+          disabled={!domain}
+        >
+          <Pencil className="h-4 w-4 mr-2" />
+          编辑领域
+        </Button>
+        <Button
+          onClick={() => fetchAllMutation.mutate()}
+          disabled={!domain || fetchAllMutation.isPending}
+          title="立即触发本领域所有 active 信源的采集+评分全流程"
+        >
+          <PlayCircle className="h-4 w-4 mr-2" />
+          {fetchAllMutation.isPending ? '采集中...' : '立即获取'}
+        </Button>
         <Button onClick={() => refetchDomain()} variant="outline">
           <RefreshCw className="h-4 w-4 mr-2" />
           刷新
@@ -136,11 +185,7 @@ export default function DomainDetailPage() {
         </TabsContent>
 
         <TabsContent value="articles">
-          <Card>
-            <CardContent className="py-12 text-center">
-              <p className="text-muted-foreground">文章列表功能开发中</p>
-            </CardContent>
-          </Card>
+          <ArticleList domainId={domainId} />
         </TabsContent>
 
         <TabsContent value="settings">
@@ -151,6 +196,12 @@ export default function DomainDetailPage() {
           </Card>
         </TabsContent>
       </Tabs>
+
+      <EditDomainDialog
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        domain={domain ?? null}
+      />
     </div>
   )
 }

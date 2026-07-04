@@ -42,6 +42,7 @@ def _make_mock_discovery(
     is_promoted: bool = False,
     domain_id: int | None = None,
     source_type: str = "rss",
+    fetch_strategy: str = "rss",
     discovery_method: str = "seed",
     discovery_source: str | None = None,
     discovery_metadata: dict[str, Any] | None = None,
@@ -55,11 +56,11 @@ def _make_mock_discovery(
     """Create a mock SourceDiscovery object."""
     disc = MagicMock(spec=[
         "id", "url", "name", "confidence", "rss_url", "is_validated",
-        "is_promoted", "domain_id", "source_type", "discovery_method",
-        "discovery_source", "discovery_metadata", "quality_estimate",
-        "authority_estimate", "description", "keywords", "language",
-        "promoted_source_id", "can_promote", "mark_promoted", "last_checked",
-        "created_at",
+        "is_promoted", "domain_id", "source_type", "fetch_strategy",
+        "discovery_method", "discovery_source", "discovery_metadata",
+        "quality_estimate", "authority_estimate", "description", "keywords",
+        "language", "promoted_source_id", "can_promote", "mark_promoted",
+        "last_checked", "created_at",
     ])
     disc.id = id
     disc.url = url
@@ -70,6 +71,7 @@ def _make_mock_discovery(
     disc.is_promoted = is_promoted
     disc.domain_id = domain_id
     disc.source_type = source_type
+    disc.fetch_strategy = fetch_strategy
     disc.discovery_method = discovery_method
     disc.discovery_source = discovery_source
     disc.discovery_metadata = discovery_metadata
@@ -255,9 +257,9 @@ class TestDiscoveryResultToSourceDiscoveryFields:
         result = DiscoveryResult(url="https://example.com")
         fields = result.to_source_discovery_fields()
         expected_keys = {
-            "name", "url", "rss_url", "source_type", "discovery_method",
-            "discovery_source", "confidence", "quality_estimate",
-            "authority_estimate", "keywords", "language",
+            "name", "url", "rss_url", "fetch_strategy", "source_type",
+            "discovery_method", "discovery_source", "confidence",
+            "quality_estimate", "authority_estimate", "keywords", "language",
             "discovery_metadata", "is_validated", "last_checked",
         }
         assert set(fields.keys()) == expected_keys
@@ -336,18 +338,18 @@ class TestSourceDiscovererInit:
     @patch("app.services.source_discovery.discoverer.RSSDirectoryStrategy")
     @patch("app.services.source_discovery.discoverer.LinkDiffusionStrategy")
     @patch("app.services.source_discovery.discoverer.SeedStrategy")
-    def test_init_without_search_config(
+    def test_init_always_creates_search_strategy(
         self,
         mock_seed: MagicMock,
         mock_link: MagicMock,
         mock_rss: MagicMock,
         mock_search: MagicMock,
     ) -> None:
-        """Test init without search API config does not create search strategy."""
+        """Test init always creates search strategy (Phase 2: Baidu needs no API key)."""
         session = _make_mock_session()
         discoverer = SourceDiscoverer(session=session, config={})
-        assert discoverer._search_strategy is None
-        assert "search_supplement" not in discoverer._strategies
+        assert discoverer._search_strategy is mock_search.return_value
+        assert "search_supplement" in discoverer._strategies
         assert "seed" in discoverer._strategies
         assert "link_diffusion" in discoverer._strategies
         assert "rss_directory" in discoverer._strategies
@@ -363,13 +365,10 @@ class TestSourceDiscovererInit:
         mock_rss: MagicMock,
         mock_search_cls: MagicMock,
     ) -> None:
-        """Test init with search API config creates search strategy."""
+        """Test init creates search strategy with config-overridden limits."""
         session = _make_mock_session()
-        config = {
-            "google_api_key": "test-key",
-            "google_search_engine_id": "test-engine-id",
-        }
-        mock_search_instance = AsyncMock()
+        config = {"search_daily_limit": 25, "search_results_per_query": 4}
+        mock_search_instance = MagicMock()
         mock_search_cls.return_value = mock_search_instance
 
         discoverer = SourceDiscoverer(session=session, config=config)
@@ -380,7 +379,7 @@ class TestSourceDiscovererInit:
     @patch("app.services.source_discovery.discoverer.RSSDirectoryStrategy")
     @patch("app.services.source_discovery.discoverer.LinkDiffusionStrategy")
     @patch("app.services.source_discovery.discoverer.SeedStrategy")
-    def test_init_with_search_config_passes_params(
+    def test_init_passes_daily_limit_and_results_per_query(
         self,
         mock_seed: MagicMock,
         mock_link: MagicMock,
@@ -390,16 +389,12 @@ class TestSourceDiscovererInit:
         """Test init passes daily_limit and results_per_query to search strategy."""
         session = _make_mock_session()
         config = {
-            "google_api_key": "key",
-            "google_search_engine_id": "engine",
             "search_daily_limit": 50,
             "search_results_per_query": 5,
         }
         discoverer = SourceDiscoverer(session=session, config=config)
         mock_search_cls.assert_called_once_with(
             session=session,
-            api_key="key",
-            search_engine_id="engine",
             daily_limit=50,
             results_per_query=5,
         )
@@ -419,24 +414,26 @@ class TestSourceDiscovererInit:
         session = _make_mock_session()
         discoverer = SourceDiscoverer(session=session, config=None)
         assert discoverer._config == {}
-        assert discoverer._search_strategy is None
+        # Phase 2: search strategy is always created
+        assert discoverer._search_strategy is not None
 
     @patch("app.services.source_discovery.discoverer.SearchSupplementStrategy")
     @patch("app.services.source_discovery.discoverer.RSSDirectoryStrategy")
     @patch("app.services.source_discovery.discoverer.LinkDiffusionStrategy")
     @patch("app.services.source_discovery.discoverer.SeedStrategy")
-    def test_init_with_partial_search_config(
+    def test_init_with_arbitrary_extra_config(
         self,
         mock_seed: MagicMock,
         mock_link: MagicMock,
         mock_rss: MagicMock,
         mock_search: MagicMock,
     ) -> None:
-        """Test init with only google_api_key does not create search strategy."""
+        """Test init ignores legacy/irrelevant config keys (Phase 2: no Google CSE)."""
         session = _make_mock_session()
-        config = {"google_api_key": "key"}
+        config = {"google_api_key": "key"}  # legacy key, no longer used
         discoverer = SourceDiscoverer(session=session, config=config)
-        assert discoverer._search_strategy is None
+        # Phase 2: Search strategy always created regardless of legacy keys
+        assert discoverer._search_strategy is not None
 
     @patch("app.services.source_discovery.discoverer.SearchSupplementStrategy")
     @patch("app.services.source_discovery.discoverer.RSSDirectoryStrategy")
@@ -449,17 +446,11 @@ class TestSourceDiscovererInit:
         mock_rss: MagicMock,
         mock_search_cls: MagicMock,
     ) -> None:
-        """Test init uses default daily_limit and results_per_query when not specified."""
+        """Test init uses default daily_limit (100) and results_per_query (10)."""
         session = _make_mock_session()
-        config = {
-            "google_api_key": "key",
-            "google_search_engine_id": "engine",
-        }
-        discoverer = SourceDiscoverer(session=session, config=config)
+        discoverer = SourceDiscoverer(session=session, config={})
         mock_search_cls.assert_called_once_with(
             session=session,
-            api_key="key",
-            search_engine_id="engine",
             daily_limit=100,
             results_per_query=10,
         )
@@ -484,18 +475,19 @@ class TestSourceDiscovererInit:
     @patch("app.services.source_discovery.discoverer.RSSDirectoryStrategy")
     @patch("app.services.source_discovery.discoverer.LinkDiffusionStrategy")
     @patch("app.services.source_discovery.discoverer.SeedStrategy")
-    def test_init_only_search_engine_id(
+    def test_init_partial_search_keys_ignored(
         self,
         mock_seed: MagicMock,
         mock_link: MagicMock,
         mock_rss: MagicMock,
         mock_search: MagicMock,
     ) -> None:
-        """Test init with only google_search_engine_id does not create search strategy."""
+        """Test init ignores partial legacy Google CSE keys (Phase 2: Baidu scrapes HTML)."""
         session = _make_mock_session()
-        config = {"google_search_engine_id": "engine"}
+        config = {"google_search_engine_id": "engine"}  # legacy key only
         discoverer = SourceDiscoverer(session=session, config=config)
-        assert discoverer._search_strategy is None
+        # Phase 2: Search strategy always created regardless of legacy keys
+        assert discoverer._search_strategy is not None
 
 
 # ===========================================================================
@@ -942,6 +934,7 @@ class TestSourceDiscovererPromoteToSource:
                 name=discovery.name,
                 url=discovery.url,
                 rss_url=discovery.rss_url,
+                fetch_strategy=discovery.fetch_strategy,
                 source_type=discovery.source_type,
                 discovery_method=discovery.discovery_method,
                 discovery_metadata=discovery.discovery_metadata,

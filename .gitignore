@@ -153,3 +153,7 @@ scripts/generate_embeddings.py
 scripts/run_embedding_scoring.py
 scripts/run_full_scoring.py
 scripts/score_proptech_articles.py
+
+# 2026-07-04: 防止 pip install shell-glob 漏出 `=2.2.0` 类垃圾文件
+*=
+=*

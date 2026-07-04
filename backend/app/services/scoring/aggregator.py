@@ -25,8 +25,9 @@ class ScoreAggregator:
     STAGE1_HEURISTIC_WEIGHT = 0.30
 
     # ===== 阶段二权重 =====
-    STAGE2_DEPTH_WEIGHT = 0.40
-    STAGE2_UNIQUENESS_WEIGHT = 0.35
+    # 设计 6.3: 5 维直接加和 (主 3 维度各 0.25, 保留维度 0.20 + 0.05)
+    STAGE2_DEPTH_WEIGHT = 0.25
+    STAGE2_UNIQUENESS_WEIGHT = 0.25
     STAGE2_RELEVANCE_WEIGHT = 0.25
 
     # ===== 最终聚合权重 =====
@@ -63,11 +64,11 @@ class ScoreAggregator:
         self.s1_timeliness_w = stage1_timeliness_weight / s1_total
         self.s1_heuristic_w = stage1_heuristic_weight / s1_total
 
-        # 归一化阶段二LLM权重
-        s2_total = stage2_depth_weight + stage2_uniqueness_weight + stage2_relevance_weight
-        self.s2_depth_w = stage2_depth_weight / s2_total
-        self.s2_uniqueness_w = stage2_uniqueness_weight / s2_total
-        self.s2_relevance_w = stage2_relevance_weight / s2_total
+        # 阶段二LLM权重: 直接使用 (设计 6.3 为 0.25/0.25/0.25, 加和 0.75,
+        # 与保留维度 0.20 + 0.05 一起总 1.0, 不需要归一化)。
+        self.s2_depth_w = stage2_depth_weight
+        self.s2_uniqueness_w = stage2_uniqueness_weight
+        self.s2_relevance_w = stage2_relevance_weight
 
         logger.info("ScoreAggregator initialized with custom weights")
 
@@ -105,17 +106,18 @@ class ScoreAggregator:
 
     def aggregate_stage2(self, article: dict) -> float:
         """
-        聚合阶段二分数
+        聚合阶段二分数 (设计 6.3)
 
-        权重:
-        - 深度: 40%
-        - 独特性: 35%
+        权重 (5 维直接加和, 总和 1.0):
+        - 深度: 25%
+        - 独特性: 25%
         - 相关性精排: 25%
-
-        保留时效性20%和启发式5%
+        - 保留时效性: 20%
+        - 保留启发式: 5%
 
         Args:
-            article: 文章数据，应包含阶段二评分字段
+            article: 文章数据，应包含阶段二评分字段 (depth_score / uniqueness_score)
+                和阶段一保留字段 (p1_timeliness_score / p1_importance_score)
 
         Returns:
             阶段二聚合分数 (0-1)
@@ -124,7 +126,7 @@ class ScoreAggregator:
         uniqueness = article.get("uniqueness_score")
         relevance_s2 = article.get("p2_relevance_score") or article.get("relevance_score_stage2")
 
-        # 阶段一的时效性和启发式分数
+        # 阶段一的时效性和启发式分数 (在阶段二中以 20% + 5% 形式保留)
         timeliness = article.get("p1_timeliness_score") or article.get("timeliness_score")
         heuristic = article.get("p1_importance_score") or article.get("heuristic_score")
 
@@ -135,15 +137,15 @@ class ScoreAggregator:
         timeliness = timeliness if timeliness is not None else 0.5
         heuristic = heuristic if heuristic is not None else 0.5
 
-        # LLM分数 (75%)
-        llm_score = (
-            depth * self.s2_depth_w +
-            uniqueness * self.s2_uniqueness_w +
-            relevance_s2 * self.s2_relevance_w
+        # 5 维直接加和: depth(0.25) + uniqueness(0.25) + relevance(0.25)
+        #                 + timeliness(0.20) + heuristic(0.05) = 1.00
+        stage2_score = (
+            depth * self.s2_depth_w
+            + uniqueness * self.s2_uniqueness_w
+            + relevance_s2 * self.s2_relevance_w
+            + timeliness * self.STAGE2_TIMELINESS_RETENTION
+            + heuristic * self.STAGE2_HEURISTIC_RETENTION
         )
-
-        # 加上保留的时效性(20%)和启发式(5%)
-        stage2_score = llm_score * 0.75 + timeliness * 0.20 + heuristic * 0.05
 
         return float(max(0.0, min(1.0, stage2_score)))
 

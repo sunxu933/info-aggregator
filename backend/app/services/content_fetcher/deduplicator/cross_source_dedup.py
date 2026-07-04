@@ -92,6 +92,24 @@ class CrossSourceDeduplicator:
             unique_articles = await self._vector_dedup(unique_articles)
             self._logger.debug(f"After vector dedup: {len(unique_articles)} articles")
 
+        # P0 #5 修复 (2026-06-30): 对 dedup 后的剩余文章再 group 一次,
+        # 写入 duplicate_group_id + duplicate_group_size 到 article.metadata.
+        # 旧版只 dedup 不 group, 导致文章无 group 关系可查.
+        # 非致命失败: try/except 保护, 不影响 dedup 主流程.
+        try:
+            groups = await self.find_duplicate_groups(unique_articles)
+            await self.assign_group_ids(groups)
+            if groups:
+                total_marked = sum(len(g) for g in groups)
+                self._logger.info(
+                    f"Assigned duplicate_group_id: "
+                    f"{len(groups)} groups, {total_marked} articles"
+                )
+        except Exception as e:
+            self._logger.warning(
+                f"Group ID assignment failed (non-fatal, dedup result kept): {e}"
+            )
+
         self._logger.info(f"Deduplication complete: {len(articles)} -> {len(unique_articles)} articles")
 
         return unique_articles

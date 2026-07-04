@@ -11,6 +11,7 @@ from app.models.base import (
 )
 from app.models.domain import Domain
 from app.models.fetch_task import FetchTask
+from app.models.domain_feedback_aggregation import DomainFeedbackAggregation
 from app.models.scoring_feedback import ScoringFeedback
 from app.models.source import Source
 from app.models.source_discovery import SourceDiscovery
@@ -34,4 +35,5 @@ __all__ = [
     "SourceLink",
     "SourceDiscovery",
     "ScoringFeedback",
+    "DomainFeedbackAggregation",
 ]

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.domain import Domain
@@ -33,6 +33,7 @@ class DiscoveryResult:
     title: str | None = None
     description: str | None = None
     rss_url: str | None = None
+    fetch_strategy: str = "rss"
     source_type: str = "rss"
     discovery_method: str = "unknown"
     discovery_source: str | None = None
@@ -50,6 +51,7 @@ class DiscoveryResult:
             "title": self.title,
             "description": self.description,
             "rss_url": self.rss_url,
+            "fetch_strategy": self.fetch_strategy,
             "source_type": self.source_type,
             "discovery_method": self.discovery_method,
             "discovery_source": self.discovery_source,
@@ -67,6 +69,7 @@ class DiscoveryResult:
             "name": self.title or self.url,
             "url": self.url,
             "rss_url": self.rss_url,
+            "fetch_strategy": self.fetch_strategy,
             "source_type": self.source_type,
             "discovery_method": self.discovery_method,
             "discovery_source": self.discovery_source,
@@ -76,8 +79,8 @@ class DiscoveryResult:
             "keywords": self.keywords,
             "language": self.language,
             "discovery_metadata": self.metadata,
-            "is_validated": bool(self.rss_url),
-            "last_checked": datetime.now(UTC),
+            "is_validated": bool(self.rss_url) or self.fetch_strategy in ("web_scrape", "search", "api"),
+            "last_checked": datetime.utcnow(),
         }
 
 
@@ -141,25 +144,20 @@ class SourceDiscoverer:
         self._link_strategy = LinkDiffusionStrategy(session=session)
         self._rss_strategy = RSSDirectoryStrategy(session=session)
 
-        # Search strategy requires API credentials
-        self._search_strategy: SearchSupplementStrategy | None = None
-        if config and config.get("google_api_key") and config.get("google_search_engine_id"):
-            self._search_strategy = SearchSupplementStrategy(
-                session=session,
-                api_key=config["google_api_key"],
-                search_engine_id=config["google_search_engine_id"],
-                daily_limit=config.get("search_daily_limit", 100),
-                results_per_query=config.get("search_results_per_query", 10),
-            )
+        # Search strategy: Baidu HTML scraping (single backend, no API key needed)
+        # Baidu is directly accessible from corporate networks — no proxy/SSL config needed.
+        self._search_strategy = SearchSupplementStrategy(
+            session=session,
+            daily_limit=(config.get("search_daily_limit", 100) if config else 100),
+            results_per_query=(config.get("search_results_per_query", 10) if config else 10),
+        )
 
         self._strategies = {
             "seed": self._seed_strategy,
             "link_diffusion": self._link_strategy,
             "rss_directory": self._rss_strategy,
+            "search_supplement": self._search_strategy,
         }
-
-        if self._search_strategy:
-            self._strategies["search_supplement"] = self._search_strategy
 
         logger.info("Initialized SourceDiscoverer with strategies: %s", list(self._strategies.keys()))
 
@@ -332,6 +330,7 @@ class SourceDiscoverer:
             name=discovery.name,
             url=discovery.url,
             rss_url=discovery.rss_url,
+            fetch_strategy=discovery.fetch_strategy,
             source_type=discovery.source_type,
             discovery_method=discovery.discovery_method,
             discovery_metadata=discovery.discovery_metadata,
@@ -373,7 +372,12 @@ class SourceDiscoverer:
                     SourceDiscovery.is_validated,
                     SourceDiscovery.is_promoted.is_not(True),
                     SourceDiscovery.confidence >= min_confidence,
-                    SourceDiscovery.rss_url.isnot(None),
+                    or_(
+                        SourceDiscovery.rss_url.isnot(None),
+                        SourceDiscovery.fetch_strategy.in_(
+                            ["web_scrape", "search", "api"]
+                        ),
+                    ),
                 )
             )
             .order_by(SourceDiscovery.confidence.desc())
@@ -619,22 +623,29 @@ class SourceDiscoverer:
         # Map dictionary fields to model fields
         fields = {
             "domain_id": domain_id,
-            "name": discovery_dict.get("title") or discovery_dict.get("url"),
+            # P0 #7 (2026-06-30): 优先用对齐模型的 `name` 字段, 老 strategy
+            # 仍传 `title`, 兼容读取.
+            "name": (
+                discovery_dict.get("name")
+                or discovery_dict.get("title")
+                or discovery_dict["url"]
+            ),
             "url": discovery_dict["url"],
             "rss_url": discovery_dict.get("rss_url"),
+            "fetch_strategy": discovery_dict.get("fetch_strategy", "rss"),
             "source_type": discovery_dict.get("source_type", "rss"),
             "discovery_method": discovery_dict.get(
                 "discovery_method",
                 strategy_name,
             ),
-            "discovery_source": discovery_dict.get("metadata", {}).get("directory"),
+            "discovery_source": (discovery_dict.get("metadata") or {}).get("directory"),
             "discovery_metadata": discovery_dict.get("metadata"),
             "confidence": discovery_dict.get("quality_score", 0.5),
             "description": discovery_dict.get("description"),
             "keywords": {"tags": discovery_dict.get("suggested_tags")} if discovery_dict.get("suggested_tags") else None,
             "language": discovery_dict.get("language"),
-            "is_validated": bool(discovery_dict.get("rss_url")),
-            "last_checked": datetime.now(UTC),
+            "is_validated": bool(discovery_dict.get("rss_url")) or discovery_dict.get("fetch_strategy") in ("web_scrape", "search", "api"),
+            "last_checked": datetime.utcnow(),
         }
 
         discovery = SourceDiscovery(**fields)
@@ -667,7 +678,7 @@ class SourceDiscoverer:
         existing.authority_estimate = result.authority_estimate or existing.authority_estimate
         existing.keywords = result.keywords or existing.keywords
         existing.language = result.language or existing.language
-        existing.last_checked = datetime.now(UTC)
+        existing.last_checked = datetime.utcnow()
 
         if result.metadata:
             existing.discovery_metadata = {
@@ -689,8 +700,13 @@ class SourceDiscoverer:
             discovery_dict: New discovery data
             domain_id: Optional domain ID
         """
-        if discovery_dict.get("title"):
-            existing.name = discovery_dict["title"]
+        # P0 #7 (2026-06-30): 优先用对齐模型的 `name` 字段, 老 strategy 仍传 `title`.
+        new_name = (
+            discovery_dict.get("name")
+            or discovery_dict.get("title")
+        )
+        if new_name:
+            existing.name = new_name
 
         if discovery_dict.get("description"):
             existing.description = discovery_dict["description"]
@@ -707,7 +723,7 @@ class SourceDiscoverer:
         if discovery_dict.get("language"):
             existing.language = discovery_dict["language"]
 
-        existing.last_checked = datetime.now(UTC)
+        existing.last_checked = datetime.utcnow()
 
 
 __all__ = [

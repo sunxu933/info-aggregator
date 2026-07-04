@@ -572,21 +572,21 @@ async def get_system_config(
     from app.core.config import settings
 
     return {
-        "environment": settings.ENVIRONMENT,
-        "debug": settings.DEBUG,
+        "environment": settings.app_env,
+        "debug": settings.debug,
         "embedding": {
-            "provider": settings.EMBEDDING_PROVIDER,
-            "model": getattr(settings, "EMBEDDING_MODEL", "default"),
+            "provider": settings.embedding_provider,
+            "model": settings.openai_embedding_model,
         },
         "scoring": {
-            "provider": settings.SCORING_PROVIDER,
-            "daily_limit": settings.SCORING_DAILY_LIMIT,
+            "provider": settings.embedding_provider,
+            "daily_limit": settings.scoring_daily_limit,
         },
         "database": {
-            "echo": settings.DB_ECHO,
+            "echo": settings.database_echo,
         },
         "redis": {
-            "url": settings.REDIS_URL.split("@")[1] if "@" in settings.REDIS_URL else "configured",
+            "url": settings.redis_url.split("@")[1] if "@" in settings.redis_url else "configured",
         },
     }
 

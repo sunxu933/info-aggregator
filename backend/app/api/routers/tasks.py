@@ -19,7 +19,7 @@ from app.schemas.task import (
     TaskTriggerResponse,
 )
 from app.tasks.discovery_tasks import discover_sources_task as trigger_discovery_task
-from app.tasks.fetch_tasks import fetch_source_task as trigger_fetch_task
+from app.tasks.fetch_tasks import batch_fetch_task as trigger_fetch_task
 from app.tasks.scoring_tasks import score_stage1_task as trigger_scoring_task
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -256,7 +256,7 @@ async def trigger_fetch_task_endpoint(
         )
 
     # Trigger async fetch task
-    task_result = trigger_fetch_task.delay(domain_id)
+    task_result = trigger_fetch_task.delay(domain_id=domain_id)
 
     return TaskTriggerResponse(
         task_id=str(task_result.id),

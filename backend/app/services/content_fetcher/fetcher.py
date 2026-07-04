@@ -33,13 +33,21 @@ class ContentFetcher:
     handles deduplication, and stores results.
     """
 
-    # Worker type mapping
+    # Worker type mapping (source_type → worker)
     WORKER_TYPES = {
         "rss": "rss",
-        "blog": "rss",
+        "blog": "web",          # Changed: blog without RSS → web worker
         "web": "web",
         "api": "api",
         "news": "web",
+    }
+
+    # fetch_strategy → worker mapping (takes priority over source_type)
+    FETCH_STRATEGY_WORKER = {
+        "rss": "rss",
+        "web_scrape": "web",
+        "search": "web",
+        "api": "api",
     }
 
     def __init__(
@@ -89,10 +97,7 @@ class ContentFetcher:
         """Lazy initialization of workers."""
         if self._workers is None:
             self._workers = {
-                "rss": RSSWorker(
-                    parser_service=None,  # Will use internal parsing
-                    article_parser=self.article_parser,
-                ),
+                "rss": RSSWorker(),
                 "web": WebWorker(article_parser=self.article_parser),
                 "api": APIWorker(article_parser=self.article_parser),
             }
@@ -301,21 +306,27 @@ class ContentFetcher:
         """
         Determine appropriate worker type for a source.
 
+        Priority: fetch_strategy → source_type → rss_url → default web
+
         Args:
             source: Source to classify
 
         Returns:
             Worker type string
         """
-        # Direct lookup
+        # 1. fetch_strategy takes highest priority
+        if source.fetch_strategy in self.FETCH_STRATEGY_WORKER:
+            return self.FETCH_STRATEGY_WORKER[source.fetch_strategy]
+
+        # 2. Lookup by source_type
         if source.source_type in self.WORKER_TYPES:
             return self.WORKER_TYPES[source.source_type]
 
-        # Check for RSS URL
+        # 3. Check for RSS URL
         if source.rss_url:
             return "rss"
 
-        # Default to web worker
+        # 4. Default to web worker
         return "web"
 
     async def get_fetch_stats(self, domain_id: int | None = None) -> dict[str, Any]:

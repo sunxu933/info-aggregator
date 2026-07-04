@@ -9,15 +9,17 @@ These tasks handle:
 - Top 20 daily selection
 """
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from celery import chain, group
-from sqlalchemy import and_, desc, select, update
+from sqlalchemy import and_, desc, func, select, update
 
 from app.db.base import get_db_context
-from app.models.article import Article
+from app.models.article import Article, ProcessingStatus
 from app.models.domain import Domain
+from app.models.domain_feedback_aggregation import DomainFeedbackAggregation
+from app.models.scoring_feedback import ScoringFeedback
 from app.services.llm_scoring.batch_scorer import BatchScorer
 from app.services.llm_scoring.factory import create_llm_client
 from app.services.scoring.aggregator import ScoreAggregator
@@ -699,6 +701,9 @@ async def _score_stage2_async(
             }
 
         # 获取阶段一Top N文章
+        # 关键：processing_status 必须是 stage1_completed 或 stage2_failed
+        # 否则 aggregate_scores_task 已经把文章推到 completed 状态后, 下一次 stage2 tick
+        # 会再次选中, 触发 Illegal transition 'completed' → 'stage2_completed'
         candidates_query = (
             select(Article)
             .where(
@@ -707,6 +712,10 @@ async def _score_stage2_async(
                     Article.fetched_at >= date_start,
                     Article.fetched_at < date_end,
                     Article.p1_raw_score.is_not(None),
+                    Article.processing_status.in_([
+                        ProcessingStatus.STAGE1_COMPLETED,
+                        ProcessingStatus.STAGE2_FAILED,  # 允许重试
+                    ]),
                     Article.is_duplicate == False,  # noqa: E712
                     Article.is_deleted == False,  # noqa: E712
                 )
@@ -943,6 +952,9 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
             }
 
         # 获取已完成阶段二评分的文章
+        # 关键: processing_status 必须是 stage2_completed
+        # 否则 aggregate 推到 completed 后, 下一次 tick 会再次选中, 触发
+        # Illegal transition 'completed' → 'completed' (completed 是终态)
         articles_query = (
             select(Article)
             .where(
@@ -951,6 +963,7 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
                     Article.fetched_at >= date_start,
                     Article.fetched_at < date_end,
                     Article.p2_raw_score.is_not(None),
+                    Article.processing_status == ProcessingStatus.STAGE2_COMPLETED,
                     Article.is_duplicate == False,  # noqa: E712
                     Article.is_deleted == False,  # noqa: E712
                 )
@@ -1396,6 +1409,188 @@ async def _cleanup_old_top20_async(days: int) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# P0 #9b (2026-06-30): 领域级反馈聚合任务
+# 从 ScoringFeedback (article-level) 聚合成 DomainFeedbackAggregation (domain-level).
+# 每 6 小时由 Celery Beat 触发, 或在评分完成后手动调用.
+# ---------------------------------------------------------------------------
+
+
+@celery_app.task(
+    name="app.tasks.scoring_tasks.aggregate_feedback_task",
+)
+def aggregate_feedback_task(
+    domain_id: int | None = None,
+    date_str: str | None = None,
+) -> dict[str, Any]:
+    """
+    Aggregate per-article feedback into domain-level daily stats.
+
+    查询 ScoringFeedback 表, 按 (article → domain_id, score_date) 分组,
+    计算 avg_quality / avg_relevance / top20_quality_avg / model_accuracy,
+    然后 UPSERT 到 DomainFeedbackAggregation 表.
+
+    Args:
+        domain_id: 可选, 只聚合特定领域 (None = 全领域)
+        date_str: 可选, 只聚合特定日期 YYYY-MM-DD (None = 今天)
+
+    Returns:
+        Dict with aggregation results
+    """
+    try:
+        return asyncio.run(_aggregate_feedback_async(domain_id, date_str))
+    except Exception as e:
+        logger.error(f"aggregate_feedback_task failed: {e}", exc_info=True)
+        return {
+            "success": False,
+            "error": str(e),
+            "domains_processed": 0,
+        }
+
+
+async def _aggregate_feedback_async(
+    domain_id: int | None = None,
+    date_str: str | None = None,
+) -> dict[str, Any]:
+    """
+    Async implementation of feedback aggregation.
+
+    Args:
+        domain_id: Optional domain filter
+        date_str: Optional date YYYY-MM-DD
+
+    Returns:
+        Aggregation results
+    """
+    target_date = (
+        datetime.strptime(date_str, "%Y-%m-%d").date()
+        if date_str
+        else datetime.utcnow().date()
+    )
+
+    async with get_db_context() as db:
+        # Build base query: ScoringFeedback joined to Article for domain_id
+        query = (
+            select(
+                Article.domain_id,
+                func.count(ScoringFeedback.id).label("total_feedback"),
+                func.avg(ScoringFeedback.corrected_final_score).label("avg_quality"),
+                func.avg(ScoringFeedback.corrected_relevance_score).label("avg_relevance"),
+                func.avg(
+                    func.abs(
+                        ScoringFeedback.auto_final_score
+                        - ScoringFeedback.corrected_final_score
+                    )
+                ).label("avg_error"),
+            )
+            .select_from(ScoringFeedback)
+            .join(Article, ScoringFeedback.article_id == Article.id)
+            .where(
+                func.date(ScoringFeedback.created_at) == target_date,
+            )
+            .group_by(Article.domain_id)
+        )
+
+        if domain_id is not None:
+            query = query.where(Article.domain_id == domain_id)
+
+        result = await db.execute(query)
+        rows = result.fetchall()
+
+        if not rows:
+            return {
+                "success": True,
+                "domains_processed": 0,
+                "date": str(target_date),
+                "message": "No feedback found for aggregation",
+            }
+
+        # For each domain, also compute top20 quality avg
+        processed = 0
+        for row in rows:
+            d_id = row.domain_id
+            if d_id is None:
+                continue
+
+            # Compute model_accuracy: 1 - avg_error (0=worst, 1=perfect)
+            avg_quality = row.avg_quality or 0.0
+            avg_relevance = row.avg_relevance or 0.0
+            avg_error = row.avg_error or 0.0
+            model_accuracy = max(0.0, 1.0 - avg_error)
+
+            # Compute top20 quality avg for this domain+date
+            top20_query = (
+                select(func.avg(Article.final_score))
+                .where(
+                    Article.domain_id == d_id,
+                    func.date(Article.fetched_at) == target_date,
+                    Article.final_score.is_not(None),
+                )
+                .order_by(Article.final_score.desc())
+                .limit(20)
+            )
+            top20_avg = await db.execute(top20_query)
+            top20_quality_avg = top20_avg.scalar()
+
+            top20_count_query = (
+                select(func.count(Article.id))
+                .where(
+                    Article.domain_id == d_id,
+                    func.date(Article.fetched_at) == target_date,
+                    Article.final_score.is_not(None),
+                )
+            )
+            top20_count_result = await db.execute(top20_count_query)
+            total_top20 = min(top20_count_result.scalar() or 0, 20)
+
+            # UPSERT: insert or update
+            upsert_query = (
+                select(DomainFeedbackAggregation)
+                .where(
+                    DomainFeedbackAggregation.domain_id == d_id,
+                    DomainFeedbackAggregation.score_date == target_date,
+                )
+            )
+            existing = await db.execute(upsert_query)
+            agg = existing.scalar_one_or_none()
+
+            if agg:
+                agg.total_feedback = row.total_feedback
+                agg.avg_quality_score = avg_quality
+                agg.avg_relevance_score = avg_relevance
+                agg.top20_quality_avg = top20_quality_avg
+                agg.model_accuracy = model_accuracy
+                agg.total_top20 = total_top20
+                agg.updated_at = datetime.utcnow()
+            else:
+                agg = DomainFeedbackAggregation(
+                    domain_id=d_id,
+                    score_date=target_date,
+                    total_feedback=row.total_feedback,
+                    avg_quality_score=avg_quality,
+                    avg_relevance_score=avg_relevance,
+                    top20_quality_avg=top20_quality_avg,
+                    model_accuracy=model_accuracy,
+                    total_top20=total_top20,
+                )
+                db.add(agg)
+
+            processed += 1
+
+        await db.commit()
+
+        logger.info(
+            f"Feedback aggregation complete: {processed} domains "
+            f"on {target_date}"
+        )
+
+        return {
+            "success": True,
+            "domains_processed": processed,
+            "date": str(target_date),
+        }
+
+
+# ---------------------------------------------------------------------------
 # Public aliases used by the mounted routers (app/api/routers/quality.py).
 #
 # ``quality.py`` imports ``score_domain_articles`` and ``generate_daily_top20``
@@ -1414,6 +1609,7 @@ __all__ = [
     "score_stage2_task",
     "aggregate_scores_task",
     "generate_top20_task",
+    "aggregate_feedback_task",
     "score_domain_articles",
     "generate_daily_top20",
     "daily_scoring_workflow",

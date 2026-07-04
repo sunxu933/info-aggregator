@@ -78,15 +78,8 @@ async def _discover_sources_async(
                 pass
 
         # Initialize discoverer
-        config = {}
-        # Add API credentials if available
-        from app.core.config import settings
-        if hasattr(settings, 'google_api_key'):
-            config['google_api_key'] = settings.google_api_key
-        if hasattr(settings, 'google_search_engine_id'):
-            config['google_search_engine_id'] = settings.google_search_engine_id
-
-        discoverer = SourceDiscoverer(session=db, config=config)
+        # Search supplement uses Baidu HTML scraping — no API key, no proxy needed.
+        discoverer = SourceDiscoverer(session=db, config={})
 
         try:
             # Run discovery

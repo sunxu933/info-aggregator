@@ -1,10 +1,11 @@
-"""Initial migration
+"""Initial migration (no pgvector)
 
-Create all database tables with pgvector support for embeddings.
+Create all database tables WITHOUT pgvector extension.
+Use JSONB for embeddings as a fallback until pgvector is installed.
 
 Revision ID: 001
 Revises:
-Create Date: 2026-06-15
+Create Date: 2026-06-24
 
 """
 from typing import Sequence, Union
@@ -21,10 +22,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    """Create all tables, indexes, and extensions."""
-
-    # ========== Create pgvector extension ==========
-    op.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    """Create all tables without pgvector extension."""
 
     # ========== Create sources table ==========
     op.create_table(
@@ -258,7 +256,7 @@ def upgrade() -> None:
     op.create_index("ix_quality_scores_overall_score", "quality_scores", ["overall_score"])
     op.create_index("ix_quality_scores_scored_at", "quality_scores", ["scored_at"])
 
-    # ========== Create item_embeddings table (pgvector) ==========
+    # ========== Create item_embeddings table (JSONB fallback - pgvector not installed) ==========
     op.create_table(
         "item_embeddings",
         sa.Column(
@@ -273,11 +271,12 @@ def upgrade() -> None:
             nullable=False,
             unique=True,
         ),
+        # Using JSONB instead of Vector(768) since pgvector extension is not installed
         sa.Column(
             "embedding",
-            postgresql.ARRAY(sa.Float(), dimensions=768),
+            postgresql.JSONB(),
             nullable=False,
-            comment="768-dim vector for semantic search (bge-base-en-v1.5)",
+            comment="768-dim vector as JSONB array (pgvector fallback)",
         ),
         sa.Column("embedding_model", sa.String(), nullable=True),
         sa.Column("embedding_version", sa.String(), nullable=True),
@@ -285,24 +284,10 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
         sa.ForeignKeyConstraint(["item_id"], ["items.id"], ondelete="CASCADE"),
     )
-
-    # Vector index using ivfflat
-    # Note: ivfflat requires a threshold of samples before creating
-    # We'll create it after initial data is populated
-    # op.execute("""
-    #     CREATE INDEX ix_item_embeddings_embedding_ivfflat
-    #     ON item_embeddings
-    #     USING ivfflat (embedding vector_cosine_ops)
-    #     WITH (lists = 100)
-    # """)
-
-    # Alternative: Create HNSW index for better performance
-    op.execute("""
-        CREATE INDEX ix_item_embeddings_embedding_hnsw
-        ON item_embeddings
-        USING hnsw (embedding vector_cosine_ops)
-        WITH (m = 16, ef_construction = 64)
-    """)
+    # Note: HNSW vector index skipped - requires pgvector extension
+    # When pgvector is installed: run manually or create follow-up migration
+    # CREATE INDEX ix_item_embeddings_embedding_hnsw ON item_embeddings
+    # USING hnsw ((embedding::vector(768)) vector_cosine_ops) WITH (m = 16, ef_construction = 64);
 
     # ========== Create item_tags table (many-to-many for items) ==========
     op.create_table(
@@ -476,7 +461,7 @@ def upgrade() -> None:
     op.create_index("ix_feed_sources_feed_id", "feed_sources", ["feed_id"])
     op.create_index("ix_feed_sources_source_id", "feed_sources", ["source_id"])
 
-    # ========== Create analytics_events table (optional) ==========
+    # ========== Create analytics_events table ==========
     op.create_table(
         "analytics_events",
         sa.Column(
@@ -516,26 +501,21 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop all tables and extensions in reverse order."""
-
-    # Drop analytics_events
+    """Drop all tables in reverse order."""
     op.drop_index("ix_analytics_events_occurred_at", table_name="analytics_events")
     op.drop_index("ix_analytics_events_event_type", table_name="analytics_events")
     op.drop_index("ix_analytics_events_item_id", table_name="analytics_events")
     op.drop_index("ix_analytics_events_user_id", table_name="analytics_events")
     op.drop_table("analytics_events")
 
-    # Drop feed_sources
     op.drop_index("ix_feed_sources_source_id", table_name="feed_sources")
     op.drop_index("ix_feed_sources_feed_id", table_name="feed_sources")
     op.drop_table("feed_sources")
 
-    # Drop user_feeds
     op.drop_index("ix_user_feeds_is_default", table_name="user_feeds")
     op.drop_index("ix_user_feeds_user_id", table_name="user_feeds")
     op.drop_table("user_feeds")
 
-    # Drop fetch_queue
     op.drop_index("ix_fetch_queue_source_id", table_name="fetch_queue")
     op.drop_index("ix_fetch_queue_task_type", table_name="fetch_queue")
     op.drop_index("ix_fetch_queue_scheduled_at", table_name="fetch_queue")
@@ -543,22 +523,17 @@ def downgrade() -> None:
     op.drop_index("ix_fetch_queue_status", table_name="fetch_queue")
     op.drop_table("fetch_queue")
 
-    # Drop item_tag_mappings
     op.drop_index("ix_item_tag_mappings_tag_id", table_name="item_tag_mappings")
     op.drop_index("ix_item_tag_mappings_item_id", table_name="item_tag_mappings")
     op.drop_table("item_tag_mappings")
 
-    # Drop item_embeddings (including vector index)
-    op.execute("DROP INDEX IF EXISTS ix_item_embeddings_embedding_hnsw")
     op.drop_table("item_embeddings")
 
-    # Drop quality_scores
     op.drop_index("ix_quality_scores_scored_at", table_name="quality_scores")
     op.drop_index("ix_quality_scores_overall_score", table_name="quality_scores")
     op.drop_index("ix_quality_scores_item_id", table_name="quality_scores")
     op.drop_table("quality_scores")
 
-    # Drop items
     op.drop_index("ix_items_created_at", table_name="items")
     op.drop_index("ix_items_fetched_at", table_name="items")
     op.drop_index("ix_items_status", table_name="items")
@@ -568,13 +543,10 @@ def downgrade() -> None:
     op.drop_index("ix_items_url", table_name="items")
     op.drop_table("items")
 
-    # Drop source_tag_mappings
     op.drop_table("source_tag_mappings")
 
-    # Drop source_tags
     op.drop_table("source_tags")
 
-    # Drop sources
     op.drop_index("ix_sources_created_at", table_name="sources")
     op.drop_index("ix_sources_quality_score", table_name="sources")
     op.drop_index("ix_sources_last_fetched_at", table_name="sources")
@@ -583,6 +555,3 @@ def downgrade() -> None:
     op.drop_index("ix_sources_source_type", table_name="sources")
     op.drop_index("ix_sources_url", table_name="sources")
     op.drop_table("sources")
-
-    # Drop pgvector extension
-    op.execute("DROP EXTENSION IF EXISTS vector")

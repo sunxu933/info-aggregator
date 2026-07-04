@@ -5,6 +5,8 @@ import { ArticleCard } from './article-card'
 import { Card, CardContent } from '@/components/ui/card'
 import { RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { FeedbackForm } from './feedback-form'
+import { useToast } from '@/components/ui/use-toast'
 import apiClient from '@/lib/api'
 
 interface Top20ListProps {
@@ -13,6 +15,7 @@ interface Top20ListProps {
 }
 
 export function Top20List({ domainId, date }: Top20ListProps) {
+  const { toast } = useToast()
   const { data: top20, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['top20', domainId, date],
     queryFn: () => apiClient.articles.getTop20(domainId, date),
@@ -71,11 +74,32 @@ export function Top20List({ domainId, date }: Top20ListProps) {
       </div>
 
       {top20.items.map((article: any, index: number) => (
-        <ArticleCard
-          key={article.article_id || article.id}
-          article={{ ...article, daily_rank: index + 1 }}
-          showRank={true}
-        />
+        <div key={article.article_id || article.id} className="space-y-2">
+          <ArticleCard
+            article={{ ...article, daily_rank: index + 1 }}
+            showRank={true}
+          />
+          <div className="pl-14">
+            <FeedbackForm
+              articleId={article.article_id || article.id}
+              onSubmit={async (feedback) => {
+                const id = article.article_id || article.id
+                try {
+                  await apiClient.feedback.submit({
+                    article_id: id,
+                    relevance_score: feedback.relevance_score,
+                    quality_score: feedback.relevance_score,
+                    notes: feedback.notes,
+                  })
+                  toast({ title: '反馈已提交', description: '感谢您的评分！' })
+                } catch (err: any) {
+                  toast({ title: '提交失败', description: err?.message || '请稍后重试', variant: 'destructive' })
+                  throw err // 让 FeedbackForm 内部 catch 也捕获到
+                }
+              }}
+            />
+          </div>
+        </div>
       ))}
     </div>
   )

@@ -8,7 +8,7 @@ Uses embeddings to detect semantically similar content.
 import numpy as np
 
 from app.services.embedding.base import EmbeddingService
-from app.services.embedding.factory import get_embedding
+from app.services.embedding.factory import get_embedding_service
 from app.utils.logger import get_logger
 
 from ..models import ArticleData
@@ -542,7 +542,7 @@ async def create_vector_deduplicator(
         Configured VectorDeduplicator instance
     """
     try:
-        embedding_service = get_embedding(provider=provider)
+        embedding_service = get_embedding_service()
         return VectorDeduplicator(
             embedding_service=embedding_service,
             threshold=threshold,

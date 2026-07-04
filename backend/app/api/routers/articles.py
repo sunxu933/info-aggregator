@@ -13,6 +13,7 @@ display. Both read the Article table but serve different purposes.
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy import and_, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -28,6 +29,33 @@ from app.schemas.article import (
 )
 
 router = APIRouter(prefix="/articles", tags=["articles"])
+
+
+def _article_to_response_dict(article) -> dict:
+    """
+    Convert ORM Article to dict including computed source_name field.
+
+    Article.source is an ORM relationship that Pydantic's model_validate
+    cannot directly access as a nested attribute. This helper extracts it.
+    """
+    # Build base dict from ORM attributes
+    data = {
+        field: getattr(article, field, None)
+        for field in [
+            "id", "source_id", "domain_id", "title", "url", "excerpt", "author",
+            "word_count", "language", "reading_time_minutes",
+            "stage1_relevance_score", "stage1_quality_score", "stage1_final_score",
+            "stage2_relevance_score", "stage2_quality_score", "stage2_final_score",
+            "final_rank_score", "final_rank_percentile", "is_top20", "rank_position",
+            "human_relevance_score", "human_quality_score", "human_feedback_notes", "reviewed_at",
+            "published_at", "fetched_at", "created_at", "updated_at", "processing_status",
+            "error_message", "duplicate_of",
+        ]
+    }
+    # Extract source_name from loaded relationship
+    if hasattr(article, "source") and article.source is not None:
+        data["source_name"] = getattr(article.source, "name", None)
+    return data
 
 
 async def get_article_or_404(
@@ -131,11 +159,107 @@ async def list_articles(
     pages = (total + limit - 1) // limit
 
     return ArticleListResponse(
-        items=[ArticleResponse.model_validate(article) for article in articles],
+        items=[ArticleResponse.model_validate(_article_to_response_dict(a)) for a in articles],
         total=total,
         page=page,
         page_size=limit,
         pages=pages,
+    )
+
+
+@router.get("/top20", response_model=Top20Response)
+async def get_global_top20(
+    domain_id: int | None = Query(None, description="Optional domain ID filter"),
+    score_date: date | None = Query(None, description="Score calculation date"),
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Get Top20 ranked articles (global or by domain).
+    - Without domain_id: returns top 20 across all domains
+    - With domain_id: returns top 20 for that specific domain
+
+    Args:
+        domain_id: Optional domain ID filter
+        score_date: Optional date for scores (defaults to all dates)
+        session: Database session
+
+    Returns:
+        Top20 articles list
+    """
+    domain = None
+    if domain_id is not None:
+        domain_result = await session.execute(
+            select(Domain).where(Domain.id == domain_id)
+        )
+        domain = domain_result.scalar_one_or_none()
+        if domain is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Domain with id {domain_id} not found",
+            )
+
+    # Set date filter (optional)
+    if score_date:
+        query_date = datetime.combine(score_date, datetime.min.time())
+        next_date = query_date + timedelta(days=1)
+        date_condition = and_(
+            Article.fetched_at >= query_date,
+            Article.fetched_at < next_date,
+        )
+    else:
+        date_condition = True
+
+    # Build base conditions
+    base_conditions = [
+        Article.final_rank_score.is_not(None),
+        date_condition,
+        Article.is_duplicate.is_not(True),
+    ]
+    if domain_id is not None:
+        base_conditions.append(Article.domain_id == domain_id)
+
+    # Get top 20 articles
+    query = (
+        select(Article)
+        .options(selectinload(Article.source))
+        .where(and_(*base_conditions))
+        .order_by(desc(Article.final_rank_score))
+        .limit(20)
+    )
+
+    result = await session.execute(query)
+    articles = result.scalars().all()
+
+    # Get total count
+    count_result = await session.execute(
+        select(func.count())
+        .select_from(Article)
+        .where(and_(*base_conditions))
+    )
+    total_articles = count_result.scalar() or 0
+
+    items = [
+        Top20Item(
+            rank=idx + 1,
+            article_id=article.id,
+            title=article.title,
+            url=article.url,
+            source_name=article.source.name if article.source else "Unknown",
+            published_at=article.published_at,
+            final_score=round(article.final_rank_score or 0, 4),
+            percentile=round(article.final_rank_percentile or 0, 2),
+            excerpt=article.excerpt,
+        )
+        for idx, article in enumerate(articles)
+    ]
+
+    return Top20Response(
+        domain_id=domain_id,
+        domain_name=domain.name if domain else "All Domains",
+        score_date=score_date or date.today(),
+        items=items,
+        total_articles=total_articles,
+        generated_at=datetime.utcnow(),
     )
 
 
@@ -167,15 +291,17 @@ async def get_top20(
             detail=f"Domain with id {domain_id} not found",
         )
 
-    # Set date filter
+    # Set date filter (optional)
     if score_date:
         query_date = datetime.combine(score_date, datetime.min.time())
         next_date = query_date + timedelta(days=1)
+        date_condition = and_(
+            Article.fetched_at >= query_date,
+            Article.fetched_at < next_date,
+        )
     else:
-        # Default to today
-        today = date.today()
-        query_date = datetime.combine(today, datetime.min.time())
-        next_date = query_date + timedelta(days=1)
+        # No date filter - return all scored articles
+        date_condition = True
 
     # Get top 20 articles with highest final scores
     query = (
@@ -185,8 +311,7 @@ async def get_top20(
             and_(
                 Article.domain_id == domain_id,
                 Article.final_rank_score.is_not(None),
-                Article.fetched_at >= query_date,
-                Article.fetched_at < next_date,
+                date_condition,
                 Article.is_duplicate.is_not(True),
             )
         )
@@ -205,8 +330,7 @@ async def get_top20(
             and_(
                 Article.domain_id == domain_id,
                 Article.final_rank_score.is_not(None),
-                Article.fetched_at >= query_date,
-                Article.fetched_at < next_date,
+                date_condition,
             )
         )
     )
@@ -292,12 +416,87 @@ async def get_daily_articles(
     pages = (total + limit - 1) // limit
 
     return ArticleListResponse(
-        items=[ArticleResponse.model_validate(article) for article in articles],
+        items=[ArticleResponse.model_validate(_article_to_response_dict(a)) for a in articles],
         total=total,
         page=page,
         page_size=limit,
         pages=pages,
     )
+
+
+@router.get("/search")
+async def search_articles(
+    q: str = Query(..., min_length=1, description="Search query"),
+    domain_id: int | None = Query(None, description="Optional domain filter"),
+    language: str | None = Query(None, description="Filter by language"),
+    skip: int = Query(0, ge=0, description="Number of items to skip"),
+    limit: int = Query(20, ge=1, le=100, description="Number of items to return"),
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Search articles by title, excerpt, or content.
+
+    Uses case-insensitive ILIKE matching across title, excerpt, and content fields.
+    Results are sorted by final_rank_score descending.
+
+    Args:
+        q: Search query string
+        domain_id: Optional domain ID filter
+        language: Optional language filter
+        skip: Pagination offset
+        limit: Maximum results
+
+    Returns:
+        Paginated search results
+    """
+    # Build search conditions
+    search_pattern = f"%{q}%"
+    conditions = [
+        Article.is_duplicate.is_not(True),
+    ]
+
+    # Search across title, excerpt, and content
+    search_filter = (
+        Article.title.ilike(search_pattern)
+        | Article.excerpt.ilike(search_pattern)
+        | Article.content.ilike(search_pattern)
+    )
+    conditions.append(search_filter)
+
+    if domain_id is not None:
+        conditions.append(Article.domain_id == domain_id)
+    if language:
+        conditions.append(Article.language == language)
+
+    # Build query
+    query = (
+        select(Article)
+        .options(selectinload(Article.source), selectinload(Article.domain))
+        .where(and_(*conditions))
+        .order_by(Article.final_rank_score.desc().nullslast())
+    )
+
+    # Get total count
+    count_result = await session.execute(
+        select(func.count()).select_from(query.subquery())
+    )
+    total = count_result.scalar() or 0
+
+    # Apply pagination
+    query = query.offset(skip).limit(limit)
+    result = await session.execute(query)
+    articles = result.scalars().all()
+
+    return {
+        "query": q,
+        "total": total,
+        "skip": skip,
+        "limit": limit,
+        "items": [
+            ArticleResponse.model_validate(_article_to_response_dict(a))
+            for a in articles
+        ],
+    }
 
 
 @router.get("/{article_id}", response_model=ArticleResponse)
@@ -316,4 +515,4 @@ async def get_article(
         Article details
     """
     article = await get_article_or_404(article_id, session)
-    return ArticleResponse.model_validate(article)
+    return ArticleResponse.model_validate(_article_to_response_dict(article))

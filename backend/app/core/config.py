@@ -157,7 +157,7 @@ class Settings(BaseSettings):
     # Disable SSL verification for outbound HTTPS requests (corporate proxy scenario
     # where the proxy re-signs certificates). Set to true ONLY for trusted networks.
     discovery_insecure_ssl: bool = Field(
-        default=True,
+        default=False,
         description="Disable SSL verification for source discovery HTTP requests",
     )
 

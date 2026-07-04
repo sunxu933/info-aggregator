@@ -20,7 +20,15 @@ from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
 from app.models.scoring_feedback import ScoringFeedback
-from app.tasks.scoring_tasks import generate_daily_top20, score_domain_articles
+from app.tasks.scoring_tasks import (
+    aggregate_scores_task,
+    batch_daily_workflow,
+    daily_scoring_workflow,
+    generate_daily_top20,
+    score_domain_articles,
+    score_stage1_task,
+    score_stage2_task,
+)
 
 router = APIRouter(prefix="/quality", tags=["quality"])
 
@@ -39,7 +47,13 @@ async def trigger_scoring(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """
-    Trigger quality scoring for a domain and date.
+    Trigger complete quality scoring workflow for a domain and date.
+
+    This endpoint triggers the full scoring pipeline:
+    1. Stage 1 scoring (heuristic scoring)
+    2. Stage 2 scoring (LLM-based scoring)
+    3. Score aggregation
+    4. Top20 generation
 
     Args:
         trigger: Scoring trigger request
@@ -60,15 +74,15 @@ async def trigger_scoring(
             detail=f"Domain with id {trigger.domain_id} not found"
         )
 
-    # Trigger scoring task
+    # Trigger complete scoring workflow
     from datetime import datetime
 
     score_date = trigger.date or datetime.utcnow().strftime("%Y-%m-%d")
 
-    task = score_domain_articles.delay(
+    # 调用完整工作流：Stage1 → Stage2 → 聚合 → Top20
+    task = daily_scoring_workflow.delay(
         domain_id=trigger.domain_id,
         date=score_date,
-        force=trigger.force
     )
 
     # Estimate completion time based on article count
@@ -80,22 +94,76 @@ async def trigger_scoring(
         )
     )
     unscored_count = count_result.scalar() or 0
-    estimated_time = max(60, unscored_count * 3)  # 3 seconds per article
+    estimated_time = max(120, unscored_count * 5)  # 5 seconds per article (includes LLM calls)
 
     return {
         "success": True,
-        "message": f"Quality scoring triggered for domain {domain.name}",
+        "message": f"Complete scoring workflow triggered for domain {domain.name}",
         "domain_id": trigger.domain_id,
         "domain_name": domain.name,
         "date": score_date,
         "task_id": task.id,
         "articles_to_score": unscored_count,
         "estimated_time_seconds": estimated_time,
-        "force_rescoring": trigger.force,
+        "workflow_steps": ["stage1", "stage2", "aggregate", "top20"],
+        "stage2_status": "pending",  # 执行后查询 /quality/scores/{domain_id} 确认结果
     }
 
 
-@router.post("/score/top20/{domain_id}")
+@router.post("/score/batch-trigger")
+async def trigger_batch_scoring(
+    date: str | None = Query(None, description="Date in YYYY-MM-DD format"),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Trigger complete scoring workflow for all active domains.
+
+    This endpoint triggers the full scoring pipeline for ALL active domains:
+    1. Stage 1 scoring (heuristic scoring)
+    2. Stage 2 scoring (LLM-based scoring)
+    3. Score aggregation
+    4. Top20 generation
+
+    Args:
+        date: Optional date string (default: today)
+        db: Database session
+
+    Returns:
+        Batch trigger information
+    """
+    from datetime import datetime
+
+    score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+
+    # Get all active domains
+    domains_result = await db.execute(
+        select(Domain).where(Domain.status == "active")
+    )
+    domains = domains_result.scalars().all()
+
+    if not domains:
+        return {
+            "success": True,
+            "message": "No active domains found",
+            "date": score_date,
+            "workflows_initiated": 0,
+        }
+
+    # Trigger batch workflow
+    task = batch_daily_workflow.delay(date=score_date)
+
+    return {
+        "success": True,
+        "message": f"Batch scoring workflow triggered for {len(domains)} domains",
+        "date": score_date,
+        "task_id": task.id,
+        "domains_count": len(domains),
+        "domain_names": [d.name for d in domains],
+        "workflow_steps": ["stage1", "stage2", "aggregate", "top20"],
+    }
+
+
+@router.post("/score/stage1/{domain_id}")
 async def trigger_top20_generation(
     domain_id: int,
     date: str | None = Query(None, description="Date in YYYY-MM-DD format"),

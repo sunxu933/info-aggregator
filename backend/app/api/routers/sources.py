@@ -251,7 +251,10 @@ async def trigger_fetch(
     session: AsyncSession = Depends(get_db),
 ):
     """
-    Manually trigger content fetch for a source.
+    Manually trigger content fetch for a source, then auto-trigger scoring.
+
+    After fetch completes, automatically triggers the full scoring workflow
+    (Stage1→Stage2→Aggregate→Top20) for the source's domain.
 
     Args:
         source_id: Source ID
@@ -270,15 +273,35 @@ async def trigger_fetch(
 
     # Import here to avoid circular dependency
     from app.tasks.fetch_tasks import fetch_source_task as trigger_fetch_task
+    from app.tasks.scoring_tasks import daily_scoring_workflow
 
-    # Trigger async fetch task
+    from datetime import datetime
+
+    # Step 1: Trigger fetch
     task_result = trigger_fetch_task.delay(source_id)
+
+    from app.models.domain import Domain
+    from sqlalchemy import select
+
+    # Step 2: Get domain info for scoring trigger
+    domain_result = await session.execute(
+        select(Domain).where(Domain.id == source.domain_id)
+    )
+    domain = domain_result.scalar_one_or_none()
+    domain_name = domain.name if domain else "unknown"
+    score_date = datetime.utcnow().strftime("%Y-%m-%d")
+
+    # Step 3: Auto-trigger scoring workflow for this source's domain
+    score_task = daily_scoring_workflow.delay(
+        domain_id=source.domain_id,
+        date=score_date,
+    )
 
     return FetchTriggerResponse(
         task_id=str(task_result.id),
         source_id=source_id,
         status="triggered",
-        message=f"Content fetch triggered for source '{source.name}'",
+        message=f"Content fetch triggered for source '{source.name}'; scoring auto-triggered for domain '{domain_name}'",
     )
 
 

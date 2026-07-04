@@ -123,7 +123,11 @@ class ArticleResponse(
     processing_status: str = Field(..., description="Processing status")
     error_message: str | None = Field(None, description="Error message if any")
     duplicate_of: int | None = Field(None, description="Original article ID if duplicate")
+    is_top20: bool = Field(default=False, description="Whether article is in domain Top20")
     model_config = ConfigDict(from_attributes=True, populate_by_name=True, by_alias=False)
+
+    # source_name is added at serialization time via model_serializer
+    source_name: str | None = Field(None, description="Source name")
 
 
 class ArticleListResponse(BaseModel):
@@ -155,8 +159,8 @@ class Top20Item(BaseModel):
 class Top20Response(BaseModel):
     """Schema for Top20 articles response."""
 
-    domain_id: int = Field(..., description="Domain ID")
-    domain_name: str = Field(..., description="Domain name")
+    domain_id: int | None = Field(None, description="Domain ID (null for global Top20)")
+    domain_name: str = Field("All Domains", description="Domain name")
     score_date: date = Field(..., description="Score calculation date")
     items: list[Top20Item] = Field(..., description="Top 20 articles")
     total_articles: int = Field(..., description="Total articles scored")

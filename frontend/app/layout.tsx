@@ -4,6 +4,7 @@ import './globals.css'
 import { ThemeProvider } from '@/components/theme-provider'
 import { QueryProvider } from '@/components/query-provider'
 import { NavHeader } from '@/components/nav-header'
+import { Toaster } from '@/components/ui/toaster'
 
 const inter = Inter({ subsets: ['latin'] })
 
@@ -31,6 +32,7 @@ export default function RootLayout({
             <main className="container px-6 py-6">
               {children}
             </main>
+            <Toaster />
           </QueryProvider>
         </ThemeProvider>
       </body>

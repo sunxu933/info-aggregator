@@ -17,6 +17,10 @@ class SourceBase(BaseModel):
     name: str = Field(..., max_length=200, description="Source name")
     url: str = Field(..., max_length=500, description="Source URL")
     rss_url: str | None = Field(None, max_length=500, description="RSS feed URL")
+    fetch_strategy: str = Field(
+        default="rss",
+        description="Fetch strategy (rss, web_scrape, search, api)",
+    )
     source_type: str = Field(
         default="rss",
         description="Source type (rss, blog, news, social, academic)",

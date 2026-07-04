@@ -90,6 +90,11 @@ class SourceDiscovery(Base, IntegerIDMixin, TimestampMixin):
         String(500),
         nullable=True,
     )
+    fetch_strategy: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="rss",
+    )
     source_type: Mapped[str] = mapped_column(
         String(50),
         nullable=False,
@@ -163,8 +168,12 @@ class SourceDiscovery(Base, IntegerIDMixin, TimestampMixin):
         )
 
     def can_promote(self) -> bool:
-        """Check if discovery can be promoted (has RSS URL)."""
-        return self.rss_url is not None and len(self.rss_url) > 0
+        """Check if discovery can be promoted (has RSS URL or other fetch strategy)."""
+        return (
+            self.rss_url is not None and len(self.rss_url) > 0
+        ) or (
+            self.fetch_strategy in ("web_scrape", "search", "api")
+        )
 
     def mark_promoted(self, source_id: int) -> None:
         """

@@ -148,7 +148,7 @@ class LinkDiffusionStrategy:
             headers=headers,
             timeout=timeout,
             follow_redirects=True,
-            verify_ssl=True,
+            verify=True,
         )
 
     @property
@@ -254,6 +254,8 @@ class LinkDiffusionStrategy:
                     "title": validation.title,
                     "description": validation.description,
                     "discovery_method": DISCOVERY_METHODS[2],  # "link_diffusion"
+                    "fetch_strategy": "web_scrape",
+                    "source_type": "web",
                     "discovered_by_id": discovered_by_id,
                     "metadata": self._serialize_metadata(
                         {

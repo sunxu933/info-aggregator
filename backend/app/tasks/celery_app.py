@@ -6,10 +6,53 @@ Provides Celery app with async task support for:
 - Source discovery and validation
 - Quality scoring of articles
 """
+import asyncio as _asyncio
+
 from celery import Celery
 from celery.schedules import crontab
 
 from app.core.config import settings
+from app.db.base import engine as _db_engine
+from app.tasks.celery_beat_patch import apply_beat_patch, is_dbm_available
+
+# Replace Celery beat's shelve/dbm dependency with an in-memory shim.
+# Required on Windows Python 3.13+ (no bundled dbm backend).  See
+# celery_beat_patch.py for the full rationale.
+apply_beat_patch()
+
+# ---------------------------------------------------------------------------
+# Monkey-patch asyncio.run() to dispose the SQLAlchemy async engine afterwards.
+#
+# Why: On Windows the default event loop is ProactorEventLoop, which nulls
+# out its internal _proactor when the loop shuts down. SQLAlchemy's async
+# engine is a module-level singleton whose connection pool keeps asyncpg
+# connections bound to the dead loop. The NEXT asyncio.run() then triggers
+# `self._loop._proactor.send(...)` where `self._loop` is NoneType → crash
+# ('NoneType' object has no attribute 'send').
+#
+# Disposing the engine after every task forces the pool to rebuild
+# connections bound to the new event loop. Safe because the worker runs
+# --pool=solo (single-threaded serial execution), so no concurrent tasks
+# share connections.
+# ---------------------------------------------------------------------------
+_orig_asyncio_run = _asyncio.run
+
+
+def _safe_asyncio_run(coro, *args, **kwargs):
+    try:
+        return _orig_asyncio_run(coro, *args, **kwargs)
+    finally:
+        try:
+            _dispose_loop = _asyncio.new_event_loop()
+            try:
+                _dispose_loop.run_until_complete(_db_engine.dispose())
+            finally:
+                _dispose_loop.close()
+        except Exception:
+            pass  # Best-effort dispose; never mask the original error
+
+
+_asyncio.run = _safe_asyncio_run
 
 # Create Celery application
 celery_app = Celery(
@@ -55,6 +98,12 @@ celery_app.conf.update(
             "rate_limit": "10/m",  # Max 10 fetches per minute
         },
     },
+    # Execution mode (configurable via CELERY_ALWAYS_EAGER env var)
+    # - eager=True  → tasks run in the calling process (dev mode, no worker needed)
+    # - eager=False → tasks go through Redis broker and are consumed by worker
+    #                 (required for Celery beat scheduled tasks to actually execute)
+    task_always_eager=settings.celery_always_eager,
+    eager_propagates=settings.celery_eager_propagates,
 )
 
 # Configure Celery Beat schedule
@@ -145,5 +194,17 @@ if settings.celery_beat_schedule_enabled:
             "task": "app.tasks.scoring_tasks.cleanup_old_top20",
             "schedule": crontab(hour=5, minute=0, day_of_week=0),
             "options": {"queue": "scoring"},
+        },
+        # Aggregate feedback - every 6 hours (after scoring rounds)
+        "aggregate-feedback-daily": {
+            "task": "app.tasks.scoring_tasks.aggregate_feedback_task",
+            "schedule": crontab(minute=45, hour="*/6"),
+            "options": {"queue": "scoring"},
+        },
+        # Platform monitoring - every hour (4 health metrics)
+        "platform-monitor-hourly": {
+            "task": "app.tasks.monitor_tasks.run_monitoring",
+            "schedule": crontab(minute=5),
+            "options": {"queue": "default"},
         },
     }

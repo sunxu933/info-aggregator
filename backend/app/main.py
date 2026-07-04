@@ -2,17 +2,34 @@
 FastAPI application factory and main entry point.
 """
 
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+
+# 允许在已运行的事件循环中嵌套 asyncio.run() (用于 eager 模式 Celery 任务)
+try:
+    import nest_asyncio
+    nest_asyncio.apply()
+except ImportError:
+    pass  # nest_asyncio 未安装则跳过，Celery 需正常 Redis 连接
+
+# 加载 .env 文件中的环境变量（让 os.getenv() 能读取 SCORING_API_KEY 等）
+from dotenv import load_dotenv
+load_dotenv()
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 from app.api.routers import api_router
 from app.core.config import settings
 from app.db.base import close_db, init_db
 from app.db.redis import close_redis
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -56,6 +73,17 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # P0 #10a: Rate limiting via slowapi (100 requests/min per IP by default)
+    # Uses in-memory backend — sufficient for single-node deployment.
+    # For multi-node, switch to Redis backend via slowapi.RedisLimiter.
+    limiter = Limiter(
+        key_func=get_remote_address,
+        default_limits=["100/minute"],
+        enabled=not settings.debug,  # 开发环境不禁流
+    )
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
     # Include API router
     app.include_router(api_router, prefix="/api/v1")
 
@@ -86,10 +114,15 @@ def create_app() -> FastAPI:
     # Exception handlers
     @app.exception_handler(Exception)
     async def global_exception_handler(request, exc) -> JSONResponse:
-        """Global exception handler for uncaught exceptions."""
+        """Global exception handler for uncaught exceptions.
+        
+        P0 #10b: 只返回通用 500 消息, 不泄漏 str(exc) 到客户端.
+        原始异常详情通过 logger.exception() 记录到服务端日志.
+        """
+        logger.exception(f"Unhandled exception on {request.method} {request.url}")
         return JSONResponse(
             status_code=500,
-            content={"error": "Internal Server Error", "message": str(exc)},
+            content={"error": "Internal Server Error"},
         )
 
     return app

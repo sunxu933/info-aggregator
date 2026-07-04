@@ -1,3 +1,5 @@
+'use client'
+
 import * as React from "react"
 
 import type { ToastProps, ToastActionElement } from "@/components/ui/toast"

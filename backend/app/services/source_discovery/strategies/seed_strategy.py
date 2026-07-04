@@ -7,10 +7,14 @@ and whitelist management.
 import logging
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.source_discovery import DISCOVERY_STATUS
+# P0 #7 (2026-06-30): removed unused DISCOVERY_STATUS import.
+# 原 seed_strategy 返回的 dict 含 `status` 字段, 但下游 discoverer
+# 用 is_validated 表达, status 写入 dict 后即被丢弃.
+# 现在字典字段直接对齐 SourceDiscovery 模型, 不再需要这个常量.
 
 logger = logging.getLogger(__name__)
 
@@ -50,30 +54,13 @@ class SeedStrategy:
 
     # Default seed sources - can be overridden via config
     DEFAULT_SEEDS: list[SeedSource] = [
-        SeedSource(
-            url="https://feeds.feedburner.com/oreilly/radar",
-            title="O'Reilly Radar",
-            description="O'Reilly Media technology insights",
-            category="technology",
-            tags=["technology", "programming"],
-            language="en",
-        ),
-        SeedSource(
-            url="https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml",
-            title="NYTimes Technology",
-            description="New York Times Technology section",
-            category="technology",
-            tags=["news", "technology"],
-            language="en",
-        ),
-        SeedSource(
-            url="https://www.theverge.com/rss/index.xml",
-            title="The Verge",
-            description="Technology and culture news",
-            category="technology",
-            tags=["technology", "culture"],
-            language="en",
-        ),
+        # Empty by default — seeds are added per-domain via init scripts.
+        # Example:
+        # SeedSource(
+        #     url="https://example.com/feed",
+        #     title="Example",
+        #     ...
+        # ),
     ]
 
     def __init__(
@@ -267,21 +254,39 @@ class SeedStrategy:
                 logger.debug(f"Discovery already exists for URL: {seed.url}")
                 continue
 
+            # P0 #7 (2026-06-30): 字段名对齐 SourceDiscovery 模型.
+            # 旧版字典 key (title/discovered_by_id/suggested_category/
+            # suggested_tags/status/quality_score) 与模型字段 (name/
+            # discovery_metadata/keywords/is_validated/quality_estimate) 不一致,
+            # 导致孤儿字段被 discoverer 翻译层静默丢弃.
+            # 现在直接用模型字段, discovered_by_id / suggested_category
+            # 合并进 discovery_metadata 保留审计信息.
+            domain_name = urlparse(seed.url).netloc or seed.url
+            discovery_metadata: dict[str, Any] = {}
+            # 注意: discovery_metadata 列是 JSON dict, 直接用 seed.metadata (dict).
+            # 不要调 _serialize_metadata (那个返回 JSON str 是为旧 storage 设计).
+            if seed.metadata:
+                discovery_metadata.update(seed.metadata)
+            if discovered_by_id is not None:
+                discovery_metadata["discovered_by_id"] = discovered_by_id
+            if seed.category:
+                discovery_metadata["suggested_category"] = seed.category
+
             discovery_data = {
+                "name": seed.title or domain_name,  # name NOT NULL, 兜底域名
                 "url": seed.url,
-                "title": seed.title,
                 "description": seed.description,
                 "discovery_method": "manual",
-                "discovered_by_id": discovered_by_id,
-                "suggested_category": seed.category,
-                "suggested_tags": ",".join(seed.tags) if seed.tags else None,
-                "metadata": (
-                    self._serialize_metadata(seed.metadata)
-                    if seed.metadata
+                "discovery_source": "seed",
+                "discovery_metadata": discovery_metadata or None,
+                # keywords 是 JSON dict, 包成 {"tags": [...]} 格式
+                "keywords": (
+                    {"tags": list(seed.tags)}
+                    if seed.tags
                     else None
                 ),
-                "status": DISCOVERY_STATUS[0],  # "pending"
-                "quality_score": None,
+                # is_validated 默认 False = "pending" 状态, 无需显式写
+                # quality_estimate 默认 None, 无需显式写
             }
 
             discoveries.append(discovery_data)

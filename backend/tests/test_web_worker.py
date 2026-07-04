@@ -1293,3 +1293,397 @@ class TestIsArticleLinkExceptionPath:
         # Passing a non-string triggers AttributeError in urlparse -> except Exception
         result = worker._is_article_link(12345, "https://www.example.com")  # type: ignore[arg-type]
         assert result is False
+
+
+# ---------------------------------------------------------------------------
+# Phase 3A Step 1: Strategy 2 — path depth + 末段形态启发式
+# ---------------------------------------------------------------------------
+
+
+class TestIsArticleLinkStrategy2:
+    """Tests for Phase 3A Strategy 2 heuristic (_is_article_link)."""
+
+    def test_digit_suffix_html(self) -> None:
+        """末段含数字+html: /detail/312.html"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/detail/312.html", "https://www.example.com"
+        )
+
+    def test_digit_suffix_htm(self) -> None:
+        """末段含数字+htm: /info/1034/1583.htm"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/info/1034/1583.htm", "https://www.example.com"
+        )
+
+    def test_digit_suffix_php(self) -> None:
+        """末段含数字+php: /post/show.php?id=1425"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/post/show.php?id=1425", "https://www.example.com"
+        )
+
+    def test_slug_pattern(self) -> None:
+        """slug 形态 (英文-英文): /section/some-article-name"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/section/some-article-name",
+            "https://www.example.com",
+        )
+
+    def test_digit_suffix_without_extension(self) -> None:
+        """末段纯数字无斜杠: /posts12345 (Strategy 1 的 posts?\d+ 模式)"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.example.com/posts12345", "https://www.example.com"
+        )
+
+    def test_single_segment_no_match(self) -> None:
+        """路径只有 1 段时不应匹配 Strategy 2"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/about", "https://www.example.com"
+        )
+
+    def test_short_slug_no_match(self) -> None:
+        """末段 slug 长度 < 6 不应匹配"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://www.example.com/a/b-c", "https://www.example.com"
+        )
+
+    def test_numbers_in_path_no_digit_suffix(self) -> None:
+        """路径含数字但末段无数字后缀: /category/123/section"""
+        worker = WebWorker(article_parser=MagicMock())
+        # segments = ['category', '123', 'section'], 末段 'section' 无数字
+        assert not worker._is_article_link(
+            "https://www.example.com/category/123/section",
+            "https://www.example.com",
+        )
+
+    def test_same_domain_check_still_applies(self) -> None:
+        """跨域 URL 即使符合 Strategy 2 也不应匹配"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://other-site.com/detail/312.html",
+            "https://www.example.com",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3A Step 2: _pick_main_container
+# ---------------------------------------------------------------------------
+
+
+class TestPickMainContainer:
+    """Tests for WebWorker._pick_main_container."""
+
+    def _make_worker(self) -> WebWorker:
+        return WebWorker(article_parser=MagicMock())
+
+    def _html_with_main(self) -> str:
+        return """
+        <html><body>
+            <nav><a href="/nav/link">Nav</a></nav>
+            <main>
+                <a href="/article/1">Article 1</a>
+                <a href="/article/2">Article 2</a>
+            </main>
+            <footer><a href="/footer/link">Footer</a></footer>
+        </body></html>
+        """
+
+    def test_returns_main_when_present(self) -> None:
+        worker = self._make_worker()
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(self._html_with_main(), "html.parser")
+        container = worker._pick_main_container(soup)
+        assert container.name == "main"
+
+    def test_links_only_in_main(self) -> None:
+        """验证只在 main 内搜链接时 nav/footer 链接不被提取"""
+        worker = self._make_worker()
+        links = worker._extract_links_from_html(
+            self._html_with_main(), "https://www.example.com"
+        )
+        # 只搜 main 内文章链接, 预期 2 个
+        assert len(links) == 2
+
+    def test_fallback_to_content_div(self) -> None:
+        """无 <main> 时 fallback 到 .content"""
+        worker = self._make_worker()
+        html = """
+        <html><body>
+            <div class="sidebar"><a href="/article/side">Side</a></div>
+            <div class="content">
+                <a href="/article/center">Center</a>
+            </div>
+        </body></html>
+        """
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html, "html.parser")
+        container = worker._pick_main_container(soup)
+        assert "content" in container.get("class", [])
+
+    def test_fallback_to_body(self) -> None:
+        """没有任何匹配时 fallback 到 body"""
+        worker = self._make_worker()
+        html = "<html><body><p>no article container</p></body></html>"
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html, "html.parser")
+        container = worker._pick_main_container(soup)
+        assert container.name in ("body", "html")
+
+    def test_skips_sidebar_class(self) -> None:
+        """容器含 sidebar class 时跳过"""
+        worker = self._make_worker()
+        html = """
+        <html><body>
+            <div class="sidebar">
+                <a href="/article/in-side">Sidebar Link</a>
+            </div>
+            <div class="main-content">
+                <a href="/article/real">Real Article</a>
+            </div>
+        </body></html>
+        """
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+        # .sidebar 被跳过, .main-content 被选中 → 1 个链接
+        assert len(links) == 1
+
+    def test_skips_nav_class(self) -> None:
+        """容器含 nav class 时跳过"""
+        worker = self._make_worker()
+        html = """
+        <html><body>
+            <div class="nav-menu">
+                <a href="/article/nav-link">Nav</a>
+            </div>
+            <div class="post-content">
+                <a href="/article/real">Real</a>
+            </div>
+        </body></html>
+        """
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+        assert len(links) == 1
+
+
+# ---------------------------------------------------------------------------
+# Phase 3A Step 3: JSON-LD 提取
+# ---------------------------------------------------------------------------
+
+
+class TestExtractLinksFromJsonld:
+    """Tests for WebWorker._extract_links_from_jsonld."""
+
+    def _make_worker(self) -> WebWorker:
+        return WebWorker(article_parser=MagicMock())
+
+    def test_itemlist_extracts_urls(self) -> None:
+        """ItemList → itemListElement[].url"""
+        worker = self._make_worker()
+        html = """
+        <html><head>
+        <script type="application/ld+json">
+        {
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "itemListElement": [
+                {"@type": "ListItem", "position": 1, "url": "https://www.example.com/news/1"},
+                {"@type": "ListItem", "position": 2, "url": "https://www.example.com/news/2"}
+            ]
+        }
+        </script>
+        </head><body></body></html>
+        """
+        urls = worker._extract_links_from_jsonld(html, "https://www.example.com")
+        assert len(urls) == 2
+
+    def test_article_with_mainentity(self) -> None:
+        """Article → mainEntityOfPage"""
+        worker = self._make_worker()
+        html = """
+        <html><head>
+        <script type="application/ld+json">
+        {
+            "@context": "https://schema.org",
+            "@type": "Article",
+            "mainEntityOfPage": {"@type": "WebPage", "@id": "https://www.example.com/article/main"},
+            "headline": "Test"
+        }
+        </script>
+        </head><body></body></html>
+        """
+        urls = worker._extract_links_from_jsonld(html, "https://www.example.com")
+        assert "https://www.example.com/article/main" in urls
+
+    def test_article_with_direct_url(self) -> None:
+        """Article → url (string field)"""
+        worker = self._make_worker()
+        html = """
+        <html><head>
+        <script type="application/ld+json">
+        {
+            "@context": "https://schema.org",
+            "@type": "NewsArticle",
+            "url": "https://www.example.com/news/top-story",
+            "headline": "Top Story"
+        }
+        </script>
+        </head><body></body></html>
+        """
+        urls = worker._extract_links_from_jsonld(html, "https://www.example.com")
+        assert "https://www.example.com/news/top-story" in urls
+
+    def test_graph_recursion(self) -> None:
+        """@graph 递归处理"""
+        worker = self._make_worker()
+        html = """
+        <html><head>
+        <script type="application/ld+json">
+        {
+            "@context": "https://schema.org",
+            "@graph": [
+                {"@type": "BlogPosting", "url": "https://www.example.com/blog/1"},
+                {"@type": "BlogPosting", "url": "https://www.example.com/blog/2"}
+            ]
+        }
+        </script>
+        </head><body></body></html>
+        """
+        urls = worker._extract_links_from_jsonld(html, "https://www.example.com")
+        assert len(urls) == 2
+
+    def test_malformed_json_ignored(self) -> None:
+        """损坏的 JSON 静默忽略"""
+        worker = self._make_worker()
+        html = """
+        <html><head>
+        <script type="application/ld+json">
+        {this is not json}
+        </script>
+        </head><body></body></html>
+        """
+        urls = worker._extract_links_from_jsonld(html, "https://www.example.com")
+        assert len(urls) == 0
+
+    def test_no_jsonld_returns_empty(self) -> None:
+        """无 JSON-LD script 返回空集"""
+        worker = self._make_worker()
+        html = "<html><body><p>Hello</p></body></html>"
+        urls = worker._extract_links_from_jsonld(html, "https://www.example.com")
+        assert len(urls) == 0
+
+    def test_empty_script_ignored(self) -> None:
+        """空的 script 标签静默忽略"""
+        worker = self._make_worker()
+        html = '<html><head><script type="application/ld+json"></script></head><body></body></html>'
+        urls = worker._extract_links_from_jsonld(html, "https://www.example.com")
+        assert len(urls) == 0
+
+    def test_honors_skip_patterns(self) -> None:
+        """JSON-LD 提取的 URL 正常走 _normalize_url（含 tracking params 清理）"""
+        worker = self._make_worker()
+        html = """
+        <html><head>
+        <script type="application/ld+json">
+        {
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "itemListElement": [
+                {"@type": "ListItem", "position": 1,
+                 "url": "https://www.example.com/news/1?utm_source=twitter&id=42"}
+            ]
+        }
+        </script>
+        </head><body></body></html>
+        """
+        urls = worker._extract_links_from_jsonld(html, "https://www.example.com")
+        assert len(urls) == 1
+        url = next(iter(urls))
+        assert "utm_source" not in url
+        assert "id=42" in url
+
+
+# ---------------------------------------------------------------------------
+# Phase 3A 集成测试: _extract_links_from_html (Step 2 + Step 3)
+# ---------------------------------------------------------------------------
+
+
+class TestExtractLinksFromHtmlPhase3A:
+    """集成测试: Step 2 (container) + Step 3 (JSON-LD) 协同工作."""
+
+    def _make_worker(self) -> WebWorker:
+        return WebWorker(article_parser=MagicMock())
+
+    def test_main_container_with_jsonld_combined(self) -> None:
+        """HTML <a> + JSON-LD 双链路合并去重"""
+        worker = self._make_worker()
+        html = """
+        <html><body>
+            <main>
+                <a href="https://www.example.com/article/html">HTML Link</a>
+            </main>
+            <script type="application/ld+json">
+            {
+                "@context": "https://schema.org",
+                "@type": "ItemList",
+                "itemListElement": [
+                    {"@type": "ListItem", "position": 1,
+                     "url": "https://www.example.com/article/jsonld"}
+                ]
+            }
+            </script>
+        </body></html>
+        """
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+        assert len(links) == 2
+        assert any("/article/html" in l for l in links)
+        assert any("/article/jsonld" in l for l in links)
+
+    def test_html_and_jsonld_same_url_deduped(self) -> None:
+        """相同 URL 在 HTML <a> 和 JSON-LD 中同时出现时只计一次"""
+        worker = self._make_worker()
+        html = """
+        <html><body>
+            <main>
+                <a href="https://www.example.com/article/same">Same Link</a>
+            </main>
+            <script type="application/ld+json">
+            {
+                "@context": "https://schema.org",
+                "@type": "ItemList",
+                "itemListElement": [
+                    {"@type": "ListItem", "position": 1,
+                     "url": "https://www.example.com/article/same"}
+                ]
+            }
+            </script>
+        </body></html>
+        """
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+        assert len(links) == 1
+
+    def test_jsonld_only(self) -> None:
+        """仅有 JSON-LD、无 HTML <a> 标签时仍能提取"""
+        worker = self._make_worker()
+        html = """
+        <html><body>
+            <main>
+                <p>这里没有链接</p>
+            </main>
+            <script type="application/ld+json">
+            {
+                "@context": "https://schema.org",
+                "@type": "ItemList",
+                "itemListElement": [
+                    {"@type": "ListItem", "position": 1,
+                     "url": "https://www.example.com/article/ld-only"}
+                ]
+            }
+            </script>
+        </body></html>
+        """
+        links = worker._extract_links_from_html(html, "https://www.example.com")
+        assert len(links) == 1

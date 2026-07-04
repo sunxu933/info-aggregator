@@ -2,18 +2,28 @@
 Authority evaluator for information sources.
 
 Evaluates the authority/reliability of a source based on:
-- Domain age (older domains tend to be more established)
-- HTTPS usage (indicates proper security setup)
-- Author/about pages (indicates legitimate publication)
-- Seed whitelist (trusted sources)
-- Structured data (Schema.org presence)
+- Domain age (older domains tend to be more established) — RDAP 真实查询
+- HTTPS usage (indicates proper security setup) — URL scheme 检查
+- Author/about pages (indicates legitimate publication) — httpx 真实探测
+- Seed whitelist (trusted sources) — 域名白名单查表
+- Structured data (Schema.org presence) — JSON-LD 真实解析
+
+P0 #4 修复 (2026-06-30):
+- 域名年龄: 旧版按 TLD 启发式猜 10 年/2 年 → 新版 RDAP HTTP 查询真实注册日期
+- 作者/关于页: 旧版只查社交域名黑名单 → 新版 httpx 真实探测 /author /about
+- schema.org: 旧版按域名白名单返固定分 → 新版 bs4 解析 application/ld+json
+
+注意: 不装 python-whois — Windows socket 端口 43 经常被 ISP 屏蔽超时,
+RDAP (RFC 7480-7485) 是 IETF 推荐的 WHOIS 替代协议, 走 443, 跨平台稳。
 """
 
+import json
 import re
 from datetime import datetime
 from typing import Any
 
 import httpx
+from bs4 import BeautifulSoup
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.source import Source
@@ -23,7 +33,12 @@ logger = get_logger(__name__)
 
 
 # Trusted seed sources whitelist
+# - 16 international trusted media + universities (original)
+# - 11 China domain roots (Phase 1, 2026-07-01: 旭哥 keep list, 10 brands)
+#   autodesk.com, mohurd.gov.cn, szu.edu.cn, iot-cas.com, home-touch.cn,
+#   ugreen.cn, berkeley.edu, glodon.com, tsinghua.edu.cn, pwc.co.uk, hezhihulian.com
 SEED_WHITELIST = {
+    # International (original)
     "techcrunch.com",
     "wired.com",
     "arstechnica.com",
@@ -40,6 +55,18 @@ SEED_WHITELIST = {
     "stanford.edu",
     "mit.edu",
     "harvard.edu",
+    # China 10 brands (Phase 1, 2026-07-01)
+    "autodesk.com",
+    "mohurd.gov.cn",
+    "szu.edu.cn",
+    "iot-cas.com",
+    "home-touch.cn",
+    "ugreen.cn",
+    "berkeley.edu",
+    "glodon.com",
+    "tsinghua.edu.cn",
+    "pwc.co.uk",
+    "hezhihulian.com",
 }
 
 # Aggregate/republishing patterns
@@ -150,44 +177,66 @@ class AuthorityEvaluator:
 
     async def get_domain_age(self, url: str) -> float:
         """
-        Get domain age in years.
+        Get domain age in years by RDAP (Registration Data Access Protocol).
 
-        This is a simplified implementation. In production, you would
-        query WHOIS databases or use a domain age API.
+        旧版按 TLD 启发式猜 10 年/2 年 (假实现)。新版走 IETF 2015 推荐的
+        RDAP 协议 (HTTP/JSON, 端口 443, 跨平台)。rdap.org 是 IANA 引导服务,
+        自动 302 跳到正确 TLD RDAP 端点。
+
+        降级: 域名不在 RDAP 引导 (如 .edu / 部分 ccTLD)、网络超时、解析失败
+        都返回 1.0 + warning log, 不抛异常 (必须保持 evaluator 空安全)。
 
         Args:
             url: Source URL
 
         Returns:
-            Domain age in years (estimated)
+            Domain age in years (0.0 - ∞)
         """
         domain = self.extract_domain(url)
+        if not domain:
+            return 1.0
 
-        # Cache for domain ages (in production, use Redis)
+        # 进程内缓存（实例级，batch 多次调用复用）
         if not hasattr(self, "_domain_age_cache"):
             self._domain_age_cache: dict[str, float] = {}
-
         if domain in self._domain_age_cache:
             return self._domain_age_cache[domain]
 
-        # In production, query actual WHOIS data
-        # For now, use heuristics based on domain
         try:
-            # Known old domains (educational, major news)
-            old_tlds = {".edu", ".gov", ".org", ".com"}
-            if any(domain.endswith(tld) for tld in old_tlds):
-                # Estimate older age for established domains
-                age = 10.0
-            else:
-                # Newer domains
-                age = 2.0
+            client = await self._get_http_client()
+            resp = await client.get(
+                f"https://rdap.org/domain/{domain}",
+                timeout=5.0,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                reg_date_str = next(
+                    (
+                        e.get("eventDate")
+                        for e in data.get("events", [])
+                        if e.get("eventAction") == "registration"
+                    ),
+                    None,
+                )
+                if reg_date_str:
+                    # RDAP 返回 ISO 8601 (e.g. "2005-06-10T22:56:20Z")
+                    created = datetime.fromisoformat(
+                        reg_date_str.replace("Z", "+00:00")
+                    )
+                    now = datetime.now(created.tzinfo)
+                    age_years = max(0.0, (now - created).days / 365.25)
+                    self._domain_age_cache[domain] = age_years
+                    return age_years
+            elif resp.status_code in (404, 422):
+                # rdap.org 不支持该 TLD 引导 (.edu / 部分 ccTLD)
+                self._logger.debug(
+                    f"RDAP bootstrap miss for {domain} (status={resp.status_code}), using default"
+                )
+        except (httpx.HTTPError, ValueError, KeyError) as e:
+            self._logger.warning(f"RDAP lookup failed for {domain}: {e}")
 
-            self._domain_age_cache[domain] = age
-            return age
-
-        except Exception as e:
-            self._logger.warning(f"Error getting domain age for {url}: {e}")
-            return 1.0  # Default to 1 year
+        # 降级默认 1 年 + 不缓存 (下次可重试)
+        return 1.0
 
     def check_https(self, url: str) -> bool:
         """
@@ -201,50 +250,86 @@ class AuthorityEvaluator:
         """
         return url.startswith("https://")
 
-    async def check_author_page(self, url: str) -> bool:
+    async def _probe_pages(self, url: str) -> tuple[bool, bool]:
         """
-        Check if source has an author/about page.
+        真实探测 /author 和 /about 两个常见页面是否可达 (2xx 算存在)。
 
-        Looks for common author page patterns.
+        旧版只查社交域名黑名单, 无法区分正规站点 vs 临时博客。
+        新版走 httpx GET, 5s 超时, 共享一次探测的缓存。
 
         Args:
             url: Source URL
 
         Returns:
-            True if author page likely exists
+            (has_author, has_about) 元组
         """
         domain = self.extract_domain(url)
+        if not domain:
+            return False, False
 
-        # In production, actually check these paths
-        # For now, use heuristic
-        return domain not in {"twitter.com", "facebook.com", "youtube.com"}
+        # 社交平台无传统 /author /about 页, 直接 False 跳过 HTTP
+        social_blacklist = {
+            "twitter.com", "x.com", "facebook.com", "instagram.com",
+            "youtube.com", "tiktok.com", "linkedin.com", "reddit.com",
+        }
+        if domain in social_blacklist:
+            return False, False
+
+        # 实例级缓存 (同域名复用一次探测结果)
+        if not hasattr(self, "_page_check_cache"):
+            self._page_check_cache: dict[str, tuple[bool, bool]] = {}
+        if domain in self._page_check_cache:
+            return self._page_check_cache[domain]
+
+        base = f"https://{domain}"
+        has_author = False
+        has_about = False
+        try:
+            client = await self._get_http_client()
+            for path, holder_var in (("/author", "author"), ("/about", "about")):
+                try:
+                    r = await client.get(f"{base}{path}", timeout=5.0)
+                    ok = 200 <= r.status_code < 300
+                    if holder_var == "author":
+                        has_author = ok
+                    else:
+                        has_about = ok
+                except httpx.HTTPError as e:
+                    self._logger.debug(
+                        f"{path} probe failed for {domain}: {e}"
+                    )
+        except Exception as e:
+            # _get_http_client 自身的兜底 (理论上不该抛)
+            self._logger.warning(f"page probe session failed for {domain}: {e}")
+
+        self._page_check_cache[domain] = (has_author, has_about)
+        return has_author, has_about
+
+    async def check_author_page(self, url: str) -> bool:
+        """
+        Check if source has an /author page (真实 HTTP 探测).
+
+        Args:
+            url: Source URL
+
+        Returns:
+            True if /author 返回 2xx
+        """
+        has_author, _ = await self._probe_pages(url)
+        return has_author
 
     async def check_about_page(self, url: str) -> bool:
         """
-        Check if source has an about page.
+        Check if source has an /about page (真实 HTTP 探测).
 
         Args:
             url: Source URL
 
         Returns:
-            True if about page likely exists
+            True if /about 返回 2xx
         """
-        domain = self.extract_domain(url)
-
-        # Social media typically doesn't have about pages in the traditional sense
-        social_domains = {
-            "twitter.com",
-            "facebook.com",
-            "instagram.com",
-            "youtube.com",
-            "tiktok.com",
-        }
-
-        if domain in social_domains:
-            return False
-
-        # Most legitimate websites have about pages
-        return True
+        _, has_about = await self._probe_pages(url)
+        return has_about
 
     async def check_seed_whitelist(self, url: str) -> float:
         """
@@ -271,40 +356,94 @@ class AuthorityEvaluator:
 
     async def check_schema_org(self, url: str) -> float:
         """
-        Check if source uses structured data (Schema.org).
+        Check if source uses structured data (Schema.org JSON-LD).
 
-        Returns score based on completeness of structured data:
-        - 0.1: Has basic Article/Organization schema
-        - 0.05: Has partial schema
-        - 0.0: No schema
+        旧版按域名白名单返固定分 (heuristic, 假)。新版拉首页 HTML, 用 bs4
+        提取 <script type="application/ld+json">, 解析 JSON payload 找
+        @type 命中以下类型之一给 0.1, 否则 0.0。
+
+        命中类型 (5 类核心):
+        - NewsArticle / Article / Report / ScholarlyArticle (内容类)
+        - Organization / NewsMediaOrganization / WebSite / Person (实体类)
+
+        降级: 抓不到首页 / 解析失败 / 无 JSON-LD 都返 0.0 + debug log。
 
         Args:
             url: Source URL
 
         Returns:
-            Structured data score (0-0.1)
+            0.1 if has meaningful schema, else 0.0
         """
-        # In production, fetch and parse HTML to check for Schema.org
-        # For now, use heuristics based on domain
         domain = self.extract_domain(url)
+        if not domain:
+            return 0.0
 
-        # News sites and academic sites tend to have better structured data
-        news_domains = {
-            "nytimes.com",
-            "washingtonpost.com",
-            "bbc.com",
-            "reuters.com",
-            "apnews.com",
+        # 实例级缓存
+        if not hasattr(self, "_schema_cache"):
+            self._schema_cache: dict[str, float] = {}
+        if domain in self._schema_cache:
+            return self._schema_cache[domain]
+
+        target_types = {
+            "NewsArticle", "Article", "Report", "ScholarlyArticle",
+            "Organization", "NewsMediaOrganization", "WebSite", "Person",
         }
+        score = 0.0
+        try:
+            client = await self._get_http_client()
+            resp = await client.get(f"https://{domain}/", timeout=8.0)
+            if 200 <= resp.status_code < 300:
+                soup = BeautifulSoup(resp.text, "html.parser")
+                for tag in soup.find_all(
+                    "script", attrs={"type": "application/ld+json"}
+                ):
+                    raw = tag.string or tag.get_text() or ""
+                    if not raw.strip():
+                        continue
+                    try:
+                        payload = json.loads(raw)
+                    except (ValueError, TypeError):
+                        continue
+                    types_found = self._extract_jsonld_types(payload)
+                    if types_found & target_types:
+                        score = 0.1
+                        break
+        except httpx.HTTPError as e:
+            self._logger.debug(f"schema.org fetch failed for {domain}: {e}")
+        except Exception as e:
+            # bs4 / 其他意外 — 仍保持 evaluator 不崩
+            self._logger.warning(f"schema.org parse error for {domain}: {e}")
 
-        if domain in news_domains:
-            return 0.1
+        self._schema_cache[domain] = score
+        return score
 
-        # Educational domains
-        if domain.endswith(".edu"):
-            return 0.08
+    @staticmethod
+    def _extract_jsonld_types(payload: Any) -> set[str]:
+        """
+        递归提取 JSON-LD payload 里所有 @type 字符串。
 
-        return 0.0
+        JSON-LD 的 @type 可以是 str / list[str] / dict, 还可以通过
+        @graph 嵌套数组, 所以必须递归。
+
+        Args:
+            payload: 解析后的 JSON-LD dict / list / scalar
+
+        Returns:
+            所有 @type 的 set
+        """
+        types: set[str] = set()
+        if isinstance(payload, dict):
+            t = payload.get("@type")
+            if isinstance(t, str):
+                types.add(t)
+            elif isinstance(t, list):
+                types.update(x for x in t if isinstance(x, str))
+            for v in payload.values():
+                types.update(AuthorityEvaluator._extract_jsonld_types(v))
+        elif isinstance(payload, list):
+            for item in payload:
+                types.update(AuthorityEvaluator._extract_jsonld_types(item))
+        return types
 
     async def check_aggregate_patterns(self, url: str, content: str | None = None) -> bool:
         """

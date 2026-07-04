@@ -25,6 +25,7 @@ export default function Home() {
     queryKey: ['home-top20'],
     queryFn: () => {
       if (domains?.items?.length > 0) {
+        // 使用最近有数据的日期，或者不传日期（后端会返回最近的文章）
         return apiClient.articles.getTop20(domains.items[0].id)
       }
       return null
@@ -35,19 +36,19 @@ export default function Home() {
   const statCards = [
     {
       title: '领域数',
-      value: overview?.total_domains ?? '-',
+      value: overview?.stats?.total_domains ?? '-',
       icon: Globe,
       color: 'text-blue-600',
     },
     {
       title: '活跃信源',
-      value: overview?.total_sources ?? '-',
+      value: overview?.stats?.total_sources ?? '-',
       icon: Database,
       color: 'text-green-600',
     },
     {
       title: '今日文章',
-      value: overview?.today_articles ?? '-',
+      value: overview?.stats?.articles_last_24h ?? '-',
       icon: Newspaper,
       color: 'text-orange-600',
     },

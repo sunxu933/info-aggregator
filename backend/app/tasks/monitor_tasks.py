@@ -1,0 +1,414 @@
+"""
+Monitoring tasks for platform health checks.
+
+P0 #11 (2026-06-30): 四维监控指标.
+每个指标独立 task, 由 orchestrator (run_monitoring_task) 统一触发.
+出口: logger.warning (项目暂无外部通知基建, 后续可接钉钉/企微/webhook).
+
+指标:
+  1. 采集成功率 < 95%   — FetchTask 最近 24h 失败率
+  2. 队列堆积 > 1000     — Celery 队列积压 (Redis LLEN)
+  3. LLM 失败率 > 10%    — 文章 phase1/phase2 空分率
+  4. 信源失效率 > 20%    — Source 连续失败 >= 5
+"""
+
+import asyncio
+from datetime import datetime, timedelta
+from typing import Any
+
+from redis.asyncio import from_url
+from sqlalchemy import and_, func, select
+
+from app.core.config import settings
+from app.db.base import get_db_context
+from app.models.article import Article
+from app.models.fetch_task import FetchTask
+from app.models.source import Source
+from app.tasks.celery_app import celery_app
+from app.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+# 阈值常量
+FETCH_SUCCESS_THRESHOLD = 0.95        # 采集成功率 >= 95%
+QUEUE_BACKLOG_THRESHOLD = 1000         # 队列堆积 <= 1000
+LLM_FAILURE_THRESHOLD = 0.10           # LLM 失败率 <= 10%
+SOURCE_FAILURE_THRESHOLD = 0.20        # 信源失效率 <= 20%
+
+# Celery 已知队列
+CELERY_QUEUES = ["celery", "fetch", "scoring", "discovery"]
+
+
+# ---------------------------------------------------------------------------
+# 指标 1: 采集成功率
+# ---------------------------------------------------------------------------
+
+
+@celery_app.task(name="app.tasks.monitor_tasks.check_fetch_success_rate")
+def check_fetch_success_rate() -> dict[str, Any]:
+    """
+    检查过去 24h 的采集成功率.
+
+    查询 FetchTask 表, 按 status=failed 计数.
+    若成功率 < 95%, logger.warning.
+
+    Returns:
+        Dict with monitoring result
+    """
+    try:
+        return asyncio.run(_check_fetch_success_rate_async())
+    except Exception as e:
+        logger.error(f"check_fetch_success_rate failed: {e}", exc_info=True)
+        return {"metric": "fetch_success_rate", "alarm": False, "error": str(e)}
+
+
+async def _check_fetch_success_rate_async() -> dict[str, Any]:
+    """Async implementation."""
+    cutoff = datetime.utcnow() - timedelta(hours=24)
+
+    async with get_db_context() as db:
+        # Total tasks in last 24h
+        total_result = await db.execute(
+            select(func.count(FetchTask.id)).where(
+                FetchTask.created_at >= cutoff,
+                FetchTask.status.in_(["completed", "failed"]),
+            )
+        )
+        total = total_result.scalar() or 0
+
+        if total == 0:
+            logger.info("[monitor] fetch_success_rate: no tasks in last 24h")
+            return {"metric": "fetch_success_rate", "value": 1.0, "threshold": FETCH_SUCCESS_THRESHOLD, "alarm": False}
+
+        # Failed tasks
+        failed_result = await db.execute(
+            select(func.count(FetchTask.id)).where(
+                FetchTask.created_at >= cutoff,
+                FetchTask.status == "failed",
+            )
+        )
+        failed = failed_result.scalar() or 0
+
+        success_rate = (total - failed) / total
+        threshold = FETCH_SUCCESS_THRESHOLD
+        alarm = success_rate < threshold
+
+        if alarm:
+            logger.warning(
+                f"[MONITOR] 采集成功率 {success_rate:.1%} < {threshold:.0%} "
+                f"({failed}/{total} failed)"
+            )
+        else:
+            logger.info(
+                f"[monitor] fetch_success_rate: {success_rate:.1%} "
+                f"({failed}/{total} failed)"
+            )
+
+        return {
+            "metric": "fetch_success_rate",
+            "value": round(success_rate, 4),
+            "threshold": threshold,
+            "total_tasks": total,
+            "failed_tasks": failed,
+            "alarm": alarm,
+        }
+
+
+# ---------------------------------------------------------------------------
+# 指标 2: Celery 队列堆积
+# ---------------------------------------------------------------------------
+
+
+@celery_app.task(name="app.tasks.monitor_tasks.check_queue_backlog")
+def check_queue_backlog() -> dict[str, Any]:
+    """
+    检查 Celery 各队列积压大小.
+
+    用 Redis LLEN 查询每个已知队列的消息数.
+    任一队列 > 1000 则报警.
+
+    Returns:
+        Dict with monitoring result
+    """
+    try:
+        return asyncio.run(_check_queue_backlog_async())
+    except Exception as e:
+        logger.error(f"check_queue_backlog failed: {e}", exc_info=True)
+        return {"metric": "queue_backlog", "alarm": False, "error": str(e)}
+
+
+async def _check_queue_backlog_async() -> dict[str, Any]:
+    """Async implementation using Redis LLEN."""
+    redis_client = from_url(settings.redis_url, decode_responses=True)
+    try:
+        queue_sizes: dict[str, int] = {}
+        alarm = False
+        max_size = 0
+        worst_queue = ""
+
+        for q in CELERY_QUEUES:
+            # Celery uses two key patterns for queues:
+            #   celery (default): unacked + reserved
+            #   named queues:     <name> (list)
+            try:
+                size = await redis_client.llen(q)
+                queue_sizes[q] = size
+                if size > max_size:
+                    max_size = size
+                    worst_queue = q
+                if size > QUEUE_BACKLOG_THRESHOLD:
+                    alarm = True
+            except Exception as e:
+                queue_sizes[q] = -1
+                logger.debug(f"[monitor] Redis LLEN {q} failed: {e}")
+
+        if alarm:
+            logger.warning(
+                f"[MONITOR] Celery 队列堆积: {worst_queue}={max_size}, "
+                f"阈值={QUEUE_BACKLOG_THRESHOLD}. 队列状态: {queue_sizes}"
+            )
+        else:
+            logger.info(f"[monitor] queue backlog: {queue_sizes}")
+
+        return {
+            "metric": "queue_backlog",
+            "queues": queue_sizes,
+            "max_queue": worst_queue,
+            "max_size": max_size,
+            "threshold": QUEUE_BACKLOG_THRESHOLD,
+            "alarm": alarm,
+        }
+    finally:
+        try:
+            await redis_client.close()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# 指标 3: LLM 评分失败率
+# ---------------------------------------------------------------------------
+
+
+@celery_app.task(name="app.tasks.monitor_tasks.check_llm_failure_rate")
+def check_llm_failure_rate() -> dict[str, Any]:
+    """
+    检查 LLM 自动评分失败率.
+
+    查询过去 24h 已处理的文章 (processing_status != 'pending').
+    若 final_score 为空的文章比例 > 10% 则报警.
+    这间接反映 LLM 评分/embedding 环节的失败率.
+
+    Returns:
+        Dict with monitoring result
+    """
+    try:
+        return asyncio.run(_check_llm_failure_rate_async())
+    except Exception as e:
+        logger.error(f"check_llm_failure_rate failed: {e}", exc_info=True)
+        return {"metric": "llm_failure_rate", "alarm": False, "error": str(e)}
+
+
+async def _check_llm_failure_rate_async() -> dict[str, Any]:
+    """Async implementation."""
+    cutoff = datetime.utcnow() - timedelta(hours=24)
+
+    async with get_db_context() as db:
+        # Total processed articles in last 24h
+        total_result = await db.execute(
+            select(func.count(Article.id)).where(
+                Article.fetched_at >= cutoff,
+                Article.processing_status != "pending",
+            )
+        )
+        total = total_result.scalar() or 0
+
+        if total == 0:
+            logger.info("[monitor] llm_failure_rate: no processed articles in last 24h")
+            return {"metric": "llm_failure_rate", "value": 0.0, "threshold": LLM_FAILURE_THRESHOLD, "alarm": False}
+
+        # Articles where all scoring is None (scoring failed entirely)
+        failed_result = await db.execute(
+            select(func.count(Article.id)).where(
+                Article.fetched_at >= cutoff,
+                Article.processing_status != "pending",
+                Article.p1_raw_score.is_(None),
+                Article.p2_raw_score.is_(None),
+                Article.final_rank_score.is_(None),
+            )
+        )
+        failed = failed_result.scalar() or 0
+
+        failure_rate = failed / total
+        threshold = LLM_FAILURE_THRESHOLD
+        alarm = failure_rate > threshold
+
+        if alarm:
+            logger.warning(
+                f"[MONITOR] LLM 失败率 {failure_rate:.1%} > {threshold:.0%} "
+                f"({failed}/{total} 文章全维度评分空白)"
+            )
+        else:
+            logger.info(
+                f"[monitor] llm_failure_rate: {failure_rate:.1%} "
+                f"({failed}/{total} failed)"
+            )
+
+        return {
+            "metric": "llm_failure_rate",
+            "value": round(failure_rate, 4),
+            "threshold": threshold,
+            "total_articles": total,
+            "failed_articles": failed,
+            "alarm": alarm,
+        }
+
+
+# ---------------------------------------------------------------------------
+# 指标 4: 信源失效率
+# ---------------------------------------------------------------------------
+
+
+@celery_app.task(name="app.tasks.monitor_tasks.check_source_failure_rate")
+def check_source_failure_rate() -> dict[str, Any]:
+    """
+    检查活跃信源的失效率.
+
+    活跃信源 (is_active=True) 中 consecutives_failures >= 5 的比例.
+    若 > 20% 则报警.
+
+    Returns:
+        Dict with monitoring result
+    """
+    try:
+        return asyncio.run(_check_source_failure_rate_async())
+    except Exception as e:
+        logger.error(f"check_source_failure_rate failed: {e}", exc_info=True)
+        return {"metric": "source_failure_rate", "alarm": False, "error": str(e)}
+
+
+async def _check_source_failure_rate_async() -> dict[str, Any]:
+    """Async implementation."""
+    async with get_db_context() as db:
+        # Total active sources
+        total_result = await db.execute(
+            select(func.count(Source.id)).where(
+                Source.is_active == True,
+            )
+        )
+        total = total_result.scalar() or 0
+
+        if total == 0:
+            logger.info("[monitor] source_failure_rate: no active sources")
+            return {"metric": "source_failure_rate", "value": 0.0, "threshold": SOURCE_FAILURE_THRESHOLD, "alarm": False}
+
+        # Failed sources (consecutive_failures >= 5 or never crawled)
+        failed_result = await db.execute(
+            select(func.count(Source.id)).where(
+                Source.is_active == True,
+                Source.consecutive_failures >= 5,
+            )
+        )
+        failed = failed_result.scalar() or 0
+
+        # Also count sources that have never been crawled
+        never_crawled_result = await db.execute(
+            select(func.count(Source.id)).where(
+                Source.is_active == True,
+                Source.last_crawl_at.is_(None),
+            )
+        )
+        never_crawled = never_crawled_result.scalar() or 0
+
+        failure_rate = (failed + never_crawled) / total
+        threshold = SOURCE_FAILURE_THRESHOLD
+        alarm = failure_rate > threshold
+
+        if alarm:
+            logger.warning(
+                f"[MONITOR] 信源失效率 {failure_rate:.1%} > {threshold:.0%}: "
+                f"{failed} 连续失败 + {never_crawled} 从未爬取 / {total} 总数"
+            )
+        else:
+            logger.info(
+                f"[monitor] source_failure_rate: {failure_rate:.1%} "
+                f"({failed} consec_fail, {never_crawled} never_crawled / {total})"
+            )
+
+        return {
+            "metric": "source_failure_rate",
+            "value": round(failure_rate, 4),
+            "threshold": threshold,
+            "total_sources": total,
+            "failed_sources": failed,
+            "never_crawled": never_crawled,
+            "alarm": alarm,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Orchestrator: 统一触发所有监控检查
+# ---------------------------------------------------------------------------
+
+
+@celery_app.task(name="app.tasks.monitor_tasks.run_monitoring")
+def run_monitoring() -> dict[str, Any]:
+    """
+    运行完整的监控检查 (4 项指标).
+    由 Celery Beat 按周期调度 (当前: 每小时).
+    若任一指标触发告警, 汇总日志.
+
+    Returns:
+        Dict with all monitoring results
+    """
+    logger.info("[monitor] Running full monitoring check...")
+
+    results: dict[str, Any] = {}
+    alarm_count = 0
+
+    # 依次执行 4 项检查
+    check_tasks = [
+        ("fetch_success_rate", check_fetch_success_rate),
+        ("queue_backlog", check_queue_backlog),
+        ("llm_failure_rate", check_llm_failure_rate),
+        ("source_failure_rate", check_source_failure_rate),
+    ]
+
+    for name, task in check_tasks:
+        try:
+            result = task()
+            results[name] = result
+            if result.get("alarm"):
+                alarm_count += 1
+        except Exception as e:
+            logger.error(f"[monitor] {name} check failed: {e}")
+            results[name] = {"alarm": False, "error": str(e)}
+
+    if alarm_count > 0:
+        logger.warning(
+            f"[MONITOR] 共 {alarm_count}/{len(check_tasks)} 项指标触发告警. "
+            f"详情: fetch_success={results.get('fetch_success_rate', {}).get('alarm')}, "
+            f"queue={results.get('queue_backlog', {}).get('alarm')}, "
+            f"llm={results.get('llm_failure_rate', {}).get('alarm')}, "
+            f"source={results.get('source_failure_rate', {}).get('alarm')}"
+        )
+    else:
+        logger.info(
+            f"[monitor] 全 {len(check_tasks)} 项指标正常"
+        )
+
+    return {
+        "success": True,
+        "alarm_count": alarm_count,
+        "total_checks": len(check_tasks),
+        "results": results,
+    }
+
+
+__all__ = [
+    "check_fetch_success_rate",
+    "check_queue_backlog",
+    "check_llm_failure_rate",
+    "check_source_failure_rate",
+    "run_monitoring",
+]

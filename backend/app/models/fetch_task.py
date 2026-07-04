@@ -47,11 +47,17 @@ class FetchTask(Base, IntegerIDMixin, TimestampMixin):
 
     __tablename__ = "fetch_tasks"
 
-    # Foreign key
+    # Foreign keys
     source_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("sources.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    # 遗漏修复 (2026-06-30): GET /api/v1/tasks?domain_id=N 需要 domain_id 列
+    domain_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("domains.id", ondelete="SET NULL"),
+        nullable=True,
     )
 
     # Task configuration

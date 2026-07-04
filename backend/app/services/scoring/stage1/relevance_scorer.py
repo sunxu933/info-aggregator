@@ -8,7 +8,7 @@ to determine how relevant an article is to a specific knowledge domain.
 
 import numpy as np
 
-from app.services.embedding import get_embedding
+from app.services.embedding import get_embedding_service
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -28,7 +28,7 @@ class RelevanceScorer:
         Args:
             embedding_service: 可选的嵌入服务实例，如果不提供则使用默认单例
         """
-        self.embedding = embedding_service or get_embedding()
+        self.embedding = embedding_service or get_embedding_service()
         self._domain_centroids: dict[int, np.ndarray] = {}
 
     async def calculate_relevance(
