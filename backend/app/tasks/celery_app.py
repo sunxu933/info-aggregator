@@ -75,6 +75,12 @@ celery_app.conf.update(
     # Time settings
     timezone="Asia/Shanghai",
     enable_utc=True,
+    # Broker reconnect: WSL2 localhost forwarding to redis drops
+    # momentarily when the distro idles; celery's default 20-retry limit
+    # exhausts during the blip and beat raises SchedulingError. Unlimited
+    # retries let beat/worker survive transient connection loss.
+    broker_connection_retry_on_startup=True,
+    broker_connection_max_retries=None,
     # Task tracking
     task_track_started=True,
     task_time_limit=30 * 60,  # 30 minutes
