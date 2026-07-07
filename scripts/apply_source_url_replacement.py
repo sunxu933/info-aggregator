@@ -1,5 +1,5 @@
 """
-Apply source URL replacements per 旭哥's decision.
+Apply source URL replacements per project decision.
 Uses raw asyncpg to ensure audit trail in discovery_metadata.
 
 Changes:

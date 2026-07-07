@@ -29,7 +29,7 @@ export default function DomainsPage() {
     [domains, editingId],
   )
 
-  // 领域删除：硬执行，后端若发现领域下还有信源会返 400，弹 toast 给旭哥看
+  // 领域删除：硬执行，后端若发现领域下还有信源会返 400，弹 toast 提示
   const deleteMutation = useMutation({
     mutationFn: (id: number) => apiClient.domains.delete(id),
     onSuccess: (_data, id) => {

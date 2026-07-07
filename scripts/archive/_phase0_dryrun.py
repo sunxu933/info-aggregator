@@ -124,7 +124,7 @@ async def main():
         for host, count in sorted(host_count.items(), key=lambda x: -x[1]):
             print(f"  {count:>3}  {host}")
 
-        # 保留的 source hostname Top (让旭哥确认剩下的真的是资讯源)
+        # 保留的 source hostname Top (待确认剩下的真的是资讯源)
         print(f"\n=== 保留的 source hostname Top (44 个) ===")
         keep_host_count = {}
         for source in clean:

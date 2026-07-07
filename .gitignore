@@ -131,7 +131,7 @@ playwright-report/
 test-results/
 playwright/.cache/
 
-# D 类一次性脚本/批处理 (2026-06-30 旭哥拍板加 .gitignore)
+# D 类一次性脚本/批处理 (2026-06-30 决定加 .gitignore)
 _start_backend.bat
 _start_backend.py
 _start_frontend.py

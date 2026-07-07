@@ -1,4 +1,4 @@
-# 11 个 active source 列表页候选清单（旭哥拍板）
+# 11 个 active source 列表页候选清单（已定）
 
 **诊断基础**：domain_id=1 (PropTech) 当前 12 个 active source 中 11 个 URL 是单文章，永远 0 新增。
 **目标**：把单文章 URL 换成真列表/栏目/blog 根，让 fetch 任务能持续发现新文。
@@ -19,7 +19,7 @@
 
 **这 8 个 source 直接 UPDATE `url` 字段 + discovery_metadata 备份旧 url + status='validating' 即可**。
 
-## ⚠️ 3 个复杂情况（旭哥决策）
+## ⚠️ 3 个复杂情况（待决策）
 
 ### id=49 Autodesk BIM 360 Archives
 - 当前 URL：`https://apps.autodesk.com/bim360/zh-cn/detail/index?id=730039650390784`（单产品详情）

@@ -1,7 +1,7 @@
 """
 Phase 0 实际执行：PropTech 软删 160 个 source。
 
-旭哥指定保留 12 个（10 个品牌），其余 160 个软删。
+指定保留 12 个（10 个品牌），其余 160 个软删。
 - is_active = False
 - error_message = '[Phase 0 quarantine 2026-07-01: <reason>]'
 - 不删行（保留审计痕迹）
@@ -18,7 +18,7 @@ from sqlalchemy import select, update, func
 from app.db.base import async_session_maker
 from app.models import Source, Domain
 
-# ===== 旭哥指定保留的 12 个 source ID（10 个品牌）=====
+# ===== 指定保留的 12 个 source ID（10 个品牌）=====
 KEEP_IDS = {
     49: 'Autodesk BIM360 Archives',
     60: '住建部 mohurd.gov.cn',
@@ -34,7 +34,7 @@ KEEP_IDS = {
     196: '合志互联 物联网',
 }
 
-# 旭哥已下结论，不做二次 dry-run，直接执行。
+# 已下结论，不做二次 dry-run，直接执行。
 # 留个 --dry-run 开关以防意外。
 import sys
 DRY_RUN = '--execute' not in sys.argv
@@ -113,7 +113,7 @@ async def main():
         all_sources = rows.scalars().all()
         print(f'\n实际取出 {len(all_sources)} 个 PropTech source')
 
-        # 分流 — 旭哥意图：不在 KEEP_IDS 的全部软删
+        # 分流 — 意图：不在 KEEP_IDS 的全部软删
         # reason 优先级: 1) hostname 黑名单 2) URL pattern 黑名单 3) manual_quarantine
         to_quarantine = []  # (source, reason_type, detail)
         keep_list = []
@@ -123,11 +123,11 @@ async def main():
             else:
                 rt, det = classify_reason(src.url)
                 if rt == 'unknown':
-                    rt, det = ('manual', '不在旭哥保留清单')
+                    rt, det = ('manual', '不在保留清单')
                 to_quarantine.append((src, rt, det))
 
         print(f'\n  待软删: {len(to_quarantine)} 个')
-        print(f'  保留:   {len(keep_list)} 个 (含 {len(KEEP_IDS)} 个旭哥指定 + 0 个边界)')
+        print(f'  保留:   {len(keep_list)} 个 (含 {len(KEEP_IDS)} 个指定 + 0 个边界)')
 
         # 展示保留明细（10 行）
         print(f'\n=== 保留清单 ({len(keep_list)} 个) ===')

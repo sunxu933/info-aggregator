@@ -1,5 +1,5 @@
 """
-Phase 1 (D-class): 给 12 个旭哥保留的 source 跑 AuthorityEvaluator, 填 4 个字段,
+Phase 1 (D-class): 给 12 个保留的 source 跑 AuthorityEvaluator, 填 4 个字段,
 并把 status 改为 'whitelisted'。
 
 设计:
@@ -8,7 +8,7 @@ Phase 1 (D-class): 给 12 个旭哥保留的 source 跑 AuthorityEvaluator, 填 
     1. authority_score       (0-100)
     2. authority_samples     (++)
     3. authority_confidence  (0-1, 累计递增)
-    4. status = 'whitelisted' (代替 is_whitelisted 字段 — 旭哥拍板, 零迁移)
+    4. status = 'whitelisted' (代替 is_whitelisted 字段 — 决定, 零迁移)
 - 审计: discovery_metadata.phase1_authority 记录执行时间 + evaluator 版本
 - 4 字段写入后, 再 commit + flush
 - 任何一 source 失败, log error 但不中断其他 source
@@ -43,7 +43,7 @@ AuthorityEvaluator = _ae_mod.AuthorityEvaluator
 
 logger = get_logger(__name__)
 
-# 12 个旭哥保留的 source (Phase 0 留下来的, 10 个品牌)
+# 12 个保留的 source (Phase 0 留下来的, 10 个品牌)
 KEEP_IDS = [49, 60, 102, 109, 119, 126, 140, 178, 181, 187, 188, 196]
 
 DRY_RUN = "--execute" not in sys.argv

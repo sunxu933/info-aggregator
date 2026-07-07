@@ -34,7 +34,7 @@ logger = get_logger(__name__)
 
 # Trusted seed sources whitelist
 # - 16 international trusted media + universities (original)
-# - 11 China domain roots (Phase 1, 2026-07-01: 旭哥 keep list, 10 brands)
+# - 11 China domain roots (Phase 1, 2026-07-01: keep list, 10 brands)
 #   autodesk.com, mohurd.gov.cn, szu.edu.cn, iot-cas.com, home-touch.cn,
 #   ugreen.cn, berkeley.edu, glodon.com, tsinghua.edu.cn, pwc.co.uk, hezhihulian.com
 SEED_WHITELIST = {
