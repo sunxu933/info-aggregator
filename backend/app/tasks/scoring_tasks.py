@@ -1162,6 +1162,7 @@ async def _generate_top20_async(domain_id: int, date: str | None) -> dict[str, A
                     Article.fetched_at >= date_start,
                     Article.fetched_at < date_end,
                     Article.final_rank_score.is_not(None),
+                    Article.hidden_by_feedback.is_not(True),
                     Article.is_duplicate == False,  # noqa: E712
                     Article.is_deleted == False,  # noqa: E712
                 )

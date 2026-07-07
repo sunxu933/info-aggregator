@@ -212,6 +212,7 @@ async def get_global_top20(
     # Build base conditions
     base_conditions = [
         Article.final_rank_score.is_not(None),
+        Article.hidden_by_feedback.is_not(True),
         date_condition,
         Article.is_duplicate.is_not(True),
     ]
@@ -311,6 +312,7 @@ async def get_top20(
             and_(
                 Article.domain_id == domain_id,
                 Article.final_rank_score.is_not(None),
+                Article.hidden_by_feedback.is_not(True),
                 date_condition,
                 Article.is_duplicate.is_not(True),
             )

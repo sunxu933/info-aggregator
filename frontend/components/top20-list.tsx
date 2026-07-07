@@ -1,6 +1,6 @@
 'use client'
 
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArticleCard } from './article-card'
 import { Card, CardContent } from '@/components/ui/card'
 import { RefreshCw } from 'lucide-react'
@@ -16,6 +16,7 @@ interface Top20ListProps {
 
 export function Top20List({ domainId, date }: Top20ListProps) {
   const { toast } = useToast()
+  const queryClient = useQueryClient()
   const { data: top20, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['top20', domainId, date],
     queryFn: () => apiClient.articles.getTop20(domainId, date),
@@ -85,16 +86,27 @@ export function Top20List({ domainId, date }: Top20ListProps) {
               onSubmit={async (feedback) => {
                 const id = article.article_id || article.id
                 try {
-                  await apiClient.feedback.submit({
+                  const res = await apiClient.feedback.submit({
                     article_id: id,
                     relevance_score: feedback.relevance_score,
                     quality_score: feedback.relevance_score,
                     notes: feedback.notes,
                   })
                   toast({ title: '反馈已提交', description: '感谢您的评分！' })
+
+                  // 负反馈:后端已隐藏该文章 → 失效 Top20 查询触发重排(原 #21 补位)
+                  if (res.hidden_from_top20) {
+                    await queryClient.invalidateQueries({
+                      queryKey: ['top20', domainId, date],
+                    })
+                  }
                 } catch (err: any) {
-                  toast({ title: '提交失败', description: err?.message || '请稍后重试', variant: 'destructive' })
-                  throw err // 让 FeedbackForm 内部 catch 也捕获到
+                  toast({
+                    title: '提交失败',
+                    description: err?.message || '请稍后重试',
+                    variant: 'destructive',
+                  })
+                  throw err
                 }
               }}
             />

@@ -1,47 +1,59 @@
 'use client'
 
 import { useState } from 'react'
-import { Button } from '@/components/ui/button'
+import { ThumbsDown, ThumbsUp, Ban, CheckCircle2 } from 'lucide-react'
 import { Textarea } from '@/components/ui/textarea'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { CheckCircle2 } from 'lucide-react'
 
 interface FeedbackFormProps {
   articleId?: number
-  onSubmit?: (feedback: { relevance_score: number; notes?: string }) => void
+  onSubmit?: (feedback: { relevance_score: number; notes?: string }) => Promise<void> | void
 }
 
-export function FeedbackForm({ articleId, onSubmit }: FeedbackFormProps) {
-  const [score, setScore] = useState(0)
+const QUICK_ACTIONS = [
+  {
+    value: 1,
+    label: '差',
+    Icon: ThumbsDown,
+    aria: '差评,从 Top20 移除该文章',
+    hoverClass: 'hover:text-red-600 hover:bg-red-50',
+  },
+  {
+    value: 2,
+    label: '不相关',
+    Icon: Ban,
+    aria: '不相关,从 Top20 移除该文章',
+    hoverClass: 'hover:text-orange-600 hover:bg-orange-50',
+  },
+  {
+    value: 5,
+    label: '好',
+    Icon: ThumbsUp,
+    aria: '好评',
+    hoverClass: 'hover:text-green-600 hover:bg-green-50',
+  },
+] as const
+
+export function FeedbackForm({ articleId: _articleId, onSubmit }: FeedbackFormProps) {
   const [notes, setNotes] = useState('')
+  const [showNotes, setShowNotes] = useState(false)
   const [submitted, setSubmitted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
-  const scores = [
-    { value: 1, label: '差', color: 'bg-red-500 hover:bg-red-600' },
-    { value: 2, label: '较差', color: 'bg-orange-500 hover:bg-orange-600' },
-    { value: 3, label: '一般', color: 'bg-yellow-500 hover:bg-yellow-600' },
-    { value: 4, label: '良好', color: 'bg-blue-500 hover:bg-blue-600' },
-    { value: 5, label: '优秀', color: 'bg-green-500 hover:bg-green-600' },
-  ]
-
-  const handleSubmit = async () => {
-    if (score === 0) return
-
+  const handleQuick = async (value: number) => {
+    if (submitting) return
     setSubmitting(true)
     try {
       if (onSubmit) {
-        await onSubmit({ relevance_score: score, notes: notes || undefined })
+        await onSubmit({ relevance_score: value, notes: notes || undefined })
       }
       setSubmitted(true)
-      // 重置表单
       setTimeout(() => {
         setSubmitted(false)
-        setScore(0)
         setNotes('')
+        setShowNotes(false)
       }, 3000)
-    } catch (error) {
-      console.error('提交反馈失败:', error)
+    } catch {
+      // 父组件已弹 toast;此处保持表单可用
     } finally {
       setSubmitting(false)
     }
@@ -49,57 +61,54 @@ export function FeedbackForm({ articleId, onSubmit }: FeedbackFormProps) {
 
   if (submitted) {
     return (
-      <div className="flex items-center gap-2 text-green-600 py-2">
-        <CheckCircle2 className="h-4 w-4" />
-        <span className="text-sm">感谢您的反馈！</span>
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground py-1">
+        <CheckCircle2 className="h-3.5 w-3.5 text-green-600" />
+        <span>已记录</span>
       </div>
     )
   }
 
   return (
-    <Card className="mt-4">
-      <CardHeader className="pb-3">
-        <CardTitle className="text-sm">评分反馈</CardTitle>
-        <CardDescription className="text-xs">
-          请对这篇文章的质量进行评分
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="flex gap-2">
-          {scores.map((s) => (
-            <button
-              key={s.value}
-              onClick={() => setScore(s.value)}
-              className={`
-                flex-1 py-2 px-3 rounded-lg text-sm font-medium transition-colors
-                ${score === s.value
-                  ? `${s.color} text-white`
-                  : 'bg-muted text-muted-foreground hover:bg-muted/80'
-                }
-              `}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
-
-        <Textarea
-          placeholder="可选：填写您的意见或建议..."
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          rows={2}
-          className="text-sm"
-        />
-
-        <Button
-          onClick={handleSubmit}
-          disabled={score === 0 || submitting}
-          size="sm"
-          className="w-full"
+    <div className="flex flex-wrap items-center gap-1 py-1">
+      {QUICK_ACTIONS.map(({ value, label, Icon, aria, hoverClass }) => (
+        <button
+          key={value}
+          type="button"
+          onClick={() => handleQuick(value)}
+          disabled={submitting}
+          aria-label={aria}
+          className={`
+            inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs
+            text-muted-foreground transition-colors
+            disabled:opacity-50 disabled:cursor-not-allowed
+            ${hoverClass}
+          `}
         >
-          {submitting ? '提交中...' : '提交反馈'}
-        </Button>
-      </CardContent>
-    </Card>
+          <Icon className="h-3.5 w-3.5" />
+          <span>{label}</span>
+        </button>
+      ))}
+
+      <button
+        type="button"
+        onClick={() => setShowNotes(v => !v)}
+        className="ml-1 px-1.5 py-1 text-xs text-muted-foreground/70 underline-offset-2 hover:underline"
+        aria-expanded={showNotes}
+      >
+        {showNotes ? '收起' : '备注'}
+      </button>
+
+      {showNotes && (
+        <div className="w-full mt-1 flex items-start gap-2">
+          <Textarea
+            placeholder="想补充几句?(选上面的评分按钮提交)"
+            value={notes}
+            onChange={e => setNotes(e.target.value)}
+            rows={2}
+            className="text-xs flex-1"
+          />
+        </div>
+      )}
+    </div>
   )
 }

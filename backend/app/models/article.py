@@ -243,6 +243,13 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
     is_duplicate: Mapped[bool] = mapped_column(Boolean, default=False)
     is_top20: Mapped[bool] = mapped_column(Boolean, default=False)
     daily_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Negative user feedback hides this article from Top20 (score <= 2)
+    hidden_by_feedback: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+        comment="True if a negative feedback (score<=2) hid this from Top20",
+    )
     duplicate_of: Mapped[int | None] = mapped_column(
         BigInteger,
         ForeignKey("articles.id", ondelete="SET NULL"),

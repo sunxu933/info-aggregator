@@ -1743,3 +1743,211 @@ class TestGetFeedbackStatsAvgAndDistribution:
         data = response.json()
         assert data["domain_id"] == domain.id
         assert data["date"] == "2025-07-20"
+
+
+# ---------------------------------------------------------------------------
+# Negative feedback hides article from Top20 (hidden_by_feedback flag)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+class TestSubmitFeedbackHidesArticle:
+    """Negative relevance_score (<=2) hides the article from Top20."""
+
+    async def test_negative_feedback_hides_article(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """score=1 sets hidden_by_feedback=True, clears is_top20/daily_rank."""
+        domain = _seed_domain(db_session, "HideDomain")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = _seed_source(db_session, domain.id)
+        db_session.add(source)
+        await db_session.flush()
+
+        article = Article(
+            source_id=source.id,
+            domain_id=domain.id,
+            title="WillBeHidden",
+            url="https://example.com/a/will-be-hidden",
+            final_rank_score=0.9,
+            is_top20=True,
+            daily_rank=3,
+        )
+        db_session.add(article)
+        await db_session.commit()
+
+        response = await client.post(
+            "/api/v1/feedback/",
+            json={
+                "article_id": article.id,
+                "relevance_score": 1,
+                "quality_score": 1,
+            },
+        )
+        assert response.status_code == 201
+        assert response.json()["hidden_from_top20"] is True
+
+        await db_session.refresh(article)
+        assert article.hidden_by_feedback is True
+        assert article.is_top20 is False
+        assert article.daily_rank is None
+
+    async def test_irrelevant_feedback_hides_article(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """score=2 ('不相关') also hides the article."""
+        domain = _seed_domain(db_session, "HideDomain2")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = _seed_source(db_session, domain.id)
+        db_session.add(source)
+        await db_session.flush()
+
+        article = Article(
+            source_id=source.id,
+            domain_id=domain.id,
+            title="Irrelevant",
+            url="https://example.com/a/irrelevant",
+            final_rank_score=0.8,
+            is_top20=True,
+            daily_rank=5,
+        )
+        db_session.add(article)
+        await db_session.commit()
+
+        response = await client.post(
+            "/api/v1/feedback/",
+            json={
+                "article_id": article.id,
+                "relevance_score": 2,
+                "quality_score": 2,
+            },
+        )
+        assert response.status_code == 201
+        assert response.json()["hidden_from_top20"] is True
+
+        await db_session.refresh(article)
+        assert article.hidden_by_feedback is True
+
+    async def test_neutral_feedback_does_not_hide(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """score=3 ('一般') does NOT hide; Top20 state preserved."""
+        domain = _seed_domain(db_session, "NeutralDomain")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = _seed_source(db_session, domain.id)
+        db_session.add(source)
+        await db_session.flush()
+
+        article = Article(
+            source_id=source.id,
+            domain_id=domain.id,
+            title="Neutral",
+            url="https://example.com/a/neutral",
+            final_rank_score=0.7,
+            is_top20=True,
+            daily_rank=7,
+        )
+        db_session.add(article)
+        await db_session.commit()
+
+        response = await client.post(
+            "/api/v1/feedback/",
+            json={
+                "article_id": article.id,
+                "relevance_score": 3,
+                "quality_score": 3,
+            },
+        )
+        assert response.status_code == 201
+        assert response.json()["hidden_from_top20"] is False
+
+        await db_session.refresh(article)
+        assert article.hidden_by_feedback is False
+        assert article.is_top20 is True
+        assert article.daily_rank == 7
+
+    async def test_positive_feedback_does_not_hide(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """score=5 ('好') does NOT hide; Top20 state preserved."""
+        domain = _seed_domain(db_session, "PositiveDomain")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = _seed_source(db_session, domain.id)
+        db_session.add(source)
+        await db_session.flush()
+
+        article = Article(
+            source_id=source.id,
+            domain_id=domain.id,
+            title="Positive",
+            url="https://example.com/a/positive",
+            final_rank_score=0.95,
+            is_top20=True,
+            daily_rank=1,
+        )
+        db_session.add(article)
+        await db_session.commit()
+
+        response = await client.post(
+            "/api/v1/feedback/",
+            json={
+                "article_id": article.id,
+                "relevance_score": 5,
+                "quality_score": 5,
+                "notes": "great",
+            },
+        )
+        assert response.status_code == 201
+        assert response.json()["hidden_from_top20"] is False
+
+        await db_session.refresh(article)
+        assert article.hidden_by_feedback is False
+        assert article.is_top20 is True
+        assert article.daily_rank == 1
+
+    async def test_repeated_negative_feedback_idempotent(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """Two negative submissions don't error; field stays True."""
+        domain = _seed_domain(db_session, "IdempotentDomain")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = _seed_source(db_session, domain.id)
+        db_session.add(source)
+        await db_session.flush()
+
+        article = Article(
+            source_id=source.id,
+            domain_id=domain.id,
+            title="Repeat",
+            url="https://example.com/a/repeat",
+            final_rank_score=0.6,
+            is_top20=True,
+            daily_rank=10,
+        )
+        db_session.add(article)
+        await db_session.commit()
+
+        for _ in range(2):
+            response = await client.post(
+                "/api/v1/feedback/",
+                json={
+                    "article_id": article.id,
+                    "relevance_score": 1,
+                    "quality_score": 1,
+                },
+            )
+            assert response.status_code == 201
+            assert response.json()["hidden_from_top20"] is True
+
+        await db_session.refresh(article)
+        assert article.hidden_by_feedback is True

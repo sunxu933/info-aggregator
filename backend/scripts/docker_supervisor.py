@@ -40,6 +40,9 @@ WSL_DOCKER = ["wsl", "-d", "Ubuntu", "/usr/bin/docker"]
 WSL_TIMEOUT_PS = 30       # docker ps
 WSL_TIMEOUT_START = 60    # docker start
 
+# 防止 wsl.exe 每次调用都弹出黑色命令行窗口
+CREATE_NO_WINDOW = 0x08000000
+
 
 def log(msg: str) -> None:
     """写一行带时间戳的日志到 LOG_FILE，同时 stdout (前台模式可见)。"""
@@ -62,6 +65,7 @@ def list_running_containers() -> set[str]:
             capture_output=True,
             text=True,
             timeout=WSL_TIMEOUT_PS,
+            creationflags=CREATE_NO_WINDOW,
         )
         if result.returncode != 0:
             log(f"docker ps 失败 (rc={result.returncode}): {result.stderr.strip()[:200]}")
@@ -83,6 +87,7 @@ def container_exists(name: str) -> bool:
             capture_output=True,
             text=True,
             timeout=WSL_TIMEOUT_PS,
+            creationflags=CREATE_NO_WINDOW,
         )
         return name in result.stdout
     except subprocess.TimeoutExpired:
@@ -101,6 +106,7 @@ def start_container(name: str) -> bool:
             capture_output=True,
             text=True,
             timeout=WSL_TIMEOUT_START,
+            creationflags=CREATE_NO_WINDOW,
         )
         if result.returncode == 0:
             log(f"✓ {name} 已拉起: {result.stdout.strip()}")

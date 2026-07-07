@@ -2088,6 +2088,133 @@ class TestGetTop20FullEndpoint:
         assert data["total_articles"] == 2
 
     @pytest.mark.asyncio
+    async def test_top20_excludes_hidden_by_feedback(
+        self, db_session: AsyncSession, client: AsyncClient
+    ):
+        """Articles with hidden_by_feedback=True are excluded from Top20."""
+        domain = Domain(name="Top20Hidden", description="Hidden feedback test")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = Source(
+            name="Top20HiddenSrc",
+            url="https://top20hidden.com",
+            source_type="rss",
+            domain_id=domain.id,
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        today = datetime.now(UTC).replace(tzinfo=None).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        today_str = today.strftime("%Y-%m-%d")
+
+        high = Article(
+            source_id=source.id,
+            domain_id=domain.id,
+            title="HighScore",
+            url="https://top20hidden.com/high",
+            fetched_at=today + timedelta(hours=1),
+            processing_status="completed",
+            final_rank_score=0.90,
+            final_rank_percentile=99.0,
+            hidden_by_feedback=False,
+        )
+        hidden = Article(
+            source_id=source.id,
+            domain_id=domain.id,
+            title="HiddenByFeedback",
+            url="https://top20hidden.com/hidden",
+            fetched_at=today + timedelta(hours=2),
+            processing_status="completed",
+            final_rank_score=0.85,
+            final_rank_percentile=95.0,
+            hidden_by_feedback=True,
+        )
+        low = Article(
+            source_id=source.id,
+            domain_id=domain.id,
+            title="LowScore",
+            url="https://top20hidden.com/low",
+            fetched_at=today + timedelta(hours=3),
+            processing_status="completed",
+            final_rank_score=0.70,
+            final_rank_percentile=80.0,
+            hidden_by_feedback=False,
+        )
+        db_session.add_all([high, hidden, low])
+        await db_session.commit()
+
+        response = await client.get(
+            f"/api/v1/articles/top20/{domain.id}?score_date={today_str}"
+        )
+        assert response.status_code == 200
+        data = response.json()
+
+        titles = [item["title"] for item in data["items"]]
+        assert "HiddenByFeedback" not in titles
+        assert "HighScore" in titles
+        assert "LowScore" in titles
+
+    @pytest.mark.asyncio
+    async def test_top20_hidden_promotes_21st_into_top20(
+        self, db_session: AsyncSession, client: AsyncClient
+    ):
+        """Hiding a Top20 article promotes the former #21 into the Top20 list."""
+        domain = Domain(name="Top20Promote", description="Promote 21st test")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = Source(
+            name="Top20PromoteSrc",
+            url="https://top20promote.com",
+            source_type="rss",
+            domain_id=domain.id,
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        today = datetime.now(UTC).replace(tzinfo=None).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        today_str = today.strftime("%Y-%m-%d")
+
+        # 21 scored articles; article k has score 0.90 - k*0.01 (so k=0 is highest).
+        # Mark article #4 (rank 5 by score) as hidden_by_feedback.
+        articles = []
+        for k in range(21):
+            articles.append(
+                Article(
+                    source_id=source.id,
+                    domain_id=domain.id,
+                    title=f"Article{k}",
+                    url=f"https://top20promote.com/a-{k}",
+                    fetched_at=today + timedelta(hours=k),
+                    processing_status="completed",
+                    final_rank_score=0.90 - k * 0.01,
+                    final_rank_percentile=99.0 - k,
+                    hidden_by_feedback=(k == 4),
+                )
+            )
+        db_session.add_all(articles)
+        await db_session.commit()
+
+        response = await client.get(
+            f"/api/v1/articles/top20/{domain.id}?score_date={today_str}"
+        )
+        assert response.status_code == 200
+        data = response.json()
+
+        urls = [item["url"] for item in data["items"]]
+        # Still 20 items (former #21 promoted)
+        assert len(urls) == 20, f"expected 20 items, got {len(urls)}"
+        # Hidden article excluded
+        assert "https://top20promote.com/a-4" not in urls
+        # Former #21 (k=20) promoted into the slot
+        assert "https://top20promote.com/a-20" in urls
+
+    @pytest.mark.asyncio
     async def test_top20_item_fields_with_source_name(
         self, db_session: AsyncSession, client: AsyncClient
     ):

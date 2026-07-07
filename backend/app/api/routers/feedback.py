@@ -24,6 +24,9 @@ from app.schemas.feedback import (
 
 router = APIRouter(prefix="/feedback", tags=["feedback"])
 
+# Negative feedback (relevance_score <= 2) immediately hides the article from Top20.
+NEGATIVE_FEEDBACK_THRESHOLD = 2
+
 
 @router.post("/", response_model=FeedbackResponse, status_code=status.HTTP_201_CREATED)
 async def submit_feedback(
@@ -69,6 +72,14 @@ async def submit_feedback(
     article.human_feedback_notes = feedback.notes
     article.human_reviewed_at = datetime.utcnow()
 
+    # Negative feedback hides the article from Top20 immediately.
+    hidden = feedback.relevance_score <= NEGATIVE_FEEDBACK_THRESHOLD
+    if hidden:
+        article.hidden_by_feedback = True
+        article.is_top20 = False
+        if article.daily_rank is not None:
+            article.daily_rank = None
+
     await session.commit()
     await session.refresh(new_feedback)
 
@@ -80,6 +91,7 @@ async def submit_feedback(
         notes=new_feedback.notes,
         created_at=new_feedback.created_at,
         updated_at=new_feedback.updated_at,
+        hidden_from_top20=hidden,
     )
 
 

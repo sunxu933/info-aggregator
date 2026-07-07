@@ -30,6 +30,10 @@ class FeedbackResponse(FeedbackBase, TimestampSchema):
 
     id: int = Field(..., description="Feedback ID")
     notes: str | None = Field(None, description="Feedback notes")
+    hidden_from_top20: bool = Field(
+        False,
+        description="True if this feedback hid the article from Top20 (negative feedback)",
+    )
     model_config = ConfigDict(from_attributes=True)
 
 
