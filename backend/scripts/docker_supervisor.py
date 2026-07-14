@@ -45,13 +45,22 @@ CREATE_NO_WINDOW = 0x08000000
 
 
 def log(msg: str) -> None:
-    """写一行带时间戳的日志到 LOG_FILE，同时 stdout (前台模式可见)。"""
+    """写一行带时间戳的日志到 LOG_FILE，同时 stdout (前台模式可见)。
+
+    stdout 在 Windows GBK 终端可能无法编码 emoji。文件写入已经强制 UTF-8，
+    所以日志不会丢。前台模式下用 errors='replace' 兜底，避免单次编码错误
+    把整个 supervisor 主循环打死 (历史教训: 7-04 17:52 因 ⚠ emoji GBK 错误崩)。
+    """
     line = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
     with open(LOG_FILE, "a", encoding="utf-8") as f:
         f.write(line + "\n")
         f.flush()
     if not _DETACHED:
-        print(line)
+        try:
+            print(line)
+        except UnicodeEncodeError:
+            # GBK / cp936 终端编码不下 emoji，替换为 ? 让 stdout 还能继续
+            print(line.encode("ascii", "replace").decode("ascii"))
 
 
 _DETACHED = False
