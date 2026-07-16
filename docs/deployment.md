@@ -6,7 +6,6 @@
 - Docker Compose 2.0+
 - 8GB+ 内存
 - 20GB+ 磁盘空间
-- JDK 21+ (本地开发)
 
 ## 快速部署
 
@@ -24,17 +23,18 @@ cp .env.example .env
 # 编辑.env文件，填入API密钥
 ```
 
-必需的环境变量:
+必需的环境变量 (完整列表见 `backend/.env.example`):
 
 | 变量名 | 说明 | 默认值 |
 |--------|------|--------|
-| `EMBEDDING_PROVIDER` | 嵌入模型提供商 (jina/zhipu/openai) | jina |
-| `EMBEDDING_API_KEY` | 嵌入模型API密钥 | - |
-| `EMBEDDING_MODEL` | 嵌入模型名称 | jina-embeddings-v2-base-zh |
-| `SCORING_PROVIDER` | 评分模型提供商 (deepseek/kimi/claude) | deepseek |
-| `SCORING_API_KEY` | 评分模型API密钥 | - |
-| `SCORING_MODEL` | 评分模型名称 | deepseek-v4-pro |
-| `SCORING_DAILY_LIMIT` | 每日调用限制 | 200 |
+| `DATABASE_URL` | PostgreSQL 连接串 (含 pgvector) | - |
+| `REDIS_URL` | Redis 连接 | redis://localhost:6379/0 |
+| `CELERY_BROKER_URL` | Celery broker | redis://localhost:6379/1 |
+| `EMBEDDING_PROVIDER` | 嵌入模型提供商 (jina/zhipu/openai) | openai |
+| `EMBEDDING_API_KEY` | 嵌入模型 API 密钥 | - |
+| `JINA_API_KEY` | Jina 嵌入密钥 (使用 jina 时) | - |
+| `SECRET_KEY` | JWT 签名密钥 (生产必须修改) | - |
+| `SCORING_DAILY_LIMIT` | LLM 评分每日调用上限 | 200 |
 
 ### 3. 启动服务
 
@@ -123,11 +123,11 @@ npm run dev
 
 ### Docker Compose 部署
 
-1. 修改 `docker-compose.prod.yml` 配置
+1. 修改 `docker/docker-compose.full.yml` 配置 (完整 6 服务版本)
 2. 使用生产配置启动:
 
 ```bash
-docker-compose -f docker-compose.prod.yml up -d
+docker-compose -f docker/docker-compose.full.yml up -d
 ```
 
 ### 使用托管数据库服务

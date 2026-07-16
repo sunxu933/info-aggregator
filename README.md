@@ -1,4 +1,4 @@
-# 智能资讯聚合平台
+﻿# 智能资讯聚合平台
 
 基于AI的智能资讯聚合与分析平台，自动发现信源、采集内容、筛选每日高质量文章。
 
@@ -20,7 +20,7 @@
 - **Alembic** - 数据库迁移管理
 
 ### 前端
-- **Next.js 15** - React App Router，服务端渲染
+- **Next.js 14** - React App Router，服务端渲染
 - **TypeScript** - 端到端类型安全
 - **Tailwind CSS** - 原子化样式
 - **shadcn/ui** - 高质量React组件库
