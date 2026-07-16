@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
 )
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, IntegerIDMixin, TimestampMixin
@@ -55,6 +56,14 @@ class Source(Base, IntegerIDMixin, TimestampMixin):
     """
 
     __tablename__ = "sources"
+
+    user_id: Mapped[str | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        comment="Owner user ID; null for legacy/shared rows",
+    )
 
     # Foreign keys
     domain_id: Mapped[int] = mapped_column(

@@ -14,9 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
+from app.core.auth import get_current_user
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
+from app.models.user import User
 from app.models.source import Source
 from app.schemas.domain import (
     DiscoveryTriggerResponse,
@@ -38,6 +40,7 @@ router = APIRouter(prefix="/domains", tags=["domains"])
 async def get_domain_or_404(
     domain_id: int,
     session: AsyncSession,
+    user_id: str | None = None,
 ) -> Domain:
     """
     Get domain by ID or raise 404.
@@ -52,7 +55,10 @@ async def get_domain_or_404(
     Raises:
         HTTPException: If domain not found
     """
-    result = await session.execute(select(Domain).where(Domain.id == domain_id))
+    query = select(Domain).where(Domain.id == domain_id)
+    if user_id is not None:
+        query = query.where(Domain.user_id == user_id)
+    result = await session.execute(query)
     domain = result.scalar_one_or_none()
     if domain is None:
         raise HTTPException(
@@ -70,6 +76,7 @@ async def list_domains(
         None, description="Filter by status"
     ),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get list of domains.
@@ -83,7 +90,7 @@ async def list_domains(
     Returns:
         Paginated list of domains
     """
-    query = select(Domain)
+    query = select(Domain).where(Domain.user_id == current_user.id)
 
     if status_filter:
         query = query.where(Domain.status == status_filter)
@@ -114,6 +121,7 @@ async def list_domains(
 async def create_domain(
     domain: DomainCreate,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Create a new domain.
@@ -135,7 +143,7 @@ async def create_domain(
             detail=f"Domain with name '{domain.name}' already exists",
         )
 
-    new_domain = Domain(**domain.model_dump())
+    new_domain = Domain(**domain.model_dump(), user_id=current_user.id)
     session.add(new_domain)
     await session.commit()
     await session.refresh(new_domain)
@@ -193,6 +201,7 @@ async def suggest_domain_keywords(payload: KeywordSuggestionRequest):
 async def get_domain(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get domain details by ID.
@@ -204,7 +213,7 @@ async def get_domain(
     Returns:
         Domain details
     """
-    domain = await get_domain_or_404(domain_id, session)
+    domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
     return DomainResponse.model_validate(domain)
 
 
@@ -213,6 +222,7 @@ async def update_domain(
     domain_id: int,
     domain: DomainUpdate,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Update domain information.
@@ -225,7 +235,7 @@ async def update_domain(
     Returns:
         Updated domain
     """
-    db_domain = await get_domain_or_404(domain_id, session)
+    db_domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
 
     # Check for duplicate name if name is being updated
     if domain.name and domain.name != db_domain.name:
@@ -253,6 +263,7 @@ async def update_domain(
 async def delete_domain(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Delete a domain.
@@ -261,7 +272,7 @@ async def delete_domain(
         domain_id: Domain ID
         session: Database session
     """
-    db_domain = await get_domain_or_404(domain_id, session)
+    db_domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
 
     # Check if domain has sources
     sources_count = await session.execute(
@@ -282,6 +293,7 @@ async def delete_domain(
 async def trigger_discovery(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Trigger source discovery for a domain.
@@ -293,7 +305,7 @@ async def trigger_discovery(
     Returns:
         Discovery task trigger response
     """
-    domain = await get_domain_or_404(domain_id, session)
+    domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
 
     if not domain.is_active():
         raise HTTPException(
@@ -316,6 +328,7 @@ async def trigger_discovery(
 async def trigger_domain_fetch(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Manually trigger the full end-to-end pipeline for a domain:
@@ -337,7 +350,7 @@ async def trigger_domain_fetch(
     Returns:
         DomainFetchTriggerResponse with both task IDs.
     """
-    domain = await get_domain_or_404(domain_id, session)
+    domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
 
     if not domain.is_active():
         raise HTTPException(
@@ -376,6 +389,7 @@ async def trigger_domain_fetch(
 async def get_domain_stats(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get statistics for a domain.
@@ -387,7 +401,7 @@ async def get_domain_stats(
     Returns:
         Domain statistics
     """
-    domain = await get_domain_or_404(domain_id, session)
+    domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
 
     # Get source statistics
     total_sources_result = await session.execute(

@@ -10,6 +10,7 @@ from app.api.routers import (
     admin,
     analytics,
     articles,
+    auth,
     content,
     domains,
     feedback,
@@ -22,6 +23,7 @@ from app.api.routers import (
 
 # Include routers — each router declares its own prefix (e.g. prefix="/domains"),
 # so we do NOT add a duplicate outer prefix here.
+api_router.include_router(auth.router)
 api_router.include_router(domains.router, tags=["domains"])
 api_router.include_router(sources.router, tags=["sources"])
 api_router.include_router(articles.router, tags=["articles"])

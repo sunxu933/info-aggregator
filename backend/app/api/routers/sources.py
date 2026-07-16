@@ -11,10 +11,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import get_current_user
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
 from app.models.source import Source
+from app.models.user import User
 from app.schemas.source import (
     EvaluationTriggerResponse,
     FetchTriggerResponse,
@@ -31,6 +33,7 @@ router = APIRouter(prefix="/sources", tags=["sources"])
 async def get_source_or_404(
     source_id: int,
     session: AsyncSession,
+    user_id: str | None = None,
 ) -> Source:
     """
     Get source by ID or raise 404.
@@ -45,7 +48,10 @@ async def get_source_or_404(
     Raises:
         HTTPException: If source not found
     """
-    result = await session.execute(select(Source).where(Source.id == source_id))
+    query = select(Source).where(Source.id == source_id)
+    if user_id is not None:
+        query = query.where(Source.user_id == user_id)
+    result = await session.execute(query)
     source = result.scalar_one_or_none()
     if source is None:
         raise HTTPException(
@@ -64,6 +70,7 @@ async def list_sources(
     skip: int = Query(0, ge=0, description="Number of items to skip"),
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get list of sources with optional filtering.
@@ -80,7 +87,7 @@ async def list_sources(
     Returns:
         Paginated list of sources
     """
-    query = select(Source)
+    query = select(Source).where(Source.user_id == current_user.id)
 
     if domain_id is not None:
         query = query.where(Source.domain_id == domain_id)
@@ -117,6 +124,7 @@ async def list_sources(
 async def create_source(
     source: SourceCreate,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Add a new information source.
@@ -148,7 +156,7 @@ async def create_source(
             detail=f"Source with URL '{source.url}' already exists",
         )
 
-    new_source = Source(**source.model_dump())
+    new_source = Source(**source.model_dump(), user_id=current_user.id)
     session.add(new_source)
     await session.commit()
     await session.refresh(new_source)
@@ -160,6 +168,7 @@ async def create_source(
 async def get_source(
     source_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get source details by ID.
@@ -171,7 +180,7 @@ async def get_source(
     Returns:
         Source details
     """
-    source = await get_source_or_404(source_id, session)
+    source = await get_source_or_404(source_id, session, user_id=current_user.id)
     return SourceResponse.model_validate(source)
 
 
@@ -180,6 +189,7 @@ async def update_source(
     source_id: int,
     source: SourceUpdate,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Update source information.
@@ -192,7 +202,7 @@ async def update_source(
     Returns:
         Updated source
     """
-    db_source = await get_source_or_404(source_id, session)
+    db_source = await get_source_or_404(source_id, session, user_id=current_user.id)
 
     # Check for duplicate URL if URL is being updated
     if source.url and source.url != db_source.url:
@@ -220,6 +230,7 @@ async def update_source(
 async def delete_source(
     source_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Delete a source.
@@ -228,7 +239,7 @@ async def delete_source(
         source_id: Source ID
         session: Database session
     """
-    db_source = await get_source_or_404(source_id, session)
+    db_source = await get_source_or_404(source_id, session, user_id=current_user.id)
 
     # Check if source has articles
     articles_count = await session.execute(
@@ -249,6 +260,7 @@ async def delete_source(
 async def trigger_fetch(
     source_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Manually trigger content fetch for a source, then auto-trigger scoring.
@@ -263,7 +275,7 @@ async def trigger_fetch(
     Returns:
         Fetch task trigger response
     """
-    source = await get_source_or_404(source_id, session)
+    source = await get_source_or_404(source_id, session, user_id=current_user.id)
 
     if not source.is_healthy():
         raise HTTPException(
@@ -309,6 +321,7 @@ async def trigger_fetch(
 async def trigger_evaluation(
     source_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Trigger quality evaluation for a source.
@@ -320,7 +333,7 @@ async def trigger_evaluation(
     Returns:
         Evaluation task trigger response
     """
-    source = await get_source_or_404(source_id, session)
+    source = await get_source_or_404(source_id, session, user_id=current_user.id)
 
     # Import here to avoid circular dependency
     from app.tasks.scoring_tasks import score_domain_articles as trigger_evaluation_task
@@ -348,6 +361,7 @@ async def trigger_evaluation(
 async def get_source_stats(
     source_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get statistics for a source.
@@ -359,7 +373,7 @@ async def get_source_stats(
     Returns:
         Source statistics
     """
-    source = await get_source_or_404(source_id, session)
+    source = await get_source_or_404(source_id, session, user_id=current_user.id)
 
     # Get total articles
     total_articles_result = await session.execute(

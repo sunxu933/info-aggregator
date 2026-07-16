@@ -18,8 +18,11 @@ from sqlalchemy import and_, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.auth import get_current_user
 from app.db.base import get_db
 from app.models.article import Article
+from app.models.source import Source
+from app.models.user import User
 from app.models.domain import Domain
 from app.schemas.article import (
     ArticleListResponse,
@@ -58,9 +61,17 @@ def _article_to_response_dict(article) -> dict:
     return data
 
 
+
+
+def _user_article_scope(user_id: str):
+    """Return a filter confining articles to those owned by the given user."""
+    return Article.source_id.in_(
+        select(Source.id).where(Source.user_id == user_id)
+    )
 async def get_article_or_404(
     article_id: int,
     session: AsyncSession,
+    user_id: str | None = None,
 ) -> Article:
     """
     Get article by ID or raise 404.
@@ -75,11 +86,14 @@ async def get_article_or_404(
     Raises:
         HTTPException: If article not found
     """
-    result = await session.execute(
+    query = (
         select(Article)
         .options(selectinload(Article.source), selectinload(Article.domain))
         .where(Article.id == article_id)
     )
+    if user_id is not None:
+        query = query.where(_user_article_scope(user_id))
+    result = await session.execute(query)
     article = result.scalar_one_or_none()
     if article is None:
         raise HTTPException(
@@ -100,6 +114,7 @@ async def list_articles(
     skip: int = Query(0, ge=0, description="Number of items to skip"),
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get list of articles with optional filtering.
@@ -121,6 +136,7 @@ async def list_articles(
     query = select(Article).options(
         selectinload(Article.source), selectinload(Article.domain)
     )
+    query = query.where(_user_article_scope(current_user.id))
 
     if domain_id is not None:
         query = query.where(Article.domain_id == domain_id)
@@ -172,6 +188,7 @@ async def get_global_top20(
     domain_id: int | None = Query(None, description="Optional domain ID filter"),
     score_date: date | None = Query(None, description="Score calculation date"),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get Top20 ranked articles (global or by domain).
@@ -227,6 +244,7 @@ async def get_global_top20(
         .order_by(desc(Article.final_rank_score))
         .limit(20)
     )
+    query = query.where(_user_article_scope(current_user.id))
 
     result = await session.execute(query)
     articles = result.scalars().all()
@@ -269,6 +287,7 @@ async def get_top20(
     domain_id: int,
     score_date: date | None = Query(None, description="Score calculation date"),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get Top20 ranked articles for a domain.
@@ -320,6 +339,7 @@ async def get_top20(
         .order_by(desc(Article.final_rank_score))
         .limit(20)
     )
+    query = query.where(_user_article_scope(current_user.id))
 
     result = await session.execute(query)
     articles = result.scalars().all()
@@ -371,6 +391,7 @@ async def get_daily_articles(
     skip: int = Query(0, ge=0, description="Number of items to skip"),
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get articles for a specific date.
@@ -400,6 +421,7 @@ async def get_daily_articles(
     ).where(
         and_(Article.fetched_at >= query_date, Article.fetched_at < next_date)
     )
+    query = query.where(_user_article_scope(current_user.id))
 
     if domain_id is not None:
         query = query.where(Article.domain_id == domain_id)
@@ -434,6 +456,7 @@ async def search_articles(
     skip: int = Query(0, ge=0, description="Number of items to skip"),
     limit: int = Query(20, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Search articles by title, excerpt, or content.
@@ -477,6 +500,7 @@ async def search_articles(
         .where(and_(*conditions))
         .order_by(Article.final_rank_score.desc().nullslast())
     )
+    query = query.where(_user_article_scope(current_user.id))
 
     # Get total count
     count_result = await session.execute(
@@ -505,6 +529,7 @@ async def search_articles(
 async def get_article(
     article_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get article details by ID.
@@ -516,5 +541,5 @@ async def get_article(
     Returns:
         Article details
     """
-    article = await get_article_or_404(article_id, session)
+    article = await get_article_or_404(article_id, session, user_id=current_user.id)
     return ArticleResponse.model_validate(_article_to_response_dict(article))

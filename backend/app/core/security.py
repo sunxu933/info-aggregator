@@ -5,13 +5,13 @@ Security utilities for authentication and authorization.
 from datetime import datetime, timedelta
 from typing import Any
 
+import bcrypt
 from jose import jwt
-from passlib.context import CryptContext
 
 from app.core.config import settings
 
-# Password hashing context
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# bcrypt imposes a 72-byte limit on passwords; hash everything beyond that.
+_BCRYPT_MAX_BYTES = 72
 
 
 def create_access_token(subject: str | Any, expires_delta: timedelta | None = None) -> str:
@@ -60,26 +60,34 @@ def verify_token(token: str) -> str | None:
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """
-    Verify a plain password against a hashed password.
+    Verify a plain password against a bcrypt hash.
 
     Args:
         plain_password: Plain text password
-        hashed_password: Hashed password
+        hashed_password: Bcrypt hash
 
     Returns:
         True if password matches
     """
-    return pwd_context.verify(plain_password, hashed_password)
+    try:
+        return bcrypt.checkpw(
+            plain_password.encode("utf-8"),
+            hashed_password.encode("utf-8"),
+        )
+    except (ValueError, TypeError):
+        return False
 
 
 def get_password_hash(password: str) -> str:
     """
-    Hash a password.
+    Hash a password using bcrypt.
 
     Args:
         password: Plain text password
 
     Returns:
-        Hashed password
+        Bcrypt hash string
     """
-    return pwd_context.hash(password)
+    # bcrypt truncates at 72 bytes; pre-truncate to keep behavior deterministic.
+    pw_bytes = password.encode("utf-8")[:_BCRYPT_MAX_BYTES]
+    return bcrypt.hashpw(pw_bytes, bcrypt.gensalt()).decode("utf-8")
