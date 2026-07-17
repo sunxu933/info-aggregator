@@ -5,6 +5,8 @@ import { ThemeProvider } from '@/components/theme-provider'
 import { QueryProvider } from '@/components/query-provider'
 import { NavHeader } from '@/components/nav-header'
 import { Toaster } from '@/components/ui/toaster'
+import { AuthProvider } from '@/lib/auth-context'
+import { AppShell } from '@/components/app-shell'
 
 const inter = Inter({ subsets: ['latin'] })
 
@@ -13,27 +15,18 @@ export const metadata: Metadata = {
   description: '自动发现、采集、评分、聚合高质量信息',
 }
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode
-}) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="zh-CN" suppressHydrationWarning>
       <body className={inter.className}>
-        <ThemeProvider
-          attribute="class"
-          defaultTheme="system"
-          enableSystem
-          disableTransitionOnChange
-        >
-          <QueryProvider>
-            <NavHeader />
-            <main className="container px-6 py-6">
-              {children}
-            </main>
-            <Toaster />
-          </QueryProvider>
+        <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
+          <AuthProvider>
+            <QueryProvider>
+              <NavHeader />
+              <main className="container px-6 py-6"><AppShell>{children}</AppShell></main>
+              <Toaster />
+            </QueryProvider>
+          </AuthProvider>
         </ThemeProvider>
       </body>
     </html>

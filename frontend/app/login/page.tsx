@@ -1,0 +1,89 @@
+'use client'
+
+import * as React from 'react'
+import { useRouter } from 'next/navigation'
+import Link from 'next/link'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { useAuth } from '@/lib/auth-context'
+import apiClient from '@/lib/api'
+
+export default function LoginPage() {
+  const router = useRouter()
+  const { login } = useAuth()
+  const [username, setUsername] = React.useState('')
+  const [password, setPassword] = React.useState('')
+  const [loading, setLoading] = React.useState(false)
+  const [error, setError] = React.useState('')
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    setError('')
+    setLoading(true)
+    try {
+      const data = await apiClient.auth.login({ username, password })
+      login(data.access_token, data.user)
+      router.push('/')
+    } catch (err: any) {
+      setError(err?.response?.data?.detail || '登录失败，请检查用户名和密码')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="flex min-h-[calc(100vh-3.5rem)] items-center justify-center px-4">
+      <Card className="w-full max-w-md">
+        <CardHeader>
+          <CardTitle>登录</CardTitle>
+          <CardDescription>输入账号密码登录平台</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="username">用户名 / 邮箱</Label>
+              <Input
+                id="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="用户名或邮箱"
+                required
+                autoFocus
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="password">密码</Label>
+              <Input
+                id="password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="密码"
+                required
+              />
+            </div>
+
+            {error && <p className="text-sm text-red-500">{error}</p>}
+
+            <Button type="submit" className="w-full" disabled={loading}>
+              {loading ? '登录中...' : '登录'}
+            </Button>
+
+            <div className="rounded-md border border-dashed bg-muted/40 p-3 text-xs text-muted-foreground">
+              <p className="font-medium text-foreground">默认账号</p>
+              <p className="mt-1">用户名：<code className="rounded bg-background px-1">sunxu933</code></p>
+              <p>密码：<code className="rounded bg-background px-1">sunxu933123</code></p>
+            </div>
+
+            <p className="text-center text-sm text-muted-foreground">
+              没有账号？{' '}
+              <Link href="/register" className="text-primary hover:underline">注册</Link>
+            </p>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
