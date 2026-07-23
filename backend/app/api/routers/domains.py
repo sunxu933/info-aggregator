@@ -403,9 +403,19 @@ async def get_domain_stats(
     """
     domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
 
-    # Get source statistics
+    # Get source statistics.
+    # total_sources 只统计在用源 (is_active=True)，排除 quarantined/deleted 等
+    # 非在用状态——否则信源发现阶段产出的 161 个 quarantined 候选会严重虚高，
+    # 与领域页"信源数量"的语义 (实际可采集的有效信源) 不符。
     total_sources_result = await session.execute(
-        select(func.count()).select_from(Source).where(Source.domain_id == domain_id)
+        select(func.count())
+        .select_from(Source)
+        .where(
+            and_(
+                Source.domain_id == domain_id,
+                Source.is_active,
+            )
+        )
     )
     total_sources = total_sources_result.scalar() or 0
 
