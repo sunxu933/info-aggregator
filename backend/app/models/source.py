@@ -55,6 +55,10 @@ class Source(Base, IntegerIDMixin, TimestampMixin):
         updated_at: Timestamp when source was last updated
     """
 
+    # 熔断隔离策略
+    SUSPEND_FAILURE_THRESHOLD = 5     # 连续失败 N 次后熔断隔离
+    SUSPEND_COOLDOWN_HOURS = 24 * 7   # 隔离冷却期：7 天后自动重试恢复
+
     __tablename__ = "sources"
 
     user_id: Mapped[str | None] = mapped_column(
@@ -220,11 +224,27 @@ class Source(Base, IntegerIDMixin, TimestampMixin):
         return f"<Source(id={self.id}, name='{self.name}', url='{self.url}', status='{self.status}')>"
 
     def is_healthy(self) -> bool:
-        """Check if source is healthy for crawling."""
-        return (
-            self.is_active
-            and self.status == "active"
-            and self.consecutive_failures < 5
+        """Check if source is healthy for crawling.
+
+        suspended (熔断隔离) 的源在冷却期到期后视为可重试，返回 True。
+        """
+        if not self.is_active:
+            return False
+        if self.status == "active":
+            return self.consecutive_failures < self.SUSPEND_FAILURE_THRESHOLD
+        if self.status == "suspended":
+            return self._suspend_cooldown_expired()
+        return False
+
+    def _suspend_cooldown_expired(self) -> bool:
+        """熔断隔离是否已过冷却期 (可重新尝试)。"""
+        if self.last_fetch_at is None:
+            return True
+        from datetime import timedelta
+        # DB 列存 naive UTC，统一用 naive 比较，避免 aware/naive TypeError。
+        now_naive = datetime.now(UTC).replace(tzinfo=None)
+        return now_naive >= (
+            self.last_fetch_at + timedelta(hours=self.SUSPEND_COOLDOWN_HOURS)
         )
 
     def calculate_quality_score(self) -> float:
@@ -283,8 +303,17 @@ class Source(Base, IntegerIDMixin, TimestampMixin):
         if success:
             self.last_crawl_at = datetime.now(UTC).replace(tzinfo=None)
             self.consecutive_failures = 0
+            # 任意一次成功即恢复为 active (从 suspended 恢复)
+            if self.status == "suspended":
+                self.status = "active"
         else:
             self.consecutive_failures += 1
+            # 达到阈值则熔断隔离，移出采集池，等冷却期自动重试
+            if (
+                self.consecutive_failures >= self.SUSPEND_FAILURE_THRESHOLD
+                and self.status != "suspended"
+            ):
+                self.status = "suspended"
 
         # Update success rate (exponential moving average)
         alpha = 0.1

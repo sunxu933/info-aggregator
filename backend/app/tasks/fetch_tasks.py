@@ -8,7 +8,7 @@ These tasks handle:
 """
 import asyncio
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from redis.asyncio import from_url
@@ -25,6 +25,28 @@ from app.tasks.celery_app import celery_app
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def _crawlable_filter():
+    """Construct crawlable-source filter, supporting suspended retry on cooldown expiry."""
+    cooldown_cutoff = datetime.utcnow() - timedelta(
+        hours=Source.SUSPEND_COOLDOWN_HOURS
+    )
+    return or_(
+        and_(
+            Source.status == "active",
+            Source.consecutive_failures < Source.SUSPEND_FAILURE_THRESHOLD,
+        ),
+        and_(
+            Source.status == "suspended",
+            or_(
+                Source.last_fetch_at.is_(None),
+                Source.last_fetch_at < cooldown_cutoff,
+            ),
+        ),
+    )
+
+
 
 # 紧急回滚开关: 设 USE_LEGACY_FETCHER=true 可秒切回 task 内置 fallback 链路
 USE_LEGACY_FETCHER = os.getenv("USE_LEGACY_FETCHER", "false").lower() == "true"
@@ -435,8 +457,7 @@ async def _batch_fetch_async(
         query = select(Source).where(
             and_(
                 Source.is_active,
-                Source.status == "active",
-                Source.consecutive_failures < 5,
+                _crawlable_filter(),
             )
         )
 
@@ -565,12 +586,12 @@ async def _schedule_fetch_async() -> dict[str, Any]:
         query = select(Source).where(
             and_(
                 Source.is_active,
-                Source.status == "active",
+                _crawlable_filter(),
                 or_(
+                    Source.status == "suspended",
                     Source.last_fetch_at.is_(None),
                     Source.last_fetch_at < today_start,
                 ),
-                Source.consecutive_failures < 5,
             )
         )
 
