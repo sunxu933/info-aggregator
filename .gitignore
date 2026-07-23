@@ -151,3 +151,6 @@ e2e_screenshots/
 # 2026-07-04: 防止 pip install shell-glob 漏出 `=2.2.0` 类垃圾文件
 *=
 =*
+
+# reset_articles.py 产生的备份产物
+_articles_backup_*.json
