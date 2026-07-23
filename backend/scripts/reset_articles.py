@@ -9,7 +9,7 @@ r"""
   1. 备份当前 articles 到 JSON (仅元数据，用于回查)
   2. TRUNCATE articles ... CASCADE  (级联清 scoring_feedback)
   3. 清空 Redis 去重 hash (dedup:url:* / dedup:content:*)
-  4. 重置所有 active source 的 last_fetch_at = NULL
+  4. 重置所有 active source 的 last_fetch_at + consecutive_failures = 0
   5. 触发 batch_fetch_task 全量重采
 
 用法 (需用 backend venv 的 python，保证能 import app)：
@@ -89,10 +89,16 @@ async def _clear_dedup_redis() -> int:
 
 
 async def _reset_sources(db) -> int:
-    """重置 active source 的 last_fetch_at，使 schedule_fetch 重新抓取。"""
+    """重置 active source 的采集状态，使 schedule_fetch 重新抓取。
+
+    重置两项：
+      - last_fetch_at = NULL        绕过"今天已抓过"的过滤
+      - consecutive_failures = 0    绕过"连续失败 >= 5"的过滤 (schedule_fetch
+                                    选源条件是 consecutive_failures < 5)
+    """
     result = await db.execute(
         text(
-            "UPDATE sources SET last_fetch_at = NULL "
+            "UPDATE sources SET last_fetch_at = NULL, consecutive_failures = 0 "
             "WHERE is_active AND status = 'active'"
         )
     )
@@ -149,7 +155,7 @@ async def main(fetch: bool, yes: bool) -> None:
     async with get_db_context() as db:
         upd = await _reset_sources(db)
         await db.commit()
-    print(f"  [4/5] sources last_fetch_at 已重置: {upd} 个")
+    print(f"  [4/5] sources 已重置 last_fetch_at + consecutive_failures: {upd} 个")
 
     # 5. 触发重采
     if fetch:
