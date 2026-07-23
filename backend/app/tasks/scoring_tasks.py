@@ -296,36 +296,63 @@ def _extract_domain_keywords(domain: Domain) -> list[str]:
     """
     从领域对象提取关键词列表.
 
+    兼容三种 keywords 结构:
+      - list[str]                         原样返回
+      - dict[str, float]                  关键词→权重，返回 keys
+      - dict[str, list[str]]              分组（如 {"primary": [...]}），
+                                          按组权重展平（primary 1.5、secondary 1.0）
+
     Args:
         domain: 领域对象
 
     Returns:
         关键词列表
     """
-    if domain.keywords:
-        if isinstance(domain.keywords, dict):
-            return list(domain.keywords.keys())
-        elif isinstance(domain.keywords, list):
-            return domain.keywords
-    return []
+    return list(_extract_domain_keywords_with_weights(domain).keys())
 
 
 def _extract_domain_keywords_with_weights(domain: Domain) -> dict[str, float]:
     """
     从领域对象提取关键词及其权重.
 
+    兼容三种 keywords 结构:
+      - list[str]                         每个词权重 1.0
+      - dict[str, float]                  原样返回（关键词→权重）
+      - dict[str, list[str]]              分组结构（如 {"primary": [...]}），
+                                          按分组重要度加权展平：primary 1.5、
+                                          secondary 1.0，其余组默认 1.0。避免
+                                          sum(.values()) 把 list 当数值相加导致
+                                          TypeError。
+
     Args:
         domain: 领域对象
 
     Returns:
-        关键词权重字典
+        关键词权重字典 {keyword: weight}
     """
-    if domain.keywords:
-        if isinstance(domain.keywords, dict):
-            return domain.keywords
-        elif isinstance(domain.keywords, list):
-            # 列表形式默认为权重1.0
-            return {kw: 1.0 for kw in domain.keywords}
+    if not domain.keywords:
+        return {}
+
+    if isinstance(domain.keywords, list):
+        return {kw: 1.0 for kw in domain.keywords}
+
+    # 分组名 -> 权重倍率（primary 比 secondary 更重要）。未列出的组默认 1.0。
+    group_weight: dict[str, float] = {"primary": 1.5, "secondary": 1.0}
+
+    if isinstance(domain.keywords, dict):
+        weights: dict[str, float] = {}
+        for key, val in domain.keywords.items():
+            if isinstance(val, (int, float)):
+                # 规范结构: keyword -> weight
+                weights[str(key)] = float(val)
+            elif isinstance(val, list):
+                # 分组结构: group_name -> [keywords]，按组权重展平
+                mult = group_weight.get(str(key), 1.0)
+                for kw in val:
+                    weights[str(kw)] = mult
+            # 其它类型忽略，保证健壮
+        return weights
+
     return {}
 
 
@@ -914,6 +941,7 @@ async def _aggregate_scores_all_domains(date: str | None) -> dict[str, Any]:
         "domains_failed": len(domain_meta) - succeeded,
         "per_domain": per_domain,
     }
+
 
 
 async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str, Any]:
