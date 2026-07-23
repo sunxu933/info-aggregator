@@ -17,13 +17,6 @@ from app.models.article import Article, ProcessingStatus
 from app.models.domain import Domain
 from app.models.scoring_feedback import ScoringFeedback
 
-# NOTE: `app.tasks.quality_scorer` 模块在初始 commit 里就缺失 (只有
-# `app.services.quality_scorer.base`), TestScoreUnprocessedItemsTask 一直 broken。
-# 用 try/except 让整个 test 模块可加载, 测试方法本身仍会失败 (这是预期)。
-try:
-    from app.tasks.quality_scorer import score_unprocessed_items  # noqa: F401
-except ImportError:  # pragma: no cover
-    score_unprocessed_items = None
 from app.tasks.scoring_tasks import (
     _aggregate_scores_async,
     _batch_daily_workflow_async,
@@ -103,25 +96,6 @@ async def sample_articles(db_session: AsyncSession, sample_domain: Domain) -> li
         db_session.add(article)
     await db_session.flush()
     return articles
-
-
-@pytest.mark.unit
-class TestScoreUnprocessedItemsTask:
-    """Test score unprocessed items task (legacy quality_scorer.py)."""
-
-    def test_score_unprocessed_items_basic(self) -> None:
-        """Test basic score unprocessed items task."""
-        result = score_unprocessed_items()
-
-        assert result["status"] == "success"
-        assert result["items_scored"] == 0
-
-    def test_score_unprocessed_items_returns_dict(self) -> None:
-        """Test that score_unprocessed_items always returns a dict."""
-        result = score_unprocessed_items()
-
-        assert isinstance(result, dict)
-        assert "status" in result
 
 
 @pytest.mark.unit
@@ -582,6 +556,8 @@ class TestAggregateScoresAsync:
                 p1_raw_score=0.5,
                 p2_raw_score=0.5 + i * 0.05,
                 fetched_at=datetime.now(UTC).replace(tzinfo=None),
+                # 聚合任务仅处理 stage2_completed 的文章，需显式设置状态。
+                processing_status=ProcessingStatus.STAGE2_COMPLETED,
                 is_duplicate=False,
                 is_deleted=False,
             )
@@ -1289,14 +1265,35 @@ class TestScoringHelpers:
         result = _extract_domain_keywords(domain)
         assert result == []
 
+    def test_get_domain_keywords_grouped_weights(self) -> None:
+        """_extract_domain_keywords_with_weights flattens groups with primary > secondary."""
+        from app.tasks.scoring_tasks import _extract_domain_keywords_with_weights
+
+        domain = Domain(
+            name="Test",
+            keywords={
+                "primary": ["AI", "machine learning"],
+                "secondary": ["tech", "general"],
+                "tertiary": ["misc"],
+            },
+        )
+        result = _extract_domain_keywords_with_weights(domain)
+        # primary 加权 1.5、secondary 1.0、其它组默认 1.0
+        assert result["AI"] == 1.5
+        assert result["machine learning"] == 1.5
+        assert result["tech"] == 1.0
+        assert result["general"] == 1.0
+        assert result["misc"] == 1.0
+
     def test_calculate_relevance_no_keywords(self) -> None:
         """_calculate_relevance returns default when no keywords."""
         from app.tasks.scoring_tasks import _calculate_relevance
 
         article = Article(title="Test", excerpt="Test excerpt")
         score, confidence = _calculate_relevance(article, [])
-        assert score == 0.5
-        assert confidence == 0.3
+        # 无关键词匹配时仅有 0.1 基准分（离题惩罚项的基线），置信度 0.2。
+        assert score == 0.1
+        assert confidence == 0.2
 
     def test_calculate_relevance_with_matches(self) -> None:
         """_calculate_relevance scores based on keyword matches."""
@@ -1313,72 +1310,73 @@ class TestScoringHelpers:
 
         article = Article(title="Cooking recipe", excerpt="How to bake bread")
         score, confidence = _calculate_relevance(article, ["ai", "physics"])
-        assert score == 0.0
-        assert confidence == 0.3
+        # 无匹配但有 0.1 基准分，置信度 0.2。
+        assert score == 0.1
+        assert confidence == 0.2
 
-    def test_calculate_timeliness_no_published_at(self) -> None:
+    async def test_calculate_timeliness_no_published_at(self) -> None:
         """_calculate_timeliness returns default when no published_at."""
         from app.tasks.scoring_tasks import _calculate_timeliness
 
         article = Article(title="Test")
         target = datetime(2024, 6, 1)
-        score, confidence = _calculate_timeliness(article, target)
+        score, confidence = await _calculate_timeliness(article, target)
         assert score == 0.5
         assert confidence == 0.2
 
-    def test_calculate_timeliness_recent(self) -> None:
-        """_calculate_timeliness gives high score for recent articles."""
+    async def test_calculate_timeliness_recent(self) -> None:
+        """_calculate_timeliness gives high score for recent articles (<=6h)."""
         from app.tasks.scoring_tasks import _calculate_timeliness
 
         target = datetime(2024, 6, 1, 12)
         article = Article(title="Test", published_at=datetime(2024, 6, 1, 6))
-        score, _ = _calculate_timeliness(article, target)
-        assert score == 1.0  # <= 6 hours
+        score, _ = await _calculate_timeliness(article, target)
+        assert score > 0.9
 
-    def test_calculate_timeliness_within_day(self) -> None:
+    async def test_calculate_timeliness_within_day(self) -> None:
         """_calculate_timeliness for articles within 24 hours."""
         from app.tasks.scoring_tasks import _calculate_timeliness
 
         target = datetime(2024, 6, 1, 12)
         article = Article(title="Test", published_at=datetime(2024, 5, 31, 18))
-        score, _ = _calculate_timeliness(article, target)
-        assert score == 0.9  # <= 24 hours
+        score, _ = await _calculate_timeliness(article, target)
+        assert 0.85 < score < 0.95
 
-    def test_calculate_timeliness_within_2_days(self) -> None:
+    async def test_calculate_timeliness_within_2_days(self) -> None:
         """_calculate_timeliness for articles within 48 hours."""
         from app.tasks.scoring_tasks import _calculate_timeliness
 
         target = datetime(2024, 6, 1, 12)
         article = Article(title="Test", published_at=datetime(2024, 5, 30, 18))
-        score, _ = _calculate_timeliness(article, target)
-        assert score == 0.7  # <= 48 hours
+        score, _ = await _calculate_timeliness(article, target)
+        assert 0.7 < score < 0.8
 
-    def test_calculate_timeliness_within_3_days(self) -> None:
+    async def test_calculate_timeliness_within_3_days(self) -> None:
         """_calculate_timeliness for articles within 72 hours."""
         from app.tasks.scoring_tasks import _calculate_timeliness
 
         target = datetime(2024, 6, 3, 12)
         article = Article(title="Test", published_at=datetime(2024, 6, 1, 0))
-        score, _ = _calculate_timeliness(article, target)
-        assert score == 0.5  # <= 72 hours
+        score, _ = await _calculate_timeliness(article, target)
+        assert 0.6 < score < 0.75
 
-    def test_calculate_timeliness_within_week(self) -> None:
+    async def test_calculate_timeliness_within_week(self) -> None:
         """_calculate_timeliness for articles within a week."""
         from app.tasks.scoring_tasks import _calculate_timeliness
 
         target = datetime(2024, 6, 10, 12)
         article = Article(title="Test", published_at=datetime(2024, 6, 4, 12))
-        score, _ = _calculate_timeliness(article, target)
-        assert score == 0.3  # <= 168 hours
+        score, _ = await _calculate_timeliness(article, target)
+        assert 0.3 < score < 0.6
 
-    def test_calculate_timeliness_old(self) -> None:
-        """_calculate_timeliness gives low score for old articles."""
+    async def test_calculate_timeliness_old(self) -> None:
+        """_calculate_timeliness gives low score for old articles (>1 week)."""
         from app.tasks.scoring_tasks import _calculate_timeliness
 
         target = datetime(2024, 6, 30, 12)
         article = Article(title="Test", published_at=datetime(2024, 6, 1, 12))
-        score, _ = _calculate_timeliness(article, target)
-        assert score == 0.1  # > 1 week
+        score, _ = await _calculate_timeliness(article, target)
+        assert score < 0.1
 
     def test_calculate_importance_long_content(self) -> None:
         """_calculate_importance boosts score for long content."""
