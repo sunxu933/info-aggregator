@@ -33,6 +33,12 @@ logger = get_logger(__name__)
 _TIMELINESS_SCORER = TimelinessScorer()
 _SCORE_AGGREGATOR = ScoreAggregator()
 
+# 人工反馈对 final_score 的有界校准强度。
+# 人工评分范围 1-5（3=中性），(score-3)/2 映射到 [-1,+1]，故最大偏移 = LAMBDA。
+# 取 0.15 意味着满分/最低分最多把 final_score 拉 ±0.15，既可被感知又不至于
+# 压倒相关性/时效性等模型分数。重复聚合时基于原始 p1/p2 重新计算，天然幂等。
+FEEDBACK_CALIBRATION_LAMBDA = 0.15
+
 
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
     """
@@ -571,8 +577,20 @@ def _calculate_importance(article: Article) -> tuple[float, float]:
         elif article.word_count < 300:
             score -= 0.2
 
-    # 基于来源（如果有source relationship可用）
-    # 这里简化处理，实际可以结合source的authority_score
+    # 基于来源权威度/质量分（Article.source 为 selectin 预加载，无 N+1）。
+    # 优先用聚合质量分（0-1，含权威/原创/影响/更新频率四维）；维度缺失时
+    # calculate_quality_score() 会返回 0.0，故仅当质量分有效时采用，否则回退到
+    # authority_score（0-100 → 0-1），确保始终有可用信号。
+    source = article.source
+    if source is not None:
+        src_quality = source.quality_score if source.quality_score else None
+        if src_quality is None and source.authority_score is not None:
+            src_quality = source.authority_score / 100.0
+        if src_quality is not None:
+            # 以信源质量分对基准分 0.5 做有界牵引（±0.2）。
+            score += (src_quality - 0.5) * 0.4
+            # 置信度随信源权威置信度提升（authority_confidence 未算出时按 0.5 计）。
+            confidence = min(1.0, confidence + (source.authority_confidence or 0.5) * 0.3)
 
     # 基于是否有作者
     if article.author:
@@ -943,6 +961,36 @@ async def _aggregate_scores_all_domains(date: str | None) -> dict[str, Any]:
     }
 
 
+def _apply_feedback_calibration(
+    base_score: float, article: Article
+) -> tuple[float, bool]:
+    """
+    将人工反馈作为有界偏移叠加到最终分数上。
+
+    人工评分范围 1-5（3=中性）。取相关性与质量两维的均值，映射到 [-1, +1]，
+    乘以 FEEDBACK_CALIBRATION_LAMBDA 后叠加。负反馈（≤2）已被 submit_feedback
+    直接置 hidden_by_feedback 并从 Top20 过滤，此处仅处理非隐藏的纠偏信号。
+
+    基于 base（由原始 p1/p2 重算得到）叠加，每次聚合结果一致，天然幂等。
+
+    Args:
+        base_score: 未经校准的最终分数（p1*0.3 + p2*0.7）。
+        article: 文章对象，读取 human_relevance_score / human_quality_score。
+
+    Returns:
+        (校准后分数 [0,1], 是否应用了反馈)
+    """
+    rel = article.human_relevance_score
+    qual = article.human_quality_score
+    if rel is None and qual is None:
+        return base_score, False
+
+    scores = [s for s in (rel, qual) if s is not None]
+    human_avg = sum(scores) / len(scores)  # 1-5
+    delta = (human_avg - 3.0) / 2.0  # 映射到 [-1, +1]，3 分=无偏移
+    calibrated = base_score + delta * FEEDBACK_CALIBRATION_LAMBDA
+    return max(0.0, min(1.0, calibrated)), True
+
 
 async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str, Any]:
     """
@@ -1024,6 +1072,9 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
             p2_score = article.p2_raw_score or 0.5
 
             final_score = p1_score * 0.3 + p2_score * 0.7
+
+            # 叠加人工反馈的有界校准（负反馈已在上游隐藏，此处为非隐藏纠偏）。
+            final_score, _ = _apply_feedback_calibration(final_score, article)
 
             # 百分位排名 (0-100)
             percentile = ((total_count - idx) / total_count) * 100 if total_count > 0 else 0
