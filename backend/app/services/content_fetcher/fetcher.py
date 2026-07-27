@@ -86,9 +86,9 @@ class ContentFetcher:
         """Get embedding service for vector deduplication."""
         # Lazy import to avoid circular dependencies
         try:
-            from app.services.llm_scoring.embedding import EmbeddingService
-            return EmbeddingService()
-        except ImportError:
+            from app.services.embedding.factory import get_embedding_service
+            return get_embedding_service()
+        except Exception:
             logger.warning("Embedding service not available, vector deduplication disabled")
             return None
 

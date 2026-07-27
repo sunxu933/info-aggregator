@@ -47,6 +47,12 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     cosine(a, b) = dot(a, b) / (||a|| * ||b||)
     Returns a value in [-1, 1]; 1 means identical, 0 means orthogonal.
     """
+    # pgvector may return numpy arrays; normalize to lists so truthiness
+    # checks (not a) don't raise "ambiguous truth value" ValueError.
+    if hasattr(a, "tolist"):
+        a = a.tolist()
+    if hasattr(b, "tolist"):
+        b = b.tolist()
     if not a or not b or len(a) != len(b):
         return 0.0
     dot = sum(x * y for x, y in zip(a, b))
@@ -180,6 +186,18 @@ async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[s
     # 定义日期范围
     date_start = target_date
     date_end = target_date + timedelta(days=1)
+
+    # Ensure articles have embeddings before cosine-similarity scoring.
+    # Idempotent: only processes articles where embedding IS NULL.
+    # On failure, falls back gracefully to keyword-based relevance.
+    try:
+        from app.tasks.embedding_tasks import EMBEDDING_BATCH_SIZE, _generate_embeddings_async
+        await _generate_embeddings_async(domain_id, date, EMBEDDING_BATCH_SIZE)
+    except Exception as emb_err:
+        logger.warning(
+            f"Embedding generation failed for domain {domain_id}, "
+            f"falling back to keyword-based relevance: {emb_err}"
+        )
 
     async with get_db_context() as db:
         # 获取领域

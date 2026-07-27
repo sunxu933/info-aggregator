@@ -63,6 +63,7 @@ celery_app = Celery(
         "app.tasks.fetch_tasks",
         "app.tasks.discovery_tasks",
         "app.tasks.scoring_tasks",
+        "app.tasks.embedding_tasks",
     ],
 )
 
