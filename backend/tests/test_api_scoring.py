@@ -57,7 +57,7 @@ async def test_trigger_scoring_success(db_session: AsyncSession, client: AsyncCl
     await db_session.commit()
 
     # Mock the Celery task
-    with patch("app.api.routers.quality.score_domain_articles.delay") as mock_delay:
+    with patch("app.api.routers.quality.daily_scoring_workflow.delay") as mock_delay:
         mock_task = MagicMock()
         mock_task.id = "test-task-id-123"
         mock_delay.return_value = mock_task
@@ -106,7 +106,7 @@ async def test_trigger_scoring_default_date(db_session: AsyncSession, client: As
     db_session.add(domain)
     await db_session.commit()
 
-    with patch("app.api.routers.quality.score_domain_articles.delay") as mock_delay:
+    with patch("app.api.routers.quality.daily_scoring_workflow.delay") as mock_delay:
         mock_task = MagicMock()
         mock_task.id = "task-456"
         mock_delay.return_value = mock_task
@@ -133,7 +133,7 @@ async def test_trigger_scoring_force_rescoring(db_session: AsyncSession, client:
     db_session.add(domain)
     await db_session.commit()
 
-    with patch("app.api.routers.quality.score_domain_articles.delay") as mock_delay:
+    with patch("app.api.routers.quality.daily_scoring_workflow.delay") as mock_delay:
         mock_task = MagicMock()
         mock_task.id = "force-task-789"
         mock_delay.return_value = mock_task
@@ -974,7 +974,7 @@ async def test_batch_scoring_trigger(db_session: AsyncSession, client: AsyncClie
     await db_session.commit()
 
     # Trigger scoring for both domains
-    with patch("app.api.routers.quality.score_domain_articles.delay") as mock_delay:
+    with patch("app.api.routers.quality.daily_scoring_workflow.delay") as mock_delay:
         mock_task = MagicMock()
         mock_task.id = "batch-task-1"
         mock_delay.return_value = mock_task

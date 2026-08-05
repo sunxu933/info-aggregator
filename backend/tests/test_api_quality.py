@@ -124,7 +124,7 @@ def _mock_celery_result():
 class TestTriggerScoring:
     """Test POST /api/v1/quality/score/trigger."""
 
-    @patch("app.api.routers.quality.score_domain_articles")
+    @patch("app.api.routers.quality.daily_scoring_workflow")
     async def test_trigger_scoring_success(
         self, mock_task, client: AsyncClient, db_session: AsyncSession
     ) -> None:
@@ -160,7 +160,7 @@ class TestTriggerScoring:
         assert data["articles_to_score"] == 3
         assert data["task_id"] == "quality-task-xyz"
 
-    @patch("app.api.routers.quality.score_domain_articles")
+    @patch("app.api.routers.quality.daily_scoring_workflow")
     async def test_trigger_scoring_with_date_and_force(
         self, mock_task, client: AsyncClient, db_session: AsyncSession
     ) -> None:
@@ -1145,7 +1145,7 @@ class TestFeedbackLowScores:
 class TestTriggerScoringZeroUnscored:
     """Test POST /api/v1/quality/score/trigger with 0 unscored articles."""
 
-    @patch("app.api.routers.quality.score_domain_articles")
+    @patch("app.api.routers.quality.daily_scoring_workflow")
     async def test_trigger_scoring_zero_unscored_estimated_time(
         self, mock_task, client: AsyncClient, db_session: AsyncSession
     ) -> None:
@@ -1433,7 +1433,7 @@ class TestGetFeedbackStatsAdditional:
 class TestTriggerScoringWithManyArticles:
     """Test POST /api/v1/quality/score/trigger with many unscored articles."""
 
-    @patch("app.api.routers.quality.score_domain_articles")
+    @patch("app.api.routers.quality.daily_scoring_workflow")
     async def test_trigger_scoring_many_articles_estimated_time(
         self, mock_task, client: AsyncClient, db_session: AsyncSession
     ) -> None:
@@ -1763,7 +1763,7 @@ class TestTriggerScoringFullSuccessPath:
     """Cover lines 55-85: trigger_scoring full success path with domain
     verification, unscored article count, and estimated time calculation."""
 
-    @patch("app.api.routers.quality.score_domain_articles")
+    @patch("app.api.routers.quality.daily_scoring_workflow")
     async def test_trigger_scoring_domain_verified_and_count(
         self, mock_task, client: AsyncClient, db_session: AsyncSession
     ) -> None:
@@ -1818,7 +1818,7 @@ class TestTriggerScoringFullSuccessPath:
         assert data["success"] is True
         assert "VerifiedDomain" in data["message"]
 
-    @patch("app.api.routers.quality.score_domain_articles")
+    @patch("app.api.routers.quality.daily_scoring_workflow")
     async def test_trigger_scoring_date_defaults_to_today(
         self, mock_task, client: AsyncClient, db_session: AsyncSession
     ) -> None:
@@ -1839,7 +1839,7 @@ class TestTriggerScoringFullSuccessPath:
         today_str = datetime.utcnow().strftime("%Y-%m-%d")
         assert data["date"] == today_str
 
-    @patch("app.api.routers.quality.score_domain_articles")
+    @patch("app.api.routers.quality.daily_scoring_workflow")
     async def test_trigger_scoring_force_false_default(
         self, mock_task, client: AsyncClient, db_session: AsyncSession
     ) -> None:
