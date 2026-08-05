@@ -38,14 +38,20 @@ def _seed_source(db: AsyncSession, domain_id: int, name: str = "Src") -> Source:
 
 def _seed_fetch_task(
     db: AsyncSession,
-    source_id: int,
+    source: Source,
     task_type: str = "incremental",
     status: str = "pending",
     started_at: datetime | None = None,
     completed_at: datetime | None = None,
 ) -> FetchTask:
+    """Seed a FetchTask, deriving domain_id from the source.
+
+    The /tasks router filters by ``FetchTask.domain_id IN (user_domain_ids)``,
+    so domain_id must be set or tasks are invisible. Source carries domain_id.
+    """
     return FetchTask(
-        source_id=source_id,
+        source_id=source.id,
+        domain_id=source.domain_id,
         task_type=task_type,
         status=status,
         started_at=started_at,
@@ -61,17 +67,29 @@ def _mock_celery_result():
 
 
 def _setup_celery_mock(mock_task):
-    """Configure a Celery task mock for `await xxx.delay()` pattern.
+    """Configure a Celery task mock for the synchronous ``.delay()`` pattern.
 
-    The tasks router incorrectly uses `await xxx.delay()`. We make
-    .delay() an AsyncMock that returns a result with an .id attribute.
+    The routers call ``trigger_xxx_task.delay(domain_id)`` synchronously
+    (Celery's .delay() always returns an AsyncResult immediately). We make
+    .delay() a plain MagicMock returning a result with an .id attribute.
+    Using AsyncMock here was a bug — it made .delay() return a coroutine,
+    so ``task_result.id`` raised AttributeError.
     """
     result = MagicMock()
     result.id = "celery-task-abc"
-    mock_task.delay = AsyncMock(return_value=result)
+    mock_task.delay = MagicMock(return_value=result)
     return result
-    mock_module_attr.delay = AsyncMock(return_value=result)
-    return result
+
+
+def _test_user():
+    """A mock authenticated user for direct endpoint calls.
+
+    Direct calls to router endpoints bypass FastAPI's dependency injection,
+    so current_user would otherwise be a raw ``Depends(...)`` placeholder.
+    """
+    user = MagicMock()
+    user.id = "test-user-id"
+    return user
 
 
 # ---------------------------------------------------------------------------
@@ -107,7 +125,7 @@ class TestListTasks:
 
         for i in range(5):
             task = _seed_fetch_task(
-                db_session, source.id, task_type="incremental", status="completed"
+                db_session, source, task_type="incremental", status="completed"
             )
             db_session.add(task)
         await db_session.commit()
@@ -131,8 +149,8 @@ class TestListTasks:
         db_session.add(source)
         await db_session.flush()
 
-        pending = _seed_fetch_task(db_session, source.id, status="pending")
-        completed = _seed_fetch_task(db_session, source.id, status="completed")
+        pending = _seed_fetch_task(db_session, source, status="pending")
+        completed = _seed_fetch_task(db_session, source, status="completed")
         db_session.add(pending)
         db_session.add(completed)
         await db_session.commit()
@@ -157,9 +175,9 @@ class TestListTasks:
         await db_session.flush()
 
         incremental = _seed_fetch_task(
-            db_session, source.id, task_type="incremental"
+            db_session, source, task_type="incremental"
         )
-        full = _seed_fetch_task(db_session, source.id, task_type="full")
+        full = _seed_fetch_task(db_session, source, task_type="full")
         db_session.add(incremental)
         db_session.add(full)
         await db_session.commit()
@@ -184,7 +202,7 @@ class TestListTasks:
         await db_session.flush()
 
         for i in range(15):
-            task = _seed_fetch_task(db_session, source.id)
+            task = _seed_fetch_task(db_session, source)
             db_session.add(task)
         await db_session.commit()
 
@@ -246,13 +264,13 @@ class TestGetTaskStats:
         now = datetime.utcnow()
         completed = _seed_fetch_task(
             db_session,
-            source.id,
+            source,
             status="completed",
             started_at=now - timedelta(minutes=10),
             completed_at=now - timedelta(minutes=5),
         )
-        failed = _seed_fetch_task(db_session, source.id, status="failed")
-        pending = _seed_fetch_task(db_session, source.id, status="pending")
+        failed = _seed_fetch_task(db_session, source, status="failed")
+        pending = _seed_fetch_task(db_session, source, status="pending")
         db_session.add(completed)
         db_session.add(failed)
         db_session.add(pending)
@@ -294,7 +312,7 @@ class TestGetTask:
         db_session.add(source)
         await db_session.flush()
 
-        task = _seed_fetch_task(db_session, source.id, task_type="full", status="completed")
+        task = _seed_fetch_task(db_session, source, task_type="full", status="completed")
         db_session.add(task)
         await db_session.commit()
 
@@ -477,7 +495,7 @@ class TestListTasksDomainFilter:
         db_session.add(source)
         await db_session.flush()
 
-        task = _seed_fetch_task(db_session, source.id, status="pending")
+        task = _seed_fetch_task(db_session, source, status="pending")
         db_session.add(task)
         await db_session.commit()
 
@@ -504,10 +522,10 @@ class TestGetTaskStatsWithTypeFilter:
         await db_session.flush()
 
         incremental = _seed_fetch_task(
-            db_session, source.id, task_type="incremental", status="completed"
+            db_session, source, task_type="incremental", status="completed"
         )
         full = _seed_fetch_task(
-            db_session, source.id, task_type="full", status="pending"
+            db_session, source, task_type="full", status="pending"
         )
         db_session.add(incremental)
         db_session.add(full)
@@ -537,13 +555,13 @@ class TestListTasksCombinedFilters:
         await db_session.flush()
 
         inc_completed = _seed_fetch_task(
-            db_session, source.id, task_type="incremental", status="completed"
+            db_session, source, task_type="incremental", status="completed"
         )
         inc_pending = _seed_fetch_task(
-            db_session, source.id, task_type="incremental", status="pending"
+            db_session, source, task_type="incremental", status="pending"
         )
         full_completed = _seed_fetch_task(
-            db_session, source.id, task_type="full", status="completed"
+            db_session, source, task_type="full", status="completed"
         )
         db_session.add(inc_completed)
         db_session.add(inc_pending)
@@ -572,7 +590,7 @@ class TestTriggerScoringManyArticles:
         """estimated_time_seconds = max(60, article_count * 3) with many articles."""
         result = MagicMock()
         result.id = "scoring-task-many"
-        mock_task.delay = AsyncMock(return_value=result)
+        mock_task.delay = MagicMock(return_value=result)
 
         domain = _seed_domain(db_session, "ManyArticlesDomain")
         db_session.add(domain)
@@ -618,7 +636,7 @@ class TestTriggerFetchEstimatedTime:
         """Fetch trigger always returns estimated_time_seconds=600."""
         result = MagicMock()
         result.id = "fetch-task-600"
-        mock_task.delay = AsyncMock(return_value=result)
+        mock_task.delay = MagicMock(return_value=result)
 
         domain = _seed_domain(db_session, "FetchTimeDomain")
         db_session.add(domain)
@@ -686,13 +704,13 @@ class TestListTasksAdditional:
         await db_session.flush()
 
         inc_pending = _seed_fetch_task(
-            db_session, source.id, task_type="incremental", status="pending"
+            db_session, source, task_type="incremental", status="pending"
         )
         full_pending = _seed_fetch_task(
-            db_session, source.id, task_type="full", status="pending"
+            db_session, source, task_type="full", status="pending"
         )
         inc_completed = _seed_fetch_task(
-            db_session, source.id, task_type="incremental", status="completed"
+            db_session, source, task_type="incremental", status="completed"
         )
         db_session.add(inc_pending)
         db_session.add(full_pending)
@@ -726,8 +744,8 @@ class TestGetTaskStatsAdditional:
         db_session.add(source)
         await db_session.flush()
 
-        inc = _seed_fetch_task(db_session, source.id, task_type="incremental")
-        full = _seed_fetch_task(db_session, source.id, task_type="full")
+        inc = _seed_fetch_task(db_session, source, task_type="incremental")
+        full = _seed_fetch_task(db_session, source, task_type="full")
         db_session.add(inc)
         db_session.add(full)
         await db_session.commit()
@@ -750,7 +768,7 @@ class TestTriggerScoringAdditional:
         """Verify estimated_time = max(60, article_count * 3)."""
         result = MagicMock()
         result.id = "scoring-task-xyz"
-        mock_task.delay = AsyncMock(return_value=result)
+        mock_task.delay = MagicMock(return_value=result)
 
         domain = _seed_domain(db_session, "ManyArticleDomain")
         db_session.add(domain)
@@ -904,7 +922,7 @@ class TestListTasksOnlyStatusFilter:
         db_session.add(source)
         await db_session.flush()
 
-        task = _seed_fetch_task(db_session, source.id, status="completed")
+        task = _seed_fetch_task(db_session, source, status="completed")
         db_session.add(task)
         await db_session.commit()
 
@@ -935,7 +953,7 @@ class TestGetTaskStatsWithCompletedDuration:
         now = datetime.utcnow()
         completed = _seed_fetch_task(
             db_session,
-            source.id,
+            source,
             status="completed",
             started_at=now - timedelta(minutes=5),
             completed_at=now,
@@ -980,7 +998,7 @@ class TestListTasksDirect:
         await db_session.flush()
 
         for i in range(7):
-            task = _seed_fetch_task(db_session, source.id, status="pending")
+            task = _seed_fetch_task(db_session, source, status="pending")
             db_session.add(task)
         await db_session.commit()
 
@@ -990,7 +1008,7 @@ class TestListTasksDirect:
             domain_id=None,
             skip=0,
             limit=3,
-            session=db_session,
+            session=db_session, current_user=_test_user(),
         )
 
         assert result.total == 7
@@ -1014,7 +1032,7 @@ class TestListTasksDirect:
         await db_session.flush()
 
         for i in range(5):
-            task = _seed_fetch_task(db_session, source.id, status="completed")
+            task = _seed_fetch_task(db_session, source, status="completed")
             db_session.add(task)
         await db_session.commit()
 
@@ -1024,7 +1042,7 @@ class TestListTasksDirect:
             domain_id=None,
             skip=4,
             limit=4,
-            session=db_session,
+            session=db_session, current_user=_test_user(),
         )
 
         assert result.total == 5
@@ -1044,7 +1062,7 @@ class TestListTasksDirect:
             domain_id=None,
             skip=0,
             limit=100,
-            session=db_session,
+            session=db_session, current_user=_test_user(),
         )
 
         assert result.total == 0
@@ -1073,8 +1091,8 @@ class TestGetTaskStatsDirect:
 
         now = datetime.utcnow()
         tasks = [
-            _seed_fetch_task(db_session, source.id, status="pending"),
-            _seed_fetch_task(db_session, source.id, status="running"),
+            _seed_fetch_task(db_session, source, status="pending"),
+            _seed_fetch_task(db_session, source, status="running"),
             _seed_fetch_task(
                 db_session,
                 source.id,
@@ -1082,13 +1100,13 @@ class TestGetTaskStatsDirect:
                 started_at=now - timedelta(minutes=10),
                 completed_at=now - timedelta(minutes=5),
             ),
-            _seed_fetch_task(db_session, source.id, status="failed"),
+            _seed_fetch_task(db_session, source, status="failed"),
         ]
         for t in tasks:
             db_session.add(t)
         await db_session.commit()
 
-        result = await get_task_stats(task_type=None, session=db_session)
+        result = await get_task_stats(task_type=None, session=db_session, current_user=_test_user())
 
         assert result.total_tasks >= 4
         assert result.pending_tasks >= 1
@@ -1107,7 +1125,7 @@ class TestGetTaskStatsDirect:
         """Cover all count queries returning 0 when no tasks exist."""
         from app.api.routers.tasks import get_task_stats
 
-        result = await get_task_stats(task_type=None, session=db_session)
+        result = await get_task_stats(task_type=None, session=db_session, current_user=_test_user())
 
         assert result.total_tasks == 0
         assert result.pending_tasks == 0
@@ -1131,16 +1149,16 @@ class TestGetTaskStatsDirect:
         await db_session.flush()
 
         inc = _seed_fetch_task(
-            db_session, source.id, task_type="incremental", status="completed"
+            db_session, source, task_type="incremental", status="completed"
         )
         full = _seed_fetch_task(
-            db_session, source.id, task_type="full", status="pending"
+            db_session, source, task_type="full", status="pending"
         )
         db_session.add(inc)
         db_session.add(full)
         await db_session.commit()
 
-        result = await get_task_stats(task_type="incremental", session=db_session)
+        result = await get_task_stats(task_type="incremental", session=db_session, current_user=_test_user())
         assert result.total_tasks == 1
 
 
@@ -1163,12 +1181,12 @@ class TestGetTaskDirect:
         await db_session.flush()
 
         task = _seed_fetch_task(
-            db_session, source.id, task_type="full", status="completed"
+            db_session, source, task_type="full", status="completed"
         )
         db_session.add(task)
         await db_session.commit()
 
-        result = await get_task(task_id=task.id, session=db_session)
+        result = await get_task(task_id=task.id, session=db_session, current_user=_test_user())
 
         assert result.id == task.id
         assert result.task_type == "full"
@@ -1183,7 +1201,7 @@ class TestGetTaskDirect:
         from app.api.routers.tasks import get_task
 
         with pytest.raises(HTTPException) as exc_info:
-            await get_task(task_id=99999, session=db_session)
+            await get_task(task_id=99999, session=db_session, current_user=_test_user())
 
         assert exc_info.value.status_code == 404
 
@@ -1206,7 +1224,7 @@ class TestTriggerDiscoveryDirect:
         await db_session.commit()
 
         result = await trigger_discovery_task_endpoint(
-            domain_id=domain.id, session=db_session
+            domain_id=domain.id, session=db_session, current_user=_test_user()
         )
 
         assert result.task_type == "discovery"
@@ -1226,7 +1244,7 @@ class TestTriggerDiscoveryDirect:
 
         with pytest.raises(HTTPException) as exc_info:
             await trigger_discovery_task_endpoint(
-                domain_id=99999, session=db_session
+                domain_id=99999, session=db_session, current_user=_test_user()
             )
 
         assert exc_info.value.status_code == 404
@@ -1250,7 +1268,7 @@ class TestTriggerFetchDirect:
         await db_session.commit()
 
         result = await trigger_fetch_task_endpoint(
-            domain_id=domain.id, session=db_session
+            domain_id=domain.id, session=db_session, current_user=_test_user()
         )
 
         assert result.task_type == "fetch"
@@ -1270,7 +1288,7 @@ class TestTriggerFetchDirect:
 
         with pytest.raises(HTTPException) as exc_info:
             await trigger_fetch_task_endpoint(
-                domain_id=99999, session=db_session
+                domain_id=99999, session=db_session, current_user=_test_user()
             )
 
         assert exc_info.value.status_code == 404
@@ -1310,7 +1328,7 @@ class TestTriggerScoringDirect:
         await db_session.commit()
 
         result = await trigger_scoring_task_endpoint(
-            domain_id=domain.id, session=db_session
+            domain_id=domain.id, session=db_session, current_user=_test_user()
         )
 
         assert result.task_type == "scoring"
@@ -1334,7 +1352,7 @@ class TestTriggerScoringDirect:
         await db_session.commit()
 
         result = await trigger_scoring_task_endpoint(
-            domain_id=domain.id, session=db_session
+            domain_id=domain.id, session=db_session, current_user=_test_user()
         )
 
         assert result.estimated_time_seconds == 60
@@ -1369,7 +1387,7 @@ class TestTriggerScoringDirect:
         await db_session.commit()
 
         result = await trigger_scoring_task_endpoint(
-            domain_id=domain.id, session=db_session
+            domain_id=domain.id, session=db_session, current_user=_test_user()
         )
 
         # max(60, 40 * 3) = 120
@@ -1386,7 +1404,7 @@ class TestTriggerScoringDirect:
 
         with pytest.raises(HTTPException) as exc_info:
             await trigger_scoring_task_endpoint(
-                domain_id=99999, session=db_session
+                domain_id=99999, session=db_session, current_user=_test_user()
             )
 
         assert exc_info.value.status_code == 404
