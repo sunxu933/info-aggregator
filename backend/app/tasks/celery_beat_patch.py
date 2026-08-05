@@ -109,7 +109,7 @@ class _InMemoryShelf:
         with self._lock:
             if args:
                 if len(args) > 1:
-                    raise TypeError("update expected at most 1 argument, got %d" % len(args))
+                    raise TypeError(f"update expected at most 1 argument, got {len(args)}")
                 other = args[0]
                 if hasattr(other, "keys"):
                     self._data.update(dict(other))
@@ -138,7 +138,7 @@ class _InMemoryPersistence:
     """Module-level shim that mimics `shelve`'s `open()` factory."""
 
     @staticmethod
-    def open(filename: str = "", flag: str = "c", protocol: Any = None, writeback: bool = False):
+    def open(filename: str = "", flag: str = "c", protocol: Any = None, writeback: bool = False):  # noqa: ARG004
         # We accept (and ignore) filename/flag/protocol/writeback — they are
         # only meaningful for a real dbm-backed shelf.  Returning a fresh
         # dict-backed shelf per process is exactly what we want.
@@ -168,7 +168,7 @@ def apply_beat_patch() -> None:
 def is_dbm_available() -> bool:
     """Return True if any dbm backend is available on this Python."""
     try:
-        import dbm
+        import dbm  # noqa: F401  (import-probe: testing availability)
     except ImportError:
         return False
     # `dbm.whichdb` is always present, but the actual modules may not be.

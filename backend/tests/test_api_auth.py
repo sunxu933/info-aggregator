@@ -7,9 +7,9 @@ from httpx import AsyncClient
 
 
 @pytest.mark.asyncio
-async def test_register_creates_user(client: AsyncClient):
+async def test_register_creates_user(auth_client: AsyncClient):
     """POST /auth/register creates a new user and returns 201."""
-    resp = await client.post(
+    resp = await auth_client.post(
         "/api/v1/auth/register",
         json={
             "username": "alice",
@@ -27,13 +27,13 @@ async def test_register_creates_user(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_first_user_is_admin_second_is_user(client: AsyncClient):
+async def test_first_user_is_admin_second_is_user(auth_client: AsyncClient):
     """The first registered user becomes admin, subsequent ones are plain users."""
-    await client.post(
+    await auth_client.post(
         "/api/v1/auth/register",
         json={"username": "first", "email": "first@example.com", "password": "pw123456"},
     )
-    resp = await client.post(
+    resp = await auth_client.post(
         "/api/v1/auth/register",
         json={"username": "second", "email": "second@example.com", "password": "pw123456"},
     )
@@ -42,22 +42,22 @@ async def test_first_user_is_admin_second_is_user(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_register_duplicate_username_conflict(client: AsyncClient):
+async def test_register_duplicate_username_conflict(auth_client: AsyncClient):
     """Duplicate username returns 409."""
     payload = {"username": "dup", "email": "dup@example.com", "password": "pw123456"}
-    await client.post("/api/v1/auth/register", json=payload)
-    resp = await client.post("/api/v1/auth/register", json=payload)
+    await auth_client.post("/api/v1/auth/register", json=payload)
+    resp = await auth_client.post("/api/v1/auth/register", json=payload)
     assert resp.status_code == 409
 
 
 @pytest.mark.asyncio
-async def test_register_duplicate_email_conflict(client: AsyncClient):
+async def test_register_duplicate_email_conflict(auth_client: AsyncClient):
     """Duplicate email returns 409 even with a different username."""
-    await client.post(
+    await auth_client.post(
         "/api/v1/auth/register",
         json={"username": "u1", "email": "same@example.com", "password": "pw123456"},
     )
-    resp = await client.post(
+    resp = await auth_client.post(
         "/api/v1/auth/register",
         json={"username": "u2", "email": "same@example.com", "password": "pw123456"},
     )
@@ -65,9 +65,9 @@ async def test_register_duplicate_email_conflict(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_register_short_password_rejected(client: AsyncClient):
+async def test_register_short_password_rejected(auth_client: AsyncClient):
     """Password shorter than 6 chars fails validation (422)."""
-    resp = await client.post(
+    resp = await auth_client.post(
         "/api/v1/auth/register",
         json={"username": "short", "email": "short@example.com", "password": "12345"},
     )
@@ -75,13 +75,13 @@ async def test_register_short_password_rejected(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_login_returns_token(client: AsyncClient):
+async def test_login_returns_token(auth_client: AsyncClient):
     """POST /auth/login with correct credentials returns a JWT."""
-    await client.post(
+    await auth_client.post(
         "/api/v1/auth/register",
         json={"username": "bob", "email": "bob@example.com", "password": "secret123"},
     )
-    resp = await client.post(
+    resp = await auth_client.post(
         "/api/v1/auth/login",
         json={"username": "bob", "password": "secret123"},
     )
@@ -93,13 +93,13 @@ async def test_login_returns_token(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_login_with_email(client: AsyncClient):
+async def test_login_with_email(auth_client: AsyncClient):
     """Login accepts email in the username field too."""
-    await client.post(
+    await auth_client.post(
         "/api/v1/auth/register",
         json={"username": "carol", "email": "carol@example.com", "password": "secret123"},
     )
-    resp = await client.post(
+    resp = await auth_client.post(
         "/api/v1/auth/login",
         json={"username": "carol@example.com", "password": "secret123"},
     )
@@ -108,13 +108,13 @@ async def test_login_with_email(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_login_wrong_password(client: AsyncClient):
+async def test_login_wrong_password(auth_client: AsyncClient):
     """Wrong password returns 401."""
-    await client.post(
+    await auth_client.post(
         "/api/v1/auth/register",
         json={"username": "dave", "email": "dave@example.com", "password": "secret123"},
     )
-    resp = await client.post(
+    resp = await auth_client.post(
         "/api/v1/auth/login",
         json={"username": "dave", "password": "WRONG"},
     )
@@ -122,9 +122,9 @@ async def test_login_wrong_password(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_login_unknown_user(client: AsyncClient):
+async def test_login_unknown_user(auth_client: AsyncClient):
     """Login for a non-existent user returns 401."""
-    resp = await client.post(
+    resp = await auth_client.post(
         "/api/v1/auth/login",
         json={"username": "ghost", "password": "whatever"},
     )
@@ -132,26 +132,26 @@ async def test_login_unknown_user(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_me_requires_token(client: AsyncClient):
+async def test_me_requires_token(auth_client: AsyncClient):
     """GET /auth/me without a token returns 401."""
-    resp = await client.get("/api/v1/auth/me")
+    resp = await auth_client.get("/api/v1/auth/me")
     assert resp.status_code == 401
 
 
 @pytest.mark.asyncio
-async def test_me_returns_current_user(client: AsyncClient):
+async def test_me_returns_current_user(auth_client: AsyncClient):
     """GET /auth/me with a valid token returns the user profile."""
-    await client.post(
+    await auth_client.post(
         "/api/v1/auth/register",
         json={"username": "erin", "email": "erin@example.com", "password": "secret123"},
     )
-    login = await client.post(
+    login = await auth_client.post(
         "/api/v1/auth/login",
         json={"username": "erin", "password": "secret123"},
     )
     token = login.json()["access_token"]
 
-    resp = await client.get(
+    resp = await auth_client.get(
         "/api/v1/auth/me",
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -162,9 +162,9 @@ async def test_me_returns_current_user(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_me_invalid_token(client: AsyncClient):
+async def test_me_invalid_token(auth_client: AsyncClient):
     """GET /auth/me with a bogus token returns 401."""
-    resp = await client.get(
+    resp = await auth_client.get(
         "/api/v1/auth/me",
         headers={"Authorization": "Bearer not.a.real.token"},
     )

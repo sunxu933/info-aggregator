@@ -317,10 +317,7 @@ class SearchSupplementStrategy:
             r"/(art_)?[a-z0-9]{6,}\.(html|shtml|htm)$",  # /xxx12345.html
             r"/showinfo\.asp", r"/qadetail", r"/pressroom/",
         ]
-        for pat in date_patterns:
-            if _re.search(pat, path):
-                return True
-        return False
+        return any(_re.search(pat, path) for pat in date_patterns)
 
     async def discover(
         self,

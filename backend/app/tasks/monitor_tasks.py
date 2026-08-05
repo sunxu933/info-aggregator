@@ -13,6 +13,7 @@ P0 #11 (2026-06-30): 四维监控指标.
 """
 
 import asyncio
+import contextlib
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -179,10 +180,8 @@ async def _check_queue_backlog_async() -> dict[str, Any]:
             "alarm": alarm,
         }
     finally:
-        try:
+        async with contextlib.suppress(Exception):
             await redis_client.close()
-        except Exception:
-            pass
 
 
 # ---------------------------------------------------------------------------

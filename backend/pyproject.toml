@@ -84,6 +84,16 @@ exclude = '''
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+exclude = [
+    ".git",
+    ".venv",
+    "__pycache__",
+    "migrations",
+    "build",
+    "dist",
+]
+
+[tool.ruff.lint]
 select = [
     "E",   # pycodestyle errors
     "W",   # pycodestyle warnings
@@ -111,16 +121,8 @@ ignore = [
     "SIM108", # ternary operator (sometimes less readable than if/else)
     "UP007",  # Union to X | Y (not all Python versions support)
 ]
-exclude = [
-    ".git",
-    ".venv",
-    "__pycache__",
-    "migrations",
-    "build",
-    "dist",
-]
 
-[tool.ruff.isort]
+[tool.ruff.lint.isort]
 known-first-party = ["app"]
 
 [tool.mypy]

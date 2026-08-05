@@ -222,13 +222,20 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     Create async HTTP client for testing.
 
     Overrides the get_db dependency to use the same SQLite session
-    as db_session, so API routes operate on the test database.
+    as db_session, so API routes operate on the test database. Also bypasses
+    JWT auth by returning a persisted test user, and auto-associates seeded
+    Domain/Source rows with that user so multi-tenant filtering
+    (``user_id == current_user.id``) in the business endpoints matches.
     """
     if _app is None:
         pytest.skip("FastAPI app not available (import error)")
 
+    from sqlalchemy import event
+
     from app.core.auth import get_current_user
     from app.db.base import get_db
+    from app.models.domain import Domain
+    from app.models.source import Source
     from app.models.user import User
 
     async def _override_get_db() -> AsyncGenerator[AsyncSession, None]:
@@ -236,25 +243,67 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
 
     _app.dependency_overrides[get_db] = _override_get_db
 
-    # Bypass JWT auth in API tests: return a fixed test user so endpoints that
-    # depend on get_current_user don't 401. Tests that need a specific user
-    # context can still create real User rows in db_session and override this
-    # further in their own fixture.
+    # Persist a real test user so its UUID is concrete and rows referencing
+    # it via user_id resolve correctly. (User.id is UUID; Domain/Source.user_id
+    # stores its string form.)
     _test_user = User(
-        id=1,
         username="testuser",
         email="test@example.com",
-        password_hash="x",  # not used; auth is bypassed
+        password_hash="x",  # auth is bypassed; never used
         role="admin",
     )
+    db_session.add(_test_user)
+    await db_session.flush()  # assign a real UUID id
+    test_user_id = _test_user.id  # UUID object (Domain/Source.user_id stores UUID)
 
     async def _override_get_current_user() -> User:
         return _test_user
 
     _app.dependency_overrides[get_current_user] = _override_get_current_user
 
+    # Auto-associate seeded Domain/Source rows with the test user so endpoints
+    # that filter by ``user_id == current_user.id`` see the test data. Seeds in
+    # the test files don't set user_id (they predate multi-tenancy); rather
+    # than editing 10 files' helpers, stamp them at flush time.
+    # NOTE: async events aren't supported — register on the sync_session.
+    @event.listens_for(db_session.sync_session, "before_flush")
+    def _stamp_test_user(session, _flush_context, _instances):
+        for obj in session.new:
+            if isinstance(obj, (Domain, Source)) and getattr(obj, "user_id", None) is None:
+                obj.user_id = test_user_id
+
     # httpx 0.28+ removed the ``app=`` shortcut; use ASGITransport to drive
     # the FastAPI app in-process without a real network socket.
+    async with AsyncClient(
+        transport=ASGITransport(app=_app),
+        base_url="http://test",
+        follow_redirects=True,
+    ) as ac:
+        yield ac
+
+    _app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def auth_client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
+    """
+    HTTP client that uses the REAL auth chain (no get_current_user override).
+
+    Use this for tests that verify authentication itself (token required,
+    invalid token, /auth/me flow). The regular ``client`` fixture bypasses
+    auth to exercise business endpoints; those auth-verification tests must
+    not use it. Only get_db is overridden (same SQLite session).
+    """
+    if _app is None:
+        pytest.skip("FastAPI app not available (import error)")
+
+    from app.db.base import get_db
+
+    async def _override_get_db() -> AsyncGenerator[AsyncSession, None]:
+        yield db_session
+
+    _app.dependency_overrides[get_db] = _override_get_db
+
     async with AsyncClient(
         transport=ASGITransport(app=_app),
         base_url="http://test",

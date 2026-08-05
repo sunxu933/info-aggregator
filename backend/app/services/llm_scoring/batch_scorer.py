@@ -4,6 +4,7 @@ Batch Scorer
 Manages batch article scoring with caching, progress tracking, and error handling.
 """
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -243,10 +244,8 @@ class BatchScorer:
             if count > self.daily_limit:
                 # Roll back the increment so retries tomorrow see the right number
                 # (best-effort; if Redis is down here, the next batch will correct it)
-                try:
+                async with contextlib.suppress(Exception):
                     await self.redis.decrby(key, increment)
-                except Exception:
-                    pass
                 return False, count
 
             usage_ratio = count / self.daily_limit
