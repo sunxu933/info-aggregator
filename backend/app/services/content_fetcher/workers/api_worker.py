@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from app.core.http_headers import browser_headers
 from app.models.source import Source
 from app.utils.logger import get_logger
 
@@ -25,7 +26,7 @@ class APIWorker:
     Handles API authentication, pagination, and response parsing.
     """
 
-    DEFAULT_USER_AGENT = "Info-Aggregator/1.0 (+https://info-aggregator.example.com/bot)"
+    DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     DEFAULT_TIMEOUT = 30
     MAX_ITEMS = 100
 
@@ -72,7 +73,7 @@ class APIWorker:
         if self._client is None:
             self._client = httpx.AsyncClient(
                 timeout=self.DEFAULT_TIMEOUT,
-                headers={"User-Agent": self.DEFAULT_USER_AGENT},
+                headers=browser_headers({"User-Agent": self.DEFAULT_USER_AGENT}),
                 follow_redirects=True,
             )
         return self._client

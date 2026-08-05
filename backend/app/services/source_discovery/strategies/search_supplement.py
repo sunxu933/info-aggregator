@@ -269,6 +269,59 @@ class SearchSupplementStrategy:
 
         return False, ""
 
+    def _is_single_article_url(self, url: str) -> bool:
+        """Detect URLs that point to a single article/entry, not a list page.
+
+        The HTML fetcher needs *list/channel* pages (blog index, news section)
+        to discover multiple article links. Single-article landing pages and
+        encyclopedia entries yield zero follow-up articles and end up as
+        permanently failing sources. This heuristic filters them at discovery
+        time so they never enter the source table.
+
+        Whitelisted hosts (major brands / trust roots) are exempt: their
+        ``/article/123`` paths may legitimately be a content hub.
+
+        Args:
+            url: URL string (already normalized lowercase).
+
+        Returns:
+            True if the URL looks like a single article / wiki entry.
+        """
+        if not url:
+            return False
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            return False
+        hostname = (parsed.hostname or "").lower()
+        path = parsed.path or ""
+
+        # Exempt whitelisted hosts (same logic as _is_blacklisted).
+        for allowed in URL_WHITELIST_HOSTS:
+            if hostname == allowed or hostname.endswith("." + allowed):
+                return False
+
+        # Encyclopedia / wiki entries (baike.baidu.com/item/...) — not news feeds.
+        if "/item/" in path:
+            return True
+
+        # Date-stamped single articles: /2026/0715/..., /2025-02/..., /t20241230_...
+        import re as _re
+        date_patterns = [
+            r"/\d{4}/\d{2,4}/",      # /2026/0715/
+            r"/\d{4}-\d{2}-?\d{0,2}/",  # /2025-02/ or /2025-02-13/
+            r"/t\d{6,}",               # /t20241230_
+            r"/content_\d{6,}",        # /content_37849345
+            r"/info/\d+/\d+",         # /info/1069/15564
+            r"/art/\d{4}/",            # /art/2026/
+            r"/(art_)?[a-z0-9]{6,}\.(html|shtml|htm)$",  # /xxx12345.html
+            r"/showinfo\.asp", r"/qadetail", r"/pressroom/",
+        ]
+        for pat in date_patterns:
+            if _re.search(pat, path):
+                return True
+        return False
+
     async def discover(
         self,
         keywords: list[str] | None = None,
@@ -451,6 +504,16 @@ class SearchSupplementStrategy:
                 if is_blocked:
                     logger.info(
                         f"Blacklisted discovery result: reason={reason} url={url} query='{query}'"
+                    )
+                    continue
+
+                # Skip single-article / encyclopedia landing pages: the HTML
+                # fetcher needs list/channel pages to harvest multiple articles.
+                # See MEMORY: "source URL must be a list/blog index, not a single
+                # article URL". These were the root cause of 34 suspended sources.
+                if self._is_single_article_url(url):
+                    logger.info(
+                        f"Skip single-article URL (not a list page): {url} query='{query}'"
                     )
                     continue
 

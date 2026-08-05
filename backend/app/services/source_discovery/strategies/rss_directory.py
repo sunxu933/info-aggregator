@@ -15,6 +15,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.http_headers import browser_headers
 from app.models.source_discovery import DISCOVERY_METHODS, DISCOVERY_STATUS, SourceDiscovery
 
 logger = logging.getLogger(__name__)
@@ -157,11 +158,11 @@ class RSSDirectoryStrategy:
         self._discovered_feeds: set[str] = set()
 
         # Configure HTTP client
-        headers = {
-            "User-Agent": user_agent
-            or "Mozilla/5.0 (compatible; RSSDirectoryStrategy/1.0; +https://info-aggregator.bot)",
-            "Accept": "application/json, application/rss+xml, application/xml, */*",
-        }
+        headers = browser_headers(
+            {"Accept": "application/json, application/rss+xml, application/xml, */*"}
+        )
+        if user_agent:
+            headers["User-Agent"] = user_agent
         self._client = httpx.AsyncClient(
             headers=headers,
             timeout=timeout,
@@ -483,9 +484,7 @@ class RSSDirectoryStrategy:
             }
 
             # Podcast Index requires authentication headers
-            headers = {
-                "User-Agent": "RSSDirectoryStrategy/1.0",
-            }
+            headers = {"User-Agent": "RSSDirectoryStrategy/1.0 (Mozilla/5.0 compatible; Chrome/126)"}
 
             response = await self._client.get(url, params=params, headers=headers)
             response.raise_for_status()

@@ -37,6 +37,25 @@ LAUNCHERS = [
 ]
 
 
+def wait_for_port(host: str, port: int, timeout: float = 40.0) -> bool:
+    """Wait until a TCP port accepts connections.
+
+    On a cold boot the WSL2 native localhost forward that bridges the
+    docker-exposed Redis port (6380) to Windows can lag behind WSL startup.
+    This non-daemon check gates the app processes on Redis availability so
+    Celery does not start before the broker is reachable.
+    """
+    import socket
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=2):
+                return True
+        except OSError:
+            time.sleep(1)
+    return False
+
+
 def main() -> None:
     print("=" * 60)
     print("  info-aggregator 全栈无窗口启动")
@@ -56,6 +75,12 @@ def main() -> None:
         )
         if wait:
             time.sleep(wait)
+        if script == "launch_wsl_keepalive.py":
+            if wait_for_port("127.0.0.1", 6380):
+                print("  -> Redis 6380 ready (WSL2 native localhost forward)")
+            else:
+                print("  !! WARNING: Redis 6380 not reachable; Celery may fail to connect.")
+                print("     Try `wsl --shutdown` then re-run, or check docker container info-redis.")
     print()
     print("  全部启动命令已发出(无窗口后台运行).")
     print("  等 ~30s 让 uvicorn 启动 + next 编译完成.")

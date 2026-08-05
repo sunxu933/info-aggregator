@@ -49,6 +49,15 @@ def kill_celery() -> None:
                 print(f"  celery PID={pid}")
                 kill_tree(pid)
                 killed += 1
+    # Clean up PID files
+    from pathlib import Path
+    pid_dir = Path(__file__).resolve().parent.parent / "logs"
+    for pf in [pid_dir / "celery-worker.pid", pid_dir / "celery-beat.pid",
+               pid_dir / "celery-fetch.pid", pid_dir / "celery-discovery.pid"]:
+        if pf.exists():
+            pf.unlink()
+            print(f"    removed {pf.name}")
+
     if not killed:
         print("  (wmic 未找到 celery 进程, 可能已停或 wmic 不可用)")
 

@@ -1,4 +1,4 @@
-"""
+﻿"""
 Main Source Discoverer orchestrates all discovery strategies.
 
 Coordinates multiple discovery strategies to find new information sources,
@@ -8,10 +8,13 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urljoin, urlparse
 
+import httpx
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.http_headers import browser_headers
 from app.models.domain import Domain
 from app.models.source import Source
 from app.models.source_discovery import SourceDiscovery
@@ -23,6 +26,38 @@ from app.services.source_discovery.strategies import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Common RSS/Atom feed paths to probe when auto-detecting feeds.
+# Ordered by likelihood of success on typical blog/CMS platforms.
+_RSS_FEED_PATHS = [
+    "/feed",
+    "/rss",
+    "/feed.xml",
+    "/rss.xml",
+    "/atom.xml",
+    "/index.xml",
+    "/feeds/posts/default",  # Blogger
+    "/wp-feed",              # WordPress variant
+    "/blog/feed",
+    "/articles/feed",
+]
+
+# URL path patterns that indicate a single article/page, not a feed-worthy source.
+# These should NOT be promoted as web_scrape sources (they'll never produce new content).
+_ARTICLE_URL_PATTERNS = [
+    "/item/",           # baike.baidu.com/item/...
+    "/ans/",            # zhihu.com/tardis/bd/ans/...
+    "/wiki/",           # docs.feishu.cn/v/wiki/...
+    "/read/",           # vzkoo.com/read/...
+    "/infoById/",       # ccpit.org/infoById/...
+    "/paper/",          # academic papers
+    "/hash/",           # neurips.cc/paper/.../hash/...
+    "/doi/",            # dl.acm.org/doi/...
+    "/pdf/",            # *.pdf links
+    "/c_",              # government news articles (*.gov.cn/.../c_*.htm)
+    "/t20",             # government news articles
+    "/p/",              # some blog platforms (medium-style /p/ post URLs)
+]
 
 
 @dataclass(frozen=True)
@@ -535,6 +570,9 @@ class SourceDiscoverer:
         """
         Process a single discovery from a strategy.
 
+        Filters out individual article pages (which never produce new content)
+        and auto-detects RSS feeds for blog/website homepages.
+
         Args:
             discovery_dict: Discovery data from strategy
             strategy_name: Name of the strategy that found it
@@ -546,6 +584,20 @@ class SourceDiscoverer:
         url = discovery_dict.get("url")
         if not url:
             return "failed"
+
+        # Filter 1: Skip individual article pages — they'll never produce new content
+        if self._is_article_page(url):
+            logger.debug(f"Skipping article page (not a feed source): {url}")
+            return "failed"
+
+        # Filter 2: If no rss_url provided, try to auto-detect RSS feed
+        if not discovery_dict.get("rss_url") and discovery_dict.get("fetch_strategy") != "rss":
+            rss_url = await self._try_detect_rss_feed(url)
+            if rss_url:
+                discovery_dict["rss_url"] = rss_url
+                discovery_dict["fetch_strategy"] = "rss"
+                discovery_dict["source_type"] = "rss"
+                logger.info(f"Auto-detected RSS feed for {url} -> {rss_url}")
 
         # Check for existing discovery
         existing = await self._find_existing_discovery(url)
@@ -576,6 +628,105 @@ class SourceDiscoverer:
             select(SourceDiscovery).where(SourceDiscovery.url == url)
         )
         return result.scalar_one_or_none()
+
+    @staticmethod
+    def _is_article_page(url: str) -> bool:
+        """
+        Check if a URL looks like an individual article/page rather than
+        a feed-worthy source (blog homepage, news index, etc.).
+
+        Article pages will never produce new content on subsequent fetches,
+        so they should not be added as sources.
+        """
+        parsed = urlparse(url)
+        path = parsed.path.lower()
+
+        # Root or very short paths are likely homepages — keep them
+        if len(path) <= 1 or path == "/":
+            return False
+
+        # Check against known article URL patterns
+        for pattern in _ARTICLE_URL_PATTERNS:
+            if pattern in path:
+                return True
+
+        # URLs ending in .pdf, .doc, .docx are documents, not feeds
+        if path.endswith((".pdf", ".doc", ".docx", ".ppt", ".pptx")):
+            return True
+
+        # URLs with date-like segments (YYYY/MM/DD or YYYY-MM-DD) are articles
+        import re
+        if re.search(r"/(20\d{2}[/\-]\d{1,2}[/\-]\d{1,2})/", path):
+            return True
+
+        # URLs with very long path segments (likely article slugs, not feed paths)
+        segments = [s for s in path.split("/") if s]
+        if segments and len(segments[-1]) > 60:
+            return True
+
+        return False
+
+    @staticmethod
+    async def _try_detect_rss_feed(url: str) -> str | None:
+        """
+        Try to find an RSS/Atom feed for a given URL by probing common paths.
+
+        Checks the URL's HTML for <link rel="alternate" type="application/rss+xml">
+        tags first, then falls back to probing common feed paths.
+
+        Args:
+            url: Base URL of the website
+
+        Returns:
+            RSS feed URL if found, None otherwise
+        """
+        parsed = urlparse(url)
+        base_url = f"{parsed.scheme}://{parsed.netloc}"
+
+        # Step 1: Fetch the page and look for <link rel="alternate"> RSS tags
+        try:
+            async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+                resp = await client.get(
+                    url,
+                    headers=browser_headers(),
+                )
+                if resp.status_code == 200:
+                    # Check for RSS link tags in HTML
+                    text = resp.text[:5000].lower()
+                    import re
+                    matches = re.findall(
+                        r'<link[^>]+type=["\']application/(?:rss|atom)\+xml["\'][^>]+href=["\']([^"\']+)["\']',
+                        text,
+                    )
+                    if matches:
+                        feed_url = matches[0]
+                        if not feed_url.startswith("http"):
+                            feed_url = urljoin(base_url, feed_url)
+                        return feed_url
+        except Exception:
+            pass  # Best-effort; continue to path probing
+
+        # Step 2: Probe common RSS feed paths
+        try:
+            async with httpx.AsyncClient(timeout=5, follow_redirects=True) as client:
+                for path in _RSS_FEED_PATHS:
+                    feed_url = base_url + path
+                    try:
+                        resp = await client.head(
+                            feed_url,
+                            headers=browser_headers(),
+                        )
+                        content_type = resp.headers.get("content-type", "")
+                        if resp.status_code == 200 and (
+                            "xml" in content_type or "rss" in content_type
+                        ):
+                            return feed_url
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+
+        return None
 
     async def _create_discovery(
         self,
@@ -626,19 +777,21 @@ class SourceDiscoverer:
             # P0 #7 (2026-06-30): 优先用对齐模型的 `name` 字段, 老 strategy
             # 仍传 `title`, 兼容读取.
             "name": (
-                discovery_dict.get("name")
-                or discovery_dict.get("title")
-                or discovery_dict["url"]
+                (discovery_dict.get("name") or discovery_dict.get("title") or discovery_dict["url"])[:200]
             ),
-            "url": discovery_dict["url"],
+            "url": discovery_dict["url"][:500],
             "rss_url": discovery_dict.get("rss_url"),
-            "fetch_strategy": discovery_dict.get("fetch_strategy", "rss"),
-            "source_type": discovery_dict.get("source_type", "rss"),
+            "fetch_strategy": (discovery_dict.get("fetch_strategy") or "rss")[:50],
+            "source_type": (discovery_dict.get("source_type") or "rss")[:50],
             "discovery_method": discovery_dict.get(
                 "discovery_method",
                 strategy_name,
             ),
-            "discovery_source": (discovery_dict.get("metadata") or {}).get("directory"),
+            "discovery_source": (
+                discovery_dict.get("metadata")
+                if isinstance(discovery_dict.get("metadata"), dict)
+                else {}
+            ).get("directory"),
             "discovery_metadata": discovery_dict.get("metadata"),
             "confidence": discovery_dict.get("quality_score", 0.5),
             "description": discovery_dict.get("description"),

@@ -9,6 +9,7 @@ from typing import Any
 
 import feedparser
 
+from app.core.http_headers import browser_headers
 from app.models.source import Source
 from app.services.content_fetcher.fetchers.base import BaseFetcher, FetchError
 from app.utils.logger import get_logger
@@ -23,7 +24,7 @@ class RSSFetcher(BaseFetcher):
     Uses feedparser to parse feeds and extract article entries.
     """
 
-    USER_AGENT = "Info-Aggregator/1.0 (+https://info-aggregator.example.com/bot)"
+    USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
     def __init__(self, timeout: int = 30) -> None:
         """
@@ -88,7 +89,7 @@ class RSSFetcher(BaseFetcher):
         try:
             async with httpx.AsyncClient(
                 timeout=self._timeout,
-                headers={"User-Agent": self.USER_AGENT},
+                headers=browser_headers({"User-Agent": self.USER_AGENT}),
                 follow_redirects=True,
             ) as client:
                 response = await client.get(feed_url)

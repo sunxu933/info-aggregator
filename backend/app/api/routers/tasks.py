@@ -10,8 +10,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import get_current_user
 from app.db.base import get_db
+from app.models.domain import Domain
 from app.models.fetch_task import FetchTask
+from app.models.user import User
 from app.schemas.task import (
     TaskListResponse,
     TaskResponse,
@@ -33,6 +36,7 @@ async def list_tasks(
     skip: int = Query(0, ge=0, description="Number of items to skip"),
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get list of tasks with optional filtering.
@@ -48,7 +52,8 @@ async def list_tasks(
     Returns:
         Paginated list of tasks
     """
-    query = select(FetchTask)
+    user_domain_ids = select(Domain.id).where(Domain.user_id == current_user.id)
+    query = select(FetchTask).where(FetchTask.domain_id.in_(user_domain_ids))
 
     if status_filter:
         query = query.where(FetchTask.status == status_filter)
@@ -83,6 +88,7 @@ async def list_tasks(
 async def get_task_stats(
     task_type: str | None = Query(None, description="Filter by task type"),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get task statistics.
@@ -94,7 +100,8 @@ async def get_task_stats(
     Returns:
         Task statistics
     """
-    query = select(FetchTask)
+    user_domain_ids = select(Domain.id).where(Domain.user_id == current_user.id)
+    query = select(FetchTask).where(FetchTask.domain_id.in_(user_domain_ids))
     if task_type:
         query = query.where(FetchTask.task_type == task_type)
 
@@ -164,6 +171,7 @@ async def get_task_stats(
 async def get_task(
     task_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get task details by ID.
@@ -175,7 +183,13 @@ async def get_task(
     Returns:
         Task details
     """
-    result = await session.execute(select(FetchTask).where(FetchTask.id == task_id))
+    user_domain_ids = select(Domain.id).where(Domain.user_id == current_user.id)
+    result = await session.execute(
+        select(FetchTask).where(
+            FetchTask.id == task_id,
+            FetchTask.domain_id.in_(user_domain_ids),
+        )
+    )
     task = result.scalar_one_or_none()
 
     if task is None:
@@ -191,6 +205,7 @@ async def get_task(
 async def trigger_discovery_task_endpoint(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Manually trigger source discovery task for a domain.
@@ -204,9 +219,12 @@ async def trigger_discovery_task_endpoint(
     """
     from app.models.domain import Domain
 
-    # Verify domain exists
+    # Verify domain exists and belongs to the current user
     domain_result = await session.execute(
-        select(Domain).where(Domain.id == domain_id)
+        select(Domain).where(
+            Domain.id == domain_id,
+            Domain.user_id == current_user.id,
+        )
     )
     domain = domain_result.scalar_one_or_none()
     if domain is None:
@@ -231,6 +249,7 @@ async def trigger_discovery_task_endpoint(
 async def trigger_fetch_task_endpoint(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Manually trigger content fetch task for a domain.
@@ -244,9 +263,12 @@ async def trigger_fetch_task_endpoint(
     """
     from app.models.domain import Domain
 
-    # Verify domain exists
+    # Verify domain exists and belongs to the current user
     domain_result = await session.execute(
-        select(Domain).where(Domain.id == domain_id)
+        select(Domain).where(
+            Domain.id == domain_id,
+            Domain.user_id == current_user.id,
+        )
     )
     domain = domain_result.scalar_one_or_none()
     if domain is None:
@@ -271,6 +293,7 @@ async def trigger_fetch_task_endpoint(
 async def trigger_scoring_task_endpoint(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Manually trigger quality scoring task for a domain.
@@ -285,9 +308,12 @@ async def trigger_scoring_task_endpoint(
     from app.models.article import Article
     from app.models.domain import Domain
 
-    # Verify domain exists
+    # Verify domain exists and belongs to the current user
     domain_result = await session.execute(
-        select(Domain).where(Domain.id == domain_id)
+        select(Domain).where(
+            Domain.id == domain_id,
+            Domain.user_id == current_user.id,
+        )
     )
     domain = domain_result.scalar_one_or_none()
     if domain is None:

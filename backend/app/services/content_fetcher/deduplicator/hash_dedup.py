@@ -27,15 +27,18 @@ class HashDeduplicator:
     # Hash expiration (7 days)
     HASH_EXPIRE_SECONDS = 7 * 24 * 3600
 
-    def __init__(self, redis_client: Redis) -> None:
+    def __init__(self, redis_client: Redis | None) -> None:
         """
         Initialize the hash deduplicator.
 
         Args:
-            redis_client: Redis client instance
+            redis_client: Redis client instance (None = skip Redis dedup, fall back to DB only)
         """
         self.redis = redis_client
+        self._redis_available = redis_client is not None
         self._logger = logger
+        if not self._redis_available:
+            self._logger.warning("HashDeduplicator: Redis unavailable, skipping Redis-based dedup (may allow some duplicates)")
 
     async def check_url_duplicate(self, url: str) -> bool:
         """
@@ -47,6 +50,9 @@ class HashDeduplicator:
         Returns:
             True if URL is a duplicate
         """
+        if not self._redis_available:
+            return False  # Redis unavailable: don't flag as duplicate
+
         url_hash = self.generate_url_hash(url)
         key = f"{self.URL_HASH_PREFIX}{url_hash}"
 
@@ -65,6 +71,9 @@ class HashDeduplicator:
             url: URL to mark
             expire: Optional expiration time in seconds
         """
+        if not self._redis_available:
+            return  # Redis unavailable: skip marking
+
         url_hash = self.generate_url_hash(url)
         key = f"{self.URL_HASH_PREFIX}{url_hash}"
 
@@ -81,6 +90,9 @@ class HashDeduplicator:
         Returns:
             True if content is a duplicate
         """
+        if not self._redis_available:
+            return False  # Redis unavailable: don't flag as duplicate
+
         if not content:
             return False
 
@@ -102,6 +114,9 @@ class HashDeduplicator:
             content: Content to mark
             expire: Optional expiration time in seconds
         """
+        if not self._redis_available:
+            return  # Redis unavailable: skip marking
+
         if not content:
             return
 
@@ -121,6 +136,9 @@ class HashDeduplicator:
         Returns:
             Dictionary mapping URLs to duplicate status
         """
+        if not self._redis_available:
+            return {}  # Redis unavailable: treat all as non-duplicate
+
         if not urls:
             return {}
 
@@ -146,6 +164,9 @@ class HashDeduplicator:
             urls: List of URLs to mark
             expire: Optional expiration time in seconds
         """
+        if not self._redis_available:
+            return  # Redis unavailable: skip marking
+
         if not urls:
             return
 
@@ -229,6 +250,9 @@ class HashDeduplicator:
         Returns:
             Dictionary with hash counts
         """
+        if not self._redis_available:
+            return {"url_hashes": 0, "content_hashes": 0, "total": 0}
+
         url_count = 0
         content_count = 0
 

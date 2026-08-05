@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 from bs4 import BeautifulSoup
 
+from app.core.http_headers import browser_headers
 from app.models.source import Source
 from app.services.content_fetcher.fetchers.base import BaseFetcher, FetchError
 from app.utils.logger import get_logger
@@ -25,7 +26,7 @@ class HTMLFetcher(BaseFetcher):
     for common article structures.
     """
 
-    USER_AGENT = "Info-Aggregator/1.0 (+https://info-aggregator.example.com/bot)"
+    USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
     def __init__(self, timeout: int = 30) -> None:
         """
@@ -57,7 +58,7 @@ class HTMLFetcher(BaseFetcher):
             # Fetch the main page
             async with httpx.AsyncClient(
                 timeout=self._timeout,
-                headers={"User-Agent": self.USER_AGENT},
+                headers=browser_headers({"User-Agent": self.USER_AGENT}),
                 follow_redirects=True,
             ) as client:
                 response = await client.get(source.url)
@@ -167,8 +168,8 @@ class HTMLFetcher(BaseFetcher):
         Returns:
             List of article URLs
         """
-        from urllib.parse import urljoin, urlparse
         import re
+        from urllib.parse import urljoin, urlparse
 
         article_patterns = [
             r"/article/", r"/news/", r"/post/", r"/blog/",

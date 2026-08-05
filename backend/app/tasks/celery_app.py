@@ -8,12 +8,18 @@ Provides Celery app with async task support for:
 """
 import asyncio as _asyncio
 
+import nest_asyncio
+
+# Allow nested event loops so celery tasks (which use asyncio.run())
+# can run inside FastAPI's existing event loop when task_always_eager=True.
+nest_asyncio.apply()
+
 from celery import Celery
 from celery.schedules import crontab
 
 from app.core.config import settings
 from app.db.base import engine as _db_engine
-from app.tasks.celery_beat_patch import apply_beat_patch, is_dbm_available
+from app.tasks.celery_beat_patch import apply_beat_patch
 
 # Replace Celery beat's shelve/dbm dependency with an in-memory shim.
 # Required on Windows Python 3.13+ (no bundled dbm backend).  See
@@ -58,12 +64,13 @@ _asyncio.run = _safe_asyncio_run
 celery_app = Celery(
     "info_aggregator",
     broker=settings.celery_broker_url,
-    backend=settings.celery_result_backend,
+    backend=None if settings.celery_always_eager else settings.celery_result_backend,
     include=[
         "app.tasks.fetch_tasks",
         "app.tasks.discovery_tasks",
         "app.tasks.scoring_tasks",
         "app.tasks.embedding_tasks",
+        "app.tasks.monitor_tasks",
     ],
 )
 
@@ -208,10 +215,16 @@ if settings.celery_beat_schedule_enabled:
             "schedule": crontab(minute=45, hour="*/6"),
             "options": {"queue": "scoring"},
         },
-        # Platform monitoring - every hour (4 health metrics)
-        "platform-monitor-hourly": {
+        # Platform monitoring - every 5 minutes (infra + freshness + external)
+        "platform-monitor-5min": {
             "task": "app.tasks.monitor_tasks.run_monitoring",
-            "schedule": crontab(minute=5),
+            "schedule": crontab(minute="*/5"),
             "options": {"queue": "default"},
+        },
+        # Prune old monitoring snapshots daily at 03:30 (keep 7 days)
+        "monitor-cleanup-daily": {
+            "task": "app.tasks.monitor_tasks.cleanup_snapshots",
+            "schedule": crontab(hour=3, minute=30),
+            "options": {"queue": "default", "kwargs": {"keep_days": 7}},
         },
     }

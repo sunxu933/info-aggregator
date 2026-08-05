@@ -16,14 +16,13 @@ Usage:
 
 import logging
 import urllib.robotparser
-from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_USER_AGENT = "Info-Aggregator/1.0"
+DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 ROBOTS_TXT_CACHE_TTL = 3600  # 1 hour cache per domain
 
 

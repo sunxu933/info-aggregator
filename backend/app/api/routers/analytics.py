@@ -11,12 +11,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import get_current_user
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
 from app.models.fetch_task import FetchTask
 from app.models.scoring_feedback import ScoringFeedback
 from app.models.source import Source
+from app.models.user import User
 from app.schemas.analytics import (
     AnalyticsResponse,
     ArticleAnalytics,
@@ -37,6 +39,7 @@ async def get_domain_analytics(
     start_date: date | None = Query(None, description="Analysis period start date"),
     end_date: date | None = Query(None, description="Analysis period end date"),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get comprehensive analytics for a domain.
@@ -50,9 +53,12 @@ async def get_domain_analytics(
     Returns:
         Domain analytics
     """
-    # Verify domain exists
+    # Verify domain exists and belongs to the current user
     domain_result = await session.execute(
-        select(Domain).where(Domain.id == domain_id)
+        select(Domain).where(
+            Domain.id == domain_id,
+            Domain.user_id == current_user.id,
+        )
     )
     domain = domain_result.scalar_one_or_none()
     if domain is None:
@@ -329,9 +335,10 @@ async def get_domain_analytics(
 @router.get("/overview", response_model=OverviewResponse)
 async def get_overview(
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
-    Get system overview with statistics across all domains.
+    Get system overview with statistics scoped to the current user.
 
     Args:
         session: Database session
@@ -339,30 +346,51 @@ async def get_overview(
     Returns:
         System overview
     """
-    # Get total counts
-    total_domains_result = await session.execute(select(func.count()).select_from(Domain))
+    # Subquery: source IDs owned by the current user (for article/task scoping)
+    user_source_ids = select(Source.id).where(Source.user_id == current_user.id)
+
+    # Get total counts (user-scoped)
+    total_domains_result = await session.execute(
+        select(func.count())
+        .select_from(Domain)
+        .where(Domain.user_id == current_user.id)
+    )
     total_domains = total_domains_result.scalar() or 0
 
-    total_sources_result = await session.execute(select(func.count()).select_from(Source))
+    total_sources_result = await session.execute(
+        select(func.count())
+        .select_from(Source)
+        .where(Source.user_id == current_user.id)
+    )
     total_sources = total_sources_result.scalar() or 0
 
-    total_articles_result = await session.execute(select(func.count()).select_from(Article))
+    total_articles_result = await session.execute(
+        select(func.count())
+        .select_from(Article)
+        .where(Article.source_id.in_(user_source_ids))
+    )
     total_articles = total_articles_result.scalar() or 0
 
-    # Get active tasks (pending or running)
+    # Get active tasks (pending or running), user-scoped
     active_tasks_result = await session.execute(
         select(func.count())
         .select_from(FetchTask)
-        .where(FetchTask.status.in_(["pending", "running"]))
+        .where(
+            FetchTask.status.in_(["pending", "running"]),
+            FetchTask.source_id.in_(user_source_ids),
+        )
     )
     active_tasks = active_tasks_result.scalar() or 0
 
-    # Get articles in last 24 hours
+    # Get articles in last 24 hours, user-scoped
     yesterday = datetime.utcnow() - timedelta(days=1)
     recent_articles_result = await session.execute(
         select(func.count())
         .select_from(Article)
-        .where(Article.fetched_at >= yesterday)
+        .where(
+            Article.fetched_at >= yesterday,
+            Article.source_id.in_(user_source_ids),
+        )
     )
     articles_last_24h = recent_articles_result.scalar() or 0
 
@@ -374,7 +402,7 @@ async def get_overview(
         articles_last_24h=articles_last_24h,
     )
 
-    # Get domain summaries
+    # Get domain summaries (user-scoped)
     domain_summaries_result = await session.execute(
         select(
             Domain.id,
@@ -383,8 +411,9 @@ async def get_overview(
             func.count(Article.id).label("article_count"),
             func.max(Article.fetched_at).label("last_activity"),
         )
-        .outerjoin(Source, Domain.id == Source.domain_id)
-        .outerjoin(Article, Domain.id == Article.domain_id)
+        .outerjoin(Source, and_(Domain.id == Source.domain_id, Source.user_id == current_user.id))
+        .outerjoin(Article, and_(Domain.id == Article.domain_id, Article.source_id.in_(user_source_ids)))
+        .where(Domain.user_id == current_user.id)
         .group_by(Domain.id, Domain.name)
         .order_by(desc("article_count"))
         .limit(10)

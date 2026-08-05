@@ -14,6 +14,7 @@ from app.api.routers import (
     content,
     domains,
     feedback,
+    monitor,
     quality,
     source_discovery,
     source_management,
@@ -35,3 +36,4 @@ api_router.include_router(admin.router, tags=["admin"])
 api_router.include_router(source_discovery.router, prefix="/source-discovery", tags=["source-discovery"])
 api_router.include_router(source_management.router, tags=["source-management"])
 api_router.include_router(content.router, tags=["content"])
+api_router.include_router(monitor.router, tags=["monitor"])

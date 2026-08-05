@@ -4,11 +4,9 @@ Embedding service factory.
 Provides a unified interface for generating text embeddings via configurable
 providers (Jina AI, Zhipu AI, OpenAI, etc.).
 """
-import asyncio
 import os
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Protocol
 
 import httpx
 import numpy as np

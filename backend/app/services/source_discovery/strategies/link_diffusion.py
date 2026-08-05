@@ -14,6 +14,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.http_headers import browser_headers
 from app.models.source_discovery import DISCOVERY_METHODS, DISCOVERY_STATUS, SourceDiscovery
 
 logger = logging.getLogger(__name__)
@@ -139,11 +140,10 @@ class LinkDiffusionStrategy:
         self._discovered_urls: set[str] = set()
         self._processed_urls: set[str] = set()
 
-        # Configure HTTP client
-        headers = {
-            "User-Agent": user_agent
-            or "Mozilla/5.0 (compatible; LinkDiffusion/1.0; +https://info-aggregator.bot)"
-        }
+        # Configure HTTP client with browser-like headers
+        headers = browser_headers()
+        if user_agent:
+            headers["User-Agent"] = user_agent
         self._client = httpx.AsyncClient(
             headers=headers,
             timeout=timeout,

@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from redis.asyncio import from_url
-from sqlalchemy import and_, func, select
+from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.db.base import get_db_context
@@ -320,7 +320,16 @@ async def _check_source_failure_rate_async() -> dict[str, Any]:
         )
         never_crawled = never_crawled_result.scalar() or 0
 
-        failure_rate = (failed + never_crawled) / total
+        # De-duplicated count: a source may match BOTH conditions.
+        from sqlalchemy import or_ as _or
+        failing_result = await db.execute(
+            select(func.count(Source.id)).where(
+                Source.is_active == True,
+                _or(Source.consecutive_failures >= 5, Source.last_crawl_at.is_(None)),
+            )
+        )
+        failing_union = failing_result.scalar() or 0
+        failure_rate = failing_union / total
         threshold = SOURCE_FAILURE_THRESHOLD
         alarm = failure_rate > threshold
 
@@ -354,55 +363,45 @@ async def _check_source_failure_rate_async() -> dict[str, Any]:
 @celery_app.task(name="app.tasks.monitor_tasks.run_monitoring")
 def run_monitoring() -> dict[str, Any]:
     """
-    运行完整的监控检查 (4 项指标).
-    由 Celery Beat 按周期调度 (当前: 每小时).
-    若任一指标触发告警, 汇总日志.
+    Run the full monitoring pipeline.
 
-    Returns:
-        Dict with all monitoring results
+    Delegates to :mod:`app.services.monitoring.orchestrator` which probes
+    infrastructure, data freshness, external dependencies and business
+    metrics, persists a snapshot and reconciles alerts. Scheduled every 5
+    minutes by Celery beat.
     """
-    logger.info("[monitor] Running full monitoring check...")
+    try:
+        return asyncio.run(_run_orchestrator_async())
+    except Exception as e:
+        logger.error(f"run_monitoring failed: {e}", exc_info=True)
+        return {"success": False, "error": str(e)}
 
-    results: dict[str, Any] = {}
-    alarm_count = 0
 
-    # 依次执行 4 项检查
-    check_tasks = [
-        ("fetch_success_rate", check_fetch_success_rate),
-        ("queue_backlog", check_queue_backlog),
-        ("llm_failure_rate", check_llm_failure_rate),
-        ("source_failure_rate", check_source_failure_rate),
-    ]
+async def _run_orchestrator_async() -> dict[str, Any]:
+    """Async wrapper that runs the monitoring orchestrator."""
+    from app.services.monitoring.orchestrator import run_full_monitoring
+    result = await run_full_monitoring()
+    return {"success": True, **result}
 
-    for name, task in check_tasks:
-        try:
-            result = task()
-            results[name] = result
-            if result.get("alarm"):
-                alarm_count += 1
-        except Exception as e:
-            logger.error(f"[monitor] {name} check failed: {e}")
-            results[name] = {"alarm": False, "error": str(e)}
 
-    if alarm_count > 0:
-        logger.warning(
-            f"[MONITOR] 共 {alarm_count}/{len(check_tasks)} 项指标触发告警. "
-            f"详情: fetch_success={results.get('fetch_success_rate', {}).get('alarm')}, "
-            f"queue={results.get('queue_backlog', {}).get('alarm')}, "
-            f"llm={results.get('llm_failure_rate', {}).get('alarm')}, "
-            f"source={results.get('source_failure_rate', {}).get('alarm')}"
-        )
-    else:
-        logger.info(
-            f"[monitor] 全 {len(check_tasks)} 项指标正常"
-        )
+@celery_app.task(name="app.tasks.monitor_tasks.cleanup_snapshots")
+def cleanup_snapshots(keep_days: int = 7) -> dict[str, Any]:
+    """Delete monitoring snapshots older than ``keep_days`` days."""
+    try:
+        return asyncio.run(_cleanup_snapshots_async(keep_days))
+    except Exception as e:
+        logger.error(f"cleanup_snapshots failed: {e}", exc_info=True)
+        return {"success": False, "error": str(e)}
 
-    return {
-        "success": True,
-        "alarm_count": alarm_count,
-        "total_checks": len(check_tasks),
-        "results": results,
-    }
+
+async def _cleanup_snapshots_async(keep_days: int) -> dict[str, Any]:
+    from app.db.base import get_db_context
+    from app.services.monitoring.store import cleanup_old_snapshots
+    async with get_db_context() as db:
+        deleted = await cleanup_old_snapshots(db, keep_days=keep_days)
+    logger.info(f"[monitor] cleaned up {deleted} snapshots older than {keep_days}d")
+    return {"success": True, "deleted": deleted}
+
 
 
 __all__ = [
@@ -411,4 +410,5 @@ __all__ = [
     "check_llm_failure_rate",
     "check_source_failure_rate",
     "run_monitoring",
+    "cleanup_snapshots",
 ]

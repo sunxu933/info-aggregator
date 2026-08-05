@@ -132,18 +132,18 @@ class URLValidator:
         self._timeout = timeout
         self._max_redirects = max_redirects
 
-        headers = {
-            "User-Agent": user_agent
-            or "Mozilla/5.0 (compatible; URLValidator/1.0; +https://info-aggregator.bot)",
-            "Accept": "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml,*/*",
-        }
+        headers = browser_headers(
+            {"Accept": "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml,*/*"}
+        )
+        if user_agent:
+            headers["User-Agent"] = user_agent
 
         self._client = httpx.Client(
             headers=headers,
             timeout=timeout,
             follow_redirects=True,
             max_redirects=max_redirects,
-            verify_ssl=True,
+            verify=True,
         )
 
     def validate_format(self, url: str) -> ValidationResult:
@@ -471,3 +471,5 @@ class URLValidator:
 
 
 __all__ = ["URLValidator", "ValidationResult"]
+
+from app.core.http_headers import browser_headers

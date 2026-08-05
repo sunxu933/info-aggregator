@@ -5,7 +5,7 @@ Handles article persistence with duplicate handling and metadata enrichment.
 """
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import case, func, select
@@ -164,7 +164,7 @@ class ArticleStorage:
         # Workers (rss/api) emit tz-aware datetimes; asyncpg rejects mixed tz/naive.
         pub_naive = article_data.published_at
         if pub_naive is not None and pub_naive.tzinfo is not None:
-            pub_naive = pub_naive.astimezone(timezone.utc).replace(tzinfo=None)
+            pub_naive = pub_naive.astimezone(UTC).replace(tzinfo=None)
 
         article = Article(
             source_id=article_data.source_id,

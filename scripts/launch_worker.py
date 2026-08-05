@@ -1,33 +1,66 @@
-"""Detached launcher for celery worker (no console window via pythonw.exe)."""
+"""Detached launcher for celery workers (no console window via pythonw.exe).
+
+Starts TWO separate worker processes to prevent long-running discovery
+tasks from blocking time-sensitive fetch/scoring tasks:
+
+  1. fetch worker  — queues: fetch,scoring,celery,default  (high priority)
+  2. discovery worker — queues: discovery                   (long-running)
+
+Both use --pool=solo (Windows-safe, asyncio-compatible, single-threaded).
+"""
 import os
 import subprocess
+import sys
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+from _celery_guard import is_already_running, claim_pid
+
+PROJECT_DIR = SCRIPT_DIR.parent
+BACKEND_DIR = PROJECT_DIR / "backend"
+PYTHON_EXE = str(BACKEND_DIR / "venv" / "Scripts" / "pythonw.exe")
+LOG_FILE = PROJECT_DIR / "logs" / "celery-worker.log"
+LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NO_WINDOW = 0x08000000
 
-BACKEND_DIR = r"F:\学习\opensearch\info-aggregator\backend"
-PYTHON_EXE = BACKEND_DIR + r"\venv\Scripts\pythonw.exe"  # pythonw = 无控制台
-LOG_FILE = r"F:\学习\opensearch\info-aggregator\logs\celery-worker.log"
-
-os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
-
 env = os.environ.copy()
-env["PYTHONPATH"] = BACKEND_DIR
+env["PYTHONPATH"] = str(BACKEND_DIR)
 
-with open(LOG_FILE, "ab") as logf:
+
+def _start_worker(role: str, queues: str, logf):
+    """Start a single celery worker process for the given queues."""
+    existing = is_already_running(role)
+    if existing:
+        print(f"SKIP: celery {role} already running (PID={existing})")
+        return None
+
     proc = subprocess.Popen(
         [PYTHON_EXE, "-m", "celery",
          "-A", "app.tasks.celery_app:celery_app",
          "worker",
          "--pool=solo",
          "--loglevel=info",
-         "--queues=celery,fetch,discovery,scoring",
+         f"--queues={queues}",
+         f"--hostname={role}@%h",
          "--without-gossip",
         ],
-        cwd=BACKEND_DIR, env=env,
+        cwd=str(BACKEND_DIR), env=env,
         stdout=logf, stderr=logf, stdin=subprocess.DEVNULL,
         creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
         close_fds=True,
     )
-print(f"WORKER_PID={proc.pid}")
+    claim_pid(role, proc.pid)
+    print(f"{role.upper()}_PID={proc.pid} (queues={queues})")
+    return proc
+
+
+with open(LOG_FILE, "ab") as logf:
+    # Worker 1: fetch + scoring (time-sensitive, must not be blocked)
+    _start_worker("fetch", "fetch,scoring,celery,default", logf)
+
+    # Worker 2: discovery (long-running crawling, OK to be slow)
+    _start_worker("discovery", "discovery", logf)

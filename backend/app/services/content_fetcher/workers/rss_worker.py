@@ -14,6 +14,7 @@ from urllib.parse import urljoin
 import feedparser
 import httpx
 
+from app.core.http_headers import browser_headers
 from app.models.source import Source
 from app.utils.logger import get_logger
 
@@ -54,7 +55,7 @@ class RSSWorker:
     """
 
     # Configuration constants
-    DEFAULT_USER_AGENT = "Info-Aggregator/1.0 (+https://info-aggregator.example.com/bot)"
+    DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     DEFAULT_TIMEOUT: float = 30.0
     MAX_ENTRIES: int = 100
     MAX_CONTENT_LENGTH: int = 10 * 1024 * 1024  # 10MB
@@ -99,7 +100,7 @@ class RSSWorker:
         if self._client is None:
             self._client = httpx.AsyncClient(
                 timeout=self.timeout,
-                headers={"User-Agent": self.user_agent},
+                headers=browser_headers({"User-Agent": self.user_agent}),
                 follow_redirects=True,
             )
         return self._client

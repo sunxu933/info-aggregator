@@ -4,10 +4,9 @@ Application configuration using Pydantic Settings.
 Environment variables are loaded from .env file and override default values.
 """
 
+import logging
 from functools import lru_cache
 from typing import Literal
-
-import logging
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -68,7 +67,7 @@ class Settings(BaseSettings):
 
     # Content Fetching
     user_agent: str = Field(
-        default="Info-Aggregator/1.0 (+https://example.com/bot)",
+        default="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         description="User agent for HTTP requests",
     )
     request_timeout: int = Field(default=30, description="Request timeout in seconds")

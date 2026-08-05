@@ -147,7 +147,14 @@ async def _service_fetch_source_async(source_id: int) -> dict[str, Any]:
     Returns:
         Dictionary with fetch results
     """
-    redis_client = from_url(settings.redis_url, decode_responses=True)
+    redis_client = None
+    try:
+        redis_client = from_url(settings.redis_url, decode_responses=True)
+        # Quick health check - if Redis is down, proceed without it
+        await asyncio.wait_for(redis_client.ping(), timeout=2.0)
+    except Exception as redis_err:
+        logger.warning(f"Redis unavailable ({redis_err}), proceeding without Redis cache")
+        redis_client = None
     try:
         async with get_db_context() as db:
             # 1. 加载 source
@@ -236,10 +243,11 @@ async def _service_fetch_source_async(source_id: int) -> dict[str, Any]:
                     )
     finally:
         # 7. 释放 redis 连接
-        try:
-            await redis_client.close()
-        except Exception:
-            pass
+        if redis_client is not None:
+            try:
+                await redis_client.close()
+            except Exception:
+                pass
 
 
 def _empty_result(source_id: int, error: str) -> dict[str, Any]:
@@ -576,21 +584,35 @@ async def _schedule_fetch_async() -> dict[str, Any]:
     """
     Async implementation of scheduled fetch.
 
-    Returns:
-        Dictionary with scheduling results
+    Fetch frequency by strategy:
+      - RSS sources: checked every hour (last_fetch_at < 1h ago)
+      - web_scrape sources: checked once per day (last_fetch_at < today_start)
+      - Never-fetched sources: always included
+      - Suspended sources: included for cooldown retry
     """
     async with get_db_context() as db:
-        # Get all healthy active sources that haven't been fetched today
         today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        one_hour_ago = datetime.utcnow() - timedelta(hours=1)
 
         query = select(Source).where(
             and_(
                 Source.is_active,
                 _crawlable_filter(),
                 or_(
+                    # Suspended sources retrying after cooldown
                     Source.status == "suspended",
+                    # Never fetched yet
                     Source.last_fetch_at.is_(None),
-                    Source.last_fetch_at < today_start,
+                    # RSS: hourly check
+                    and_(
+                        Source.fetch_strategy == "rss",
+                        Source.last_fetch_at < one_hour_ago,
+                    ),
+                    # web_scrape / others: daily check
+                    and_(
+                        Source.fetch_strategy != "rss",
+                        Source.last_fetch_at < today_start,
+                    ),
                 ),
             )
         )
@@ -605,7 +627,12 @@ async def _schedule_fetch_async() -> dict[str, Any]:
                 "message": "No sources ready for fetching",
             }
 
-        logger.info(f"Scheduling fetch for {len(sources)} sources")
+        rss_count = sum(1 for s in sources if s.fetch_strategy == "rss")
+        scrape_count = len(sources) - rss_count
+        logger.info(
+            f"Scheduling fetch for {len(sources)} sources "
+            f"(rss={rss_count}, web_scrape={scrape_count})"
+        )
 
         # Dispatch fetch tasks
         for source in sources:

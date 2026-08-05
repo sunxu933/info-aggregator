@@ -107,17 +107,17 @@ class ContentValidator:
         """
         self._timeout = timeout
 
-        headers = {
-            "User-Agent": user_agent
-            or "Mozilla/5.0 (compatible; ContentValidator/1.0; +https://info-aggregator.bot)",
-            "Accept": "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,*/*",
-        }
+        headers = browser_headers(
+            {"Accept": "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,*/*"}
+        )
+        if user_agent:
+            headers["User-Agent"] = user_agent
 
         self._client = httpx.Client(
             headers=headers,
             timeout=timeout,
             follow_redirects=True,
-            verify_ssl=True,
+            verify=True,
         )
 
     async def validate_url(self, url: str) -> ContentValidationResult:
@@ -423,3 +423,5 @@ class ContentValidator:
 
 
 __all__ = ["ContentValidator", "ContentValidationResult"]
+
+from app.core.http_headers import browser_headers

@@ -33,7 +33,7 @@ class CrossSourceDeduplicator:
 
     def __init__(
         self,
-        redis_client: Redis,
+        redis_client: Redis | None,
         embedding_service: Any | None = None,
         title_threshold: float = 0.85,
         vector_threshold: float = 0.90,

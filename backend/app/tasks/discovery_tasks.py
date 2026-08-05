@@ -68,43 +68,60 @@ async def _discover_sources_async(
     from app.services.source_discovery.discoverer import SourceDiscoverer
 
     async with get_db_context() as db:
-        # Get domain config if provided
-        if domain_id:
-            result = await db.execute(
-                select(Domain).where(Domain.id == domain_id)
-            )
-            domain = result.scalar_one_or_none()
-            if domain:
-                pass
+        # When no domain_id is provided, iterate over ALL domains so that
+        # rss_directory and search_supplement strategies receive per-domain
+        # keywords.  Without this, the global scheduled discovery run finds 0
+        # sources because those strategies have no keywords to work with.
+        if domain_id is None:
+            domain_result = await db.execute(select(Domain.id).order_by(Domain.id))
+            domain_ids = [row[0] for row in domain_result]
+        else:
+            domain_ids = [domain_id]
 
-        # Initialize discoverer
-        # Search supplement uses Baidu HTML scraping — no API key, no proxy needed.
-        discoverer = SourceDiscoverer(session=db, config={})
+        aggregated = {
+            "success": True,
+            "sources_found": 0,
+            "new_discoveries": 0,
+            "updated_discoveries": 0,
+            "skipped_duplicates": 0,
+            "validation_failed": 0,
+            "errors": 0,
+            "strategy_counts": {},
+            "domains_processed": len(domain_ids),
+        }
 
-        try:
-            # Run discovery
-            stats = await discoverer.discover(
-                domain_id=domain_id,
-                strategies=strategies,
-            )
+        for did in domain_ids:
+            discoverer = SourceDiscoverer(session=db, config={})
+            try:
+                stats = await discoverer.discover(
+                    domain_id=did,
+                    strategies=strategies,
+                )
 
-            await db.commit()
+                aggregated["sources_found"] += stats.total_processed
+                aggregated["new_discoveries"] += stats.new_discoveries
+                aggregated["updated_discoveries"] += stats.updated_discoveries
+                aggregated["skipped_duplicates"] += stats.skipped_duplicates
+                aggregated["validation_failed"] += stats.validation_failed
+                aggregated["errors"] += stats.errors
+                for k, v in stats.strategy_counts.items():
+                    aggregated["strategy_counts"][k] = (
+                        aggregated["strategy_counts"].get(k, 0) + v
+                    )
 
-            logger.info(f"Discovery completed: {stats.to_dict()}")
+                logger.info(
+                    f"Discovery for domain {did} completed: {stats.to_dict()}"
+                )
+            except Exception as e:
+                logger.error(f"Error discovering for domain {did}: {e}", exc_info=True)
+                aggregated["errors"] += 1
+            finally:
+                await discoverer.close()
 
-            return {
-                "success": True,
-                "sources_found": stats.total_processed,
-                "new_discoveries": stats.new_discoveries,
-                "updated_discoveries": stats.updated_discoveries,
-                "skipped_duplicates": stats.skipped_duplicates,
-                "validation_failed": stats.validation_failed,
-                "errors": stats.errors,
-                "strategy_counts": stats.strategy_counts,
-            }
+        await db.commit()
 
-        finally:
-            await discoverer.close()
+        logger.info(f"Discovery completed (all domains): {aggregated}")
+        return aggregated
 
 
 @celery_app.task(

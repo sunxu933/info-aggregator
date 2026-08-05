@@ -13,7 +13,6 @@ display. Both read the Article table but serve different purposes.
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import RedirectResponse
 from sqlalchemy import and_, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -21,9 +20,9 @@ from sqlalchemy.orm import selectinload
 from app.core.auth import get_current_user
 from app.db.base import get_db
 from app.models.article import Article
+from app.models.domain import Domain
 from app.models.source import Source
 from app.models.user import User
-from app.models.domain import Domain
 from app.schemas.article import (
     ArticleListResponse,
     ArticleResponse,

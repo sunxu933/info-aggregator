@@ -1,0 +1,341 @@
+"""
+Health-check probes for the monitoring system.
+
+Each probe returns a :class:`MetricResult` dict describing the health of one
+component. The orchestrator aggregates these into a snapshot and raises alerts.
+
+All probes are async and self-contained (own DB/Redis/HTTP connections) so they
+can run inside a Celery worker's ``asyncio.run`` without leaking sessions.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import asyncpg
+import httpx
+from redis.asyncio import from_url
+
+from app.core.config import settings
+
+# ---------------------------------------------------------------------------
+# Thresholds
+# ---------------------------------------------------------------------------
+FRESHNESS_FETCH_WARN = timedelta(hours=2)
+FRESHNESS_FETCH_CRIT = timedelta(hours=6)
+FRESHNESS_SCORE_WARN = timedelta(hours=6)
+WORKER_HEARTBEAT_TIMEOUT = timedelta(minutes=10)
+BEAT_HEARTBEAT_TIMEOUT = timedelta(minutes=10)
+QUEUE_BACKLOG_WARN = 500
+QUEUE_BACKLOG_CRIT = 1000
+EXTERNAL_TIMEOUT = 15.0
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+# ---------------------------------------------------------------------------
+# Result helpers
+# ---------------------------------------------------------------------------
+
+def ok(value: Any = None, **extra: Any) -> dict[str, Any]:
+    """Build a healthy metric result."""
+    return {"status": "healthy", "alarm": False, **({"value": value} if value is not None else {}), **extra}
+
+
+def warn(message: str, value: Any = None, **extra: Any) -> dict[str, Any]:
+    """Build a degraded (warning) metric result."""
+    r: dict[str, Any] = {"status": "degraded", "alarm": True, "message": message, **extra}
+    if value is not None:
+        r["value"] = value
+    return r
+
+
+def critical(message: str, value: Any = None, **extra: Any) -> dict[str, Any]:
+    """Build a down (critical) metric result."""
+    r: dict[str, Any] = {"status": "down", "alarm": True, "message": message, **extra}
+    if value is not None:
+        r["value"] = value
+    return r
+
+
+# ---------------------------------------------------------------------------
+# Layer 1: infrastructure probes
+# ---------------------------------------------------------------------------
+
+def _parse_dsn_port(dsn: str, default: int) -> int:
+    """Extract a TCP port from a SQLAlchemy/redis DSN for raw ping fallback."""
+    try:
+        # postgresql+asyncpg://user:pw@host:5433/db  ->  host:5433
+        host_part = dsn.split("@", 1)[1].split("/", 1)[0]
+        if ":" in host_part:
+            return int(host_part.rsplit(":", 1)[1])
+    except Exception:
+        pass
+    return default
+
+
+async def check_postgres() -> dict[str, Any]:
+    """Probe PostgreSQL via a real SELECT 1."""
+    start = time.monotonic()
+    try:
+        conn = await asyncio.wait_for(
+            asyncpg.connect(settings.database_url.replace("+asyncpg", "")),
+            timeout=10,
+        )
+        try:
+            await conn.fetchval("SELECT 1")
+        finally:
+            await conn.close()
+        latency = round((time.monotonic() - start) * 1000, 1)
+        return ok(latency_ms=latency)
+    except Exception as e:
+        return critical(f"PostgreSQL 不可达: {type(e).__name__}", error=str(e))
+
+
+async def check_redis() -> dict[str, Any]:
+    """Probe Redis via PING over the configured broker URL."""
+    start = time.monotonic()
+    # redis_url is db 0; broker is db 1 but a ping works on any db.
+    redis_url = settings.redis_url
+    try:
+        client = from_url(redis_url, decode_responses=True)
+        try:
+            pong = await asyncio.wait_for(client.ping(), timeout=10)
+            latency = round((time.monotonic() - start) * 1000, 1)
+            return ok(latency_ms=latency) if pong else critical("Redis PING 未返回 PONG")
+        finally:
+            await client.aclose()
+    except Exception as e:
+        return critical(f"Redis 不可达: {type(e).__name__}", error=str(e))
+
+
+async def check_workers() -> dict[str, Any]:
+    """Probe Celery worker liveness via the ``unacked_index`` sorted set.
+
+    Workers run with ``--without-gossip`` and write no heartbeat keys. Instead
+    we infer liveness from the ``unacked_index`` zset that Kombu updates with a
+    timestamp each time a message is delivered to a worker. If the newest entry
+    is newer than WORKER_HEARTBEAT_TIMEOUT, at least one worker is actively
+    consuming.
+
+    Returns the metric result and the newest unacked timestamp (for beat
+    inference) via the ``unacked_ts`` field.
+    """
+    try:
+        client = from_url(settings.celery_broker_url, decode_responses=True)
+        try:
+            unacked_count = await client.zcard("unacked_index")
+            latest_ts = None
+            if unacked_count:
+                top = await client.zrange("unacked_index", -1, -1, withscores=True)
+                if top:
+                    latest_ts = float(top[0][1])
+        finally:
+            await client.aclose()
+    except Exception as e:
+        return critical(f"无法查询 worker 活动: {type(e).__name__}", error=str(e))
+
+    if latest_ts is None:
+        return critical("无正在处理的任务（unacked 为空），worker 可能未在运行", unacked=0)
+
+    age = _utcnow().timestamp() - latest_ts
+    if age > WORKER_HEARTBEAT_TIMEOUT.total_seconds():
+        return critical(
+            f"Worker 疑似停滞：{int(age/60)} 分钟前最后消费",
+            unacked=unacked_count, last_consume_age_s=round(age, 0), unacked_ts=latest_ts,
+        )
+    return ok(
+        alive_workers="active",
+        unacked=unacked_count,
+        last_consume_age_s=round(age, 0),
+        unacked_ts=latest_ts,
+    )
+
+
+async def check_beat_activity(recent_dispatch: float | None, queue_total: int) -> dict[str, Any]:
+    """Probe Celery beat liveness.
+
+    Beat writes no heartbeat. We infer liveness from two signals:
+      1. ``recent_dispatch``: timestamp of newest task delivered (from worker
+         unacked probe) — if recent, both worker and beat are clearly alive.
+      2. ``queue_total``: total pending messages. Beat is a producer; if
+         queues are empty AND no recent dispatch, beat may be stopped. This is
+         only informational (empty queues can be healthy when workers keep up).
+    """
+    if recent_dispatch is None and queue_total == 0:
+        return warn("无法确定 beat 状态：无任务且队列为空")
+    if recent_dispatch is not None:
+        age = _utcnow().timestamp() - recent_dispatch
+        if age > BEAT_HEARTBEAT_TIMEOUT.total_seconds():
+            return critical(
+                f"Beat 疑似停滞：最近任务投递于 {int(age/60)} 分钟前",
+                last_dispatch_age_s=round(age, 0),
+            )
+    return ok(last_dispatch_age_s=round(_utcnow().timestamp() - (recent_dispatch or _utcnow().timestamp()), 0))
+
+
+# ---------------------------------------------------------------------------
+# Layer 2: data freshness probes
+# ---------------------------------------------------------------------------
+
+async def _get_freshness(conn: asyncpg.Connection) -> dict[str, datetime | int | None]:
+    rows = await conn.fetch(
+        r"""
+        SELECT
+          (SELECT max(fetched_at)  FROM articles)                     AS last_fetch,
+          (SELECT max(updated_at)   FROM articles WHERE "p2_raw_score" IS NOT NULL) AS last_score,
+          (SELECT count(*)          FROM articles WHERE fetched_at::date = (now() AT TIME ZONE 'UTC')::date) AS today_count,
+          (SELECT count(*)          FROM articles)                     AS total
+        """
+    )
+    return dict(rows[0]) if rows else {}
+
+
+async def check_data_freshness() -> dict[str, Any]:
+    """Probe whether the pipeline is actively producing data."""
+    try:
+        conn = await asyncio.wait_for(
+            asyncpg.connect(settings.database_url.replace("+asyncpg", "")),
+            timeout=10,
+        )
+        try:
+            data = await _get_freshness(conn)
+        finally:
+            await conn.close()
+    except Exception as e:
+        return critical(f"无法查询数据新鲜度: {type(e).__name__}", error=str(e))
+
+    now = _utcnow()
+    last_fetch = data.get("last_fetch")
+    last_score = data.get("last_score")
+    today = data.get("today_count") or 0
+    total = data.get("total") or 0
+
+    # Determine fetch freshness.
+    if last_fetch is None:
+        fetch = critical("从未采集过任何文章")
+    else:
+        # asyncpg returns tz-aware for timestamptz; ensure tz-aware.
+        if last_fetch.tzinfo is None:
+            last_fetch = last_fetch.replace(tzinfo=UTC)
+        age = now - last_fetch
+        if age > FRESHNESS_FETCH_CRIT:
+            fetch = critical(
+                f"采集停滞 {format_age(age)}（最后采集于 {last_fetch:%m-%d %H:%M}）",
+                last_fetch_age_h=round(age.total_seconds() / 3600, 1),
+            )
+        elif age > FRESHNESS_FETCH_WARN:
+            fetch = warn(
+                f"采集缓慢，已 {format_age(age)} 未更新",
+                last_fetch_age_h=round(age.total_seconds() / 3600, 1),
+            )
+        else:
+            fetch = ok(last_fetch_age_min=round(age.total_seconds() / 60, 1))
+
+    # Today's throughput as a soft signal.
+    throughput = ok(today_count=today, total_articles=total)
+    return {"last_fetch": fetch, "throughput": throughput, "last_score": _score_freshness(now, last_score)}
+
+
+def _score_freshness(now: datetime, last_score: datetime | None) -> dict[str, Any]:
+    if last_score is None:
+        return warn("尚无 LLM 评分数据")
+    if last_score.tzinfo is None:
+        last_score = last_score.replace(tzinfo=UTC)
+    age = now - last_score
+    if age > FRESHNESS_SCORE_WARN:
+        return warn(f"评分停滞 {format_age(age)}", last_score_age_h=round(age.total_seconds() / 3600, 1))
+    return ok(last_score_age_min=round(age.total_seconds() / 60, 1))
+
+
+def format_age(td: timedelta) -> str:
+    """Human-readable age like '3.5 小时' or '12 分钟'."""
+    mins = td.total_seconds() / 60
+    if mins < 60:
+        return f"{int(mins)} 分钟"
+    return f"{round(mins / 60, 1)} 小时"
+
+
+# ---------------------------------------------------------------------------
+# Layer 3: queue backlog probe (read all known queues)
+# ---------------------------------------------------------------------------
+
+async def check_queues(recent_dispatch_ts: float | None = None) -> tuple[dict[str, Any], float | None]:
+    """Probe Celery queue lengths from the broker.
+
+    Returns (result, most_recent_dispatch_ts). The timestamp is derived from
+    the newest message id present in any queue when available.
+    """
+    queues = ["celery", "fetch", "scoring", "discovery"]
+    try:
+        client = from_url(settings.celery_broker_url, decode_responses=True)
+        try:
+            lengths: dict[str, int] = {}
+            total = 0
+            for q in queues:
+                n = await client.llen(q)
+                lengths[q] = n
+                total += n
+            # Recent dispatch: use broker 'unacked_index' score if present, else None.
+            recent = recent_dispatch_ts
+        finally:
+            await client.aclose()
+    except Exception as e:
+        return critical(f"无法读取队列: {type(e).__name__}", error=str(e)), recent_dispatch_ts
+
+    if total > QUEUE_BACKLOG_CRIT:
+        res = critical(f"队列积压严重：{total} 条", queues=lengths, total=total)
+    elif total > QUEUE_BACKLOG_WARN:
+        res = warn(f"队列积压：{total} 条", queues=lengths, total=total)
+    else:
+        res = ok(queues=lengths, total=total)
+    return res, recent
+
+
+# ---------------------------------------------------------------------------
+# Layer 4: external dependency probes
+# ---------------------------------------------------------------------------
+
+async def _probe_http(name: str, method: str, url: str, headers: dict | None,
+                      json_body: dict | None) -> dict[str, Any]:
+    start = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=EXTERNAL_TIMEOUT) as cx:
+            resp = await cx.request(method, url, headers=headers, json=json_body)
+        latency = round((time.monotonic() - start) * 1000, 1)
+        if resp.status_code < 500:
+            return ok(latency_ms=latency, http_status=resp.status_code)
+        return warn(f"{name} 返回 HTTP {resp.status_code}", latency_ms=latency, http_status=resp.status_code)
+    except TimeoutError:
+        return warn(f"{name} 探活超时（{int(EXTERNAL_TIMEOUT)}s）")
+    except Exception as e:
+        return warn(f"{name} 不可达: {type(e).__name__}", error=str(e))
+
+
+async def check_deepseek() -> dict[str, Any]:
+    """Probe DeepSeek (scoring) API with a minimal chat completion."""
+    api_key = os.getenv("SCORING_API_KEY") or os.getenv("DEEPSEEK_API_KEY")
+    if not api_key:
+        return warn("DeepSeek API key 未配置")
+    return await _probe_http(
+        "DeepSeek", "POST", "https://api.deepseek.com/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json_body={"model": "deepseek-chat", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1},
+    )
+
+
+async def check_minimax() -> dict[str, Any]:
+    """Probe MiniMax (embedding) API with a minimal embedding request."""
+    api_key = settings.embedding_api_key or os.getenv("EMBEDDING_API_KEY")
+    if not api_key:
+        return warn("Embedding API key 未配置")
+    return await _probe_http(
+        "MiniMax", "POST", "https://api.minimax.chat/v1/embeddings",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json_body={"model": "embo-01", "texts": ["hi"], "type": "db"},
+    )

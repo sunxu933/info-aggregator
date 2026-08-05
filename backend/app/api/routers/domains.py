@@ -18,8 +18,8 @@ from app.core.auth import get_current_user
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
-from app.models.user import User
 from app.models.source import Source
+from app.models.user import User
 from app.schemas.domain import (
     DiscoveryTriggerResponse,
     DomainCreate,
@@ -359,9 +359,10 @@ async def trigger_domain_fetch(
         )
 
     # Import here to avoid circular dependency
+    from datetime import datetime
+
     from app.tasks.fetch_tasks import batch_fetch_task
     from app.tasks.scoring_tasks import daily_scoring_workflow
-    from datetime import datetime
 
     # Step 1: Trigger batch fetch for all active sources in this domain
     fetch_task = batch_fetch_task.delay(domain_id=domain_id)

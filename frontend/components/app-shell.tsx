@@ -3,9 +3,10 @@
 import * as React from 'react'
 import { usePathname } from 'next/navigation'
 import { RequireAuth } from '@/components/require-auth'
+import { GlobalAlertBanner } from '@/components/monitor/global-alert-banner'
 import { useAuth } from '@/lib/auth-context'
 
-const PUBLIC_PATHS = ['/login', '/register']
+const PUBLIC_PATHS = ['/login', '/register', '/monitor']
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
@@ -25,5 +26,5 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return <>{children}</>
   }
 
-  return <RequireAuth>{children}</RequireAuth>
+  return <RequireAuth><GlobalAlertBanner />{children}</RequireAuth>
 }

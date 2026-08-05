@@ -12,9 +12,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import get_current_user
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.scoring_feedback import ScoringFeedback
+from app.models.user import User
 from app.schemas.feedback import (
     FeedbackCreate,
     FeedbackListResponse,
@@ -32,6 +34,7 @@ NEGATIVE_FEEDBACK_THRESHOLD = 2
 async def submit_feedback(
     feedback: FeedbackCreate,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Submit human feedback on article quality.
@@ -99,6 +102,7 @@ async def submit_feedback(
 async def get_article_feedback(
     article_id: int,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get all feedback for a specific article.
@@ -151,6 +155,7 @@ async def get_user_feedback(
     skip: int = Query(0, ge=0, description="Number of items to skip"),
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get all feedback from a specific user.
@@ -199,6 +204,7 @@ async def get_feedback_stats(
     domain_id: int,
     date_str: str,
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get feedback statistics for a domain on a specific date.

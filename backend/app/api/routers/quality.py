@@ -21,13 +21,9 @@ from app.models.article import Article
 from app.models.domain import Domain
 from app.models.scoring_feedback import ScoringFeedback
 from app.tasks.scoring_tasks import (
-    aggregate_scores_task,
     batch_daily_workflow,
     daily_scoring_workflow,
     generate_daily_top20,
-    score_domain_articles,
-    score_stage1_task,
-    score_stage2_task,
 )
 
 router = APIRouter(prefix="/quality", tags=["quality"])

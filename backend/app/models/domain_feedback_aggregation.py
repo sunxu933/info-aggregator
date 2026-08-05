@@ -7,7 +7,7 @@ supporting quality tracking and model accuracy monitoring.
 Relationships:
     domain: Domain this aggregation belongs to
 """
-from datetime import date, datetime
+from datetime import date
 
 from sqlalchemy import (
     Date,
