@@ -360,7 +360,7 @@ class TestTriggerDiscovery:
         """Trigger discovery for an active domain."""
         result = MagicMock()
         result.id = "disc-task-123"
-        mock_task.delay = AsyncMock(return_value=result)
+        mock_task.delay = MagicMock(return_value=result)
 
         domain = _seed_domain(db_session, "DiscoverDomain", "active")
         db_session.add(domain)
@@ -591,7 +591,7 @@ class TestTriggerDiscoveryWithMockedTask:
         """Trigger discovery returns task_id from mocked Celery result."""
         result = MagicMock()
         result.id = "mocked-disc-task-456"
-        mock_task.delay = AsyncMock(return_value=result)
+        mock_task.delay = MagicMock(return_value=result)
 
         domain = _seed_domain(db_session, "MockDiscDomain", "active")
         db_session.add(domain)
@@ -606,7 +606,7 @@ class TestTriggerDiscoveryWithMockedTask:
         assert data["task_id"] == "mocked-disc-task-456"
         assert data["status"] == "triggered"
         assert data["domain_id"] == domain.id
-        mock_task.delay.assert_awaited_once_with(domain.id)
+        mock_task.delay.assert_called_once_with(domain.id)
 
 
 # ---------------------------------------------------------------------------
@@ -727,7 +727,9 @@ class TestDomainStatsNoSources:
         assert response.status_code == 200
 
         data = response.json()
-        assert data["total_sources"] == 2
+        # total_sources counts only is_active=True sources (excludes the
+        # inactive one); active_sources additionally requires status='active'.
+        assert data["total_sources"] == 1
         assert data["active_sources"] == 1
 
     async def test_stats_with_quality_score(
@@ -1202,7 +1204,7 @@ class TestTriggerDiscoveryIsActiveCheck:
         with patch("app.api.routers.domains.trigger_discovery_task") as mock_task:
             mock_result = MagicMock()
             mock_result.id = "celery-task-789"
-            mock_task.delay = AsyncMock(return_value=mock_result)
+            mock_task.delay = MagicMock(return_value=mock_result)
 
             domain = _seed_domain(db_session, "ActiveDisc", "active")
             db_session.add(domain)
@@ -1217,7 +1219,7 @@ class TestTriggerDiscoveryIsActiveCheck:
             assert data["domain_id"] == domain.id
             assert data["status"] == "triggered"
             assert "ActiveDisc" in data["message"]
-            mock_task.delay.assert_awaited_once_with(domain.id)
+            mock_task.delay.assert_called_once_with(domain.id)
 
     async def test_trigger_discovery_archived_domain_fails(
         self, client: AsyncClient, db_session: AsyncSession
@@ -1240,7 +1242,11 @@ class TestGetDomainStatsFullCalc:
     async def test_stats_total_sources_calculation(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """total_sources counts all sources for domain (lines 280-283)."""
+        """total_sources counts is_active=True sources for domain (lines 280-283).
+
+        Per the active-source-counting decision, total_sources excludes
+        is_active=False sources (commit 86af7be).
+        """
         domain = _seed_domain(db_session, "TotalSrcDomain")
         db_session.add(domain)
         await db_session.flush()
@@ -1252,7 +1258,7 @@ class TestGetDomainStatsFullCalc:
         response = await client.get(f"/api/v1/domains/{domain.id}/stats")
         assert response.status_code == 200
         data = response.json()
-        assert data["total_sources"] == 2
+        assert data["total_sources"] == 1
 
     async def test_stats_active_sources_requires_both_flags(
         self, client: AsyncClient, db_session: AsyncSession
@@ -1273,7 +1279,9 @@ class TestGetDomainStatsFullCalc:
         response = await client.get(f"/api/v1/domains/{domain.id}/stats")
         assert response.status_code == 200
         data = response.json()
-        assert data["total_sources"] == 3
+        # total_sources counts is_active=True: FullActive + WrongStatus = 2
+        # (NotActive has is_active=False and is excluded)
+        assert data["total_sources"] == 2
         assert data["active_sources"] == 1
 
     async def test_stats_total_articles_calculation(

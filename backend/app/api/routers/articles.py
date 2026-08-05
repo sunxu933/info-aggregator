@@ -40,14 +40,23 @@ def _article_to_response_dict(article) -> dict:
     Article.source is an ORM relationship that Pydantic's model_validate
     cannot directly access as a nested attribute. This helper extracts it.
     """
-    # Build base dict from ORM attributes
+    # Build base dict from ORM attributes. Field names align with the ORM
+    # column names (which equal the ArticleResponse schema aliases, e.g.
+    # p1_raw_score). The old stage1_*/stage2_* names were renamed to p1_*/p2_*
+    # and must be listed here or the scores silently drop to None.
     data = {
         field: getattr(article, field, None)
         for field in [
             "id", "source_id", "domain_id", "title", "url", "excerpt", "author",
             "word_count", "language", "reading_time_minutes",
-            "stage1_relevance_score", "stage1_quality_score", "stage1_final_score",
-            "stage2_relevance_score", "stage2_quality_score", "stage2_final_score",
+            "p1_relevance_score", "p1_relevance_confidence",
+            "p1_timeliness_score", "p1_timeliness_confidence",
+            "p1_importance_score", "p1_importance_confidence",
+            "p1_raw_score", "p1_raw_confidence",
+            "p2_reference_count", "p2_reference_quality",
+            "p2_citation_score", "p2_cross_link_score",
+            "p2_depth_score", "p2_uniqueness_score",
+            "p2_raw_score", "p2_raw_confidence",
             "final_rank_score", "final_rank_percentile", "is_top20", "rank_position",
             "human_relevance_score", "human_quality_score", "human_feedback_notes", "reviewed_at",
             "published_at", "fetched_at", "created_at", "updated_at", "processing_status",
