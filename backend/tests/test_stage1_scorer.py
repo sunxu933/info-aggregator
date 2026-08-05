@@ -1058,8 +1058,9 @@ class TestRelevanceScorerInit:
         """Test initialization with default embedding service."""
         from app.services.scoring.stage1 import RelevanceScorer
 
-        # Patch get_embedding to avoid real service dependency
-        with patch("app.services.scoring.stage1.relevance_scorer.get_embedding") as mock_get:
+        # Patch get_embedding_service to avoid real service dependency.
+        # (Symbol was renamed from get_embedding → get_embedding_service.)
+        with patch("app.services.scoring.stage1.relevance_scorer.get_embedding_service") as mock_get:
             mock_get.return_value = MagicMock()
             scorer = RelevanceScorer()
 

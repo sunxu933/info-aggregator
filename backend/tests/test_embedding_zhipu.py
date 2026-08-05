@@ -1,347 +1,195 @@
 """
-Tests for ZhipuAI embedding service.
-"""
+Tests for ZhipuEmbeddingService.
 
-from unittest.mock import AsyncMock, MagicMock
+Zhipu differs from Jina/OpenAI in two key ways:
+1. Uses the synchronous ``requests`` library (not httpx async) — wrapped by an
+   async ``embed()``.
+2. The API returns 1024-dim vectors, but the service **truncates/pads to 768**
+   for DB consistency. This dimension normalization is the core behavior tested.
+
+Payload: ``{model, input: [texts]}`` to {API_BASE}/embeddings.
+Response: ``{data: [{embedding}], usage: {total_tokens}}``.
+"""
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
+import requests
 
-from app.services.embedding.zhipu_client import ZhipuEmbeddingService
-
-
-class TestZhipuEmbeddingServiceInit:
-    """Tests for ZhipuEmbeddingService initialization."""
-
-    def test_init_with_valid_api_key(self) -> None:
-        """Test initialization with valid API key."""
-        service = ZhipuEmbeddingService(api_key="test-zhipu-key")
-        assert service.api_key == "test-zhipu-key"
-        assert service.dimension == 1024
-        assert service.model_name == "embedding-3"
-
-    def test_init_raises_for_empty_api_key(self) -> None:
-        """Test that empty API key raises ValueError."""
-        with pytest.raises(ValueError, match="ZhipuAI API key is required"):
-            ZhipuEmbeddingService(api_key="")
-
-    def test_dimension_property(self) -> None:
-        """Test dimension property returns 1024."""
-        service = ZhipuEmbeddingService(api_key="test-key")
-        assert service.dimension == 1024
-
-    def test_model_name_property(self) -> None:
-        """Test model_name property returns correct name."""
-        service = ZhipuEmbeddingService(api_key="test-key")
-        assert service.model_name == "embedding-3"
-
-    def test_api_url_constant(self) -> None:
-        """Test API URL constant."""
-        assert (
-            ZhipuEmbeddingService.API_URL
-            == "https://open.bigmodel.cn/api/paas/v4/embeddings"
-        )
-
-    def test_max_batch_size_constant(self) -> None:
-        """Test max batch size constant."""
-        assert ZhipuEmbeddingService.MAX_BATCH_SIZE == 100
-
-    def test_max_text_length_constant(self) -> None:
-        """Test max text length constant."""
-        assert ZhipuEmbeddingService.MAX_TEXT_LENGTH == 3072
+from app.services.embedding.factory import EmbeddingConfig, ZhipuEmbeddingService
 
 
-class TestZhipuEmbeddingServiceEncode:
-    """Tests for ZhipuEmbeddingService.encode method."""
+def _make_config(**overrides) -> EmbeddingConfig:
+    base = dict(
+        provider="zhipu",
+        model="embedding-3",
+        api_key="test-zhipu-key",
+        api_base="https://open.bigmodel.cn/api/paas/v4",
+        proxy="",
+    )
+    base.update(overrides)
+    return EmbeddingConfig(**base)
 
-    def setup_method(self) -> None:
-        """Create service instance for tests."""
-        self.service = ZhipuEmbeddingService(api_key="test-key")
 
-    @pytest.mark.asyncio
-    async def test_encode_success(self) -> None:
-        """Test successful single text encoding."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1, 0.2, 0.3] * 341 + [0.1]}]
-        }
+def _fake_zhipu_response(vectors: list[list[float]], tokens: int = 10):
+    """Fake requests.Response mimicking Zhipu's JSON shape."""
+    resp = MagicMock()
+    resp.json.return_value = {
+        "data": [{"embedding": v} for v in vectors],
+        "usage": {"total_tokens": tokens},
+    }
+    resp.raise_for_status = MagicMock()
+    return resp
 
-        self.service._client.post = AsyncMock(return_value=mock_response)
 
-        result = await self.service.encode("hello world")
-        assert isinstance(result, np.ndarray)
-        assert result.dtype == np.float32
-        assert len(result) == 1024
+# ---------------------------------------------------------------------------
+# Construction
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+class TestZhipuInit:
+    def test_reads_config(self) -> None:
+        svc = ZhipuEmbeddingService(_make_config())
+        assert svc.api_key == "test-zhipu-key"
+        assert svc.model == "embedding-3"
+        # api_base is the fixed API_BASE, not config.api_base
+        assert svc.api_base == ZhipuEmbeddingService.API_BASE
+
+    def test_api_base_is_fixed_constant(self) -> None:
+        """api_base always uses the class API_BASE, ignoring config.api_base."""
+        svc = ZhipuEmbeddingService(_make_config(api_base="https://ignored.example.com"))
+        assert svc.api_base == "https://open.bigmodel.cn/api/paas/v4"
+
+    def test_falls_back_to_default_model(self) -> None:
+        cfg = _make_config()
+        cfg.model = ""
+        svc = ZhipuEmbeddingService(cfg)
+        assert svc.model == ZhipuEmbeddingService.DEFAULT_MODEL
+
+    def test_dimension_constants(self) -> None:
+        """DIMENSION is 1024 (the raw API size); truncation happens in embed()."""
+        assert ZhipuEmbeddingService.DIMENSION == 1024
+
+
+# ---------------------------------------------------------------------------
+# embed() — dimension normalization (the key Zhipu behavior)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+class TestZhipuEmbedNormalization:
+    """Zhipu truncates/pads embeddings to 768 for DB consistency."""
 
     @pytest.mark.asyncio
-    async def test_encode_empty_text_raises(self) -> None:
-        """Test that empty text raises ValueError."""
-        with pytest.raises(ValueError, match="Text cannot be empty"):
-            await self.service.encode("")
+    async def test_truncates_1024_to_768(self) -> None:
+        """A 1024-dim API response is truncated to 768."""
+        svc = ZhipuEmbeddingService(_make_config())
+        vec_1024 = [float(i) for i in range(1024)]
+
+        with patch("app.services.embedding.factory.requests.post", return_value=_fake_zhipu_response([vec_1024])):
+            results = await svc.embed(["hello"])
+
+        assert len(results) == 1
+        assert len(results[0].embedding) == 768
+        # First 768 values preserved
+        assert results[0].embedding == [float(i) for i in range(768)]
 
     @pytest.mark.asyncio
-    async def test_encode_whitespace_only_raises(self) -> None:
-        """Test that whitespace-only text raises ValueError."""
-        with pytest.raises(ValueError, match="Text cannot be empty"):
-            await self.service.encode("   ")
+    async def test_pads_short_to_768(self) -> None:
+        """A sub-768-dim response is zero-padded to 768."""
+        svc = ZhipuEmbeddingService(_make_config())
+        vec_short = [0.1, 0.2, 0.3]  # only 3 dims
+
+        with patch("app.services.embedding.factory.requests.post", return_value=_fake_zhipu_response([vec_short])):
+            results = await svc.embed(["hello"])
+
+        assert len(results[0].embedding) == 768
+        assert results[0].embedding[:3] == [0.1, 0.2, 0.3]
+        assert results[0].embedding[3:] == [0.0] * 765
 
     @pytest.mark.asyncio
-    async def test_encode_strips_whitespace(self) -> None:
-        """Test that text is stripped before encoding."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1] * 1024}]
-        }
+    async def test_exactly_768_unchanged(self) -> None:
+        """A 768-dim response passes through unchanged."""
+        svc = ZhipuEmbeddingService(_make_config())
+        vec_768 = [0.5] * 768
 
-        self.service._client.post = AsyncMock(return_value=mock_response)
+        with patch("app.services.embedding.factory.requests.post", return_value=_fake_zhipu_response([vec_768])):
+            results = await svc.embed(["hello"])
 
-        await self.service.encode("  hello  ")
-        call_args = self.service._client.post.call_args
-        # Zhipu sends text directly, not as list
-        assert call_args[1]["json"]["input"] == "hello"
+        assert results[0].embedding == [0.5] * 768
+
+
+# ---------------------------------------------------------------------------
+# embed() — payload & response parsing
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+class TestZhipuEmbed:
+    @pytest.mark.asyncio
+    async def test_embed_returns_results_with_metadata(self) -> None:
+        svc = ZhipuEmbeddingService(_make_config())
+
+        with patch("app.services.embedding.factory.requests.post", return_value=_fake_zhipu_response([[0.0] * 768], tokens=33)):
+            results = await svc.embed(["a"])
+
+        assert len(results) == 1
+        assert results[0].model == "embedding-3"
+        assert results[0].provider == "zhipu"
+        assert results[0].usage == 33
 
     @pytest.mark.asyncio
-    async def test_encode_truncates_long_text(self) -> None:
-        """Test that text exceeding MAX_TEXT_LENGTH is truncated."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1] * 1024}]
-        }
+    async def test_embed_sends_correct_payload(self) -> None:
+        svc = ZhipuEmbeddingService(_make_config())
 
-        self.service._client.post = AsyncMock(return_value=mock_response)
+        with patch("app.services.embedding.factory.requests.post", return_value=_fake_zhipu_response([[0.0] * 768])) as mock_post:
+            await svc.embed(["hello", "world"])
 
-        long_text = "a" * 5000
-        await self.service.encode(long_text)
-        call_args = self.service._client.post.call_args
-        sent_text = call_args[1]["json"]["input"]
-        assert len(sent_text) == 3072
+            _, kwargs = mock_post.call_args
+            assert kwargs["json"] == {"model": "embedding-3", "input": ["hello", "world"]}
+            assert kwargs["headers"]["Authorization"] == "Bearer test-zhipu-key"
+            # URL is api_base + /embeddings
+            assert mock_post.call_args.args[0].endswith("/embeddings")
 
     @pytest.mark.asyncio
-    async def test_encode_http_error(self) -> None:
-        """Test that HTTP error is propagated."""
-        import httpx
+    async def test_embed_raises_on_http_error(self) -> None:
+        svc = ZhipuEmbeddingService(_make_config())
 
-        self.service._client.post = AsyncMock(
-            side_effect=httpx.HTTPStatusError(
-                "Unauthorized",
-                request=MagicMock(),
-                response=MagicMock(status_code=401),
-            )
-        )
+        with patch("app.services.embedding.factory.requests.post") as mock_post:
+            mock_resp = MagicMock()
+            mock_resp.raise_for_status.side_effect = requests.HTTPError("403 Forbidden")
+            mock_post.return_value = mock_resp
 
-        with pytest.raises(httpx.HTTPStatusError):
-            await self.service.encode("hello")
+            with pytest.raises(requests.HTTPError):
+                await svc.embed(["hello"])
+
+
+# ---------------------------------------------------------------------------
+# encode() / batch_encode()
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+class TestZhipuEncode:
+    @pytest.mark.asyncio
+    async def test_encode_returns_768_ndarray(self) -> None:
+        """encode() returns a 768-dim ndarray (post-truncation)."""
+        svc = ZhipuEmbeddingService(_make_config())
+        vec_1024 = [float(i) for i in range(1024)]
+
+        with patch("app.services.embedding.factory.requests.post", return_value=_fake_zhipu_response([vec_1024])):
+            vec = await svc.encode("hi")
+
+        assert isinstance(vec, np.ndarray)
+        assert vec.dtype == np.float32
+        assert vec.shape == (768,)
 
     @pytest.mark.asyncio
-    async def test_encode_invalid_response_format(self) -> None:
-        """Test that invalid response format raises ValueError."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {"data": []}
+    async def test_batch_encode_shape(self) -> None:
+        svc = ZhipuEmbeddingService(_make_config())
 
-        self.service._client.post = AsyncMock(return_value=mock_response)
+        with patch("app.services.embedding.factory.requests.post", return_value=_fake_zhipu_response([[0.0] * 768, [0.0] * 768])):
+            mat = await svc.batch_encode(["a", "b"])
 
-        with pytest.raises(ValueError, match="Invalid response format"):
-            await self.service.encode("hello")
-
-    @pytest.mark.asyncio
-    async def test_encode_sends_correct_payload(self) -> None:
-        """Test that correct payload is sent to API."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1] * 1024}]
-        }
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        await self.service.encode("test text")
-        call_args = self.service._client.post.call_args
-        payload = call_args[1]["json"]
-        assert payload["model"] == "embedding-3"
-        assert payload["input"] == "test text"
-
-
-class TestZhipuEmbeddingServiceBatchEncode:
-    """Tests for ZhipuEmbeddingService.batch_encode method."""
-
-    def setup_method(self) -> None:
-        """Create service instance for tests."""
-        self.service = ZhipuEmbeddingService(api_key="test-key")
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_success(self) -> None:
-        """Test successful batch encoding."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [
-                {"embedding": [0.1] * 1024},
-                {"embedding": [0.2] * 1024},
-            ]
-        }
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        result = await self.service.batch_encode(["hello", "world"])
-        assert isinstance(result, np.ndarray)
-        assert result.shape == (2, 1024)
-        assert result.dtype == np.float32
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_empty_list_raises(self) -> None:
-        """Test that empty list raises ValueError."""
-        with pytest.raises(ValueError, match="Texts list cannot be empty"):
-            await self.service.batch_encode([])
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_truncates_long_texts(self) -> None:
-        """Test that long texts in batch are truncated."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1] * 1024}]
-        }
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        long_text = "a" * 5000
-        await self.service.batch_encode([long_text])
-        call_args = self.service._client.post.call_args
-        sent_texts = call_args[1]["json"]["input"]
-        assert len(sent_texts[0]) == 3072
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_http_error(self) -> None:
-        """Test that HTTP error during batch encoding is propagated."""
-        import httpx
-
-        self.service._client.post = AsyncMock(
-            side_effect=httpx.HTTPStatusError(
-                "Server Error",
-                request=MagicMock(),
-                response=MagicMock(status_code=500),
-            )
-        )
-
-        with pytest.raises(httpx.HTTPStatusError):
-            await self.service.batch_encode(["hello"])
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_invalid_response(self) -> None:
-        """Test that invalid batch response format returns empty array.
-
-        When the API returns an empty data list, batch_encode does not
-        raise ValueError - it returns an empty numpy array instead.
-        This is because data.get('data', []) returns [] and the
-        list comprehension produces an empty list, which numpy
-        converts to an empty array.
-        """
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {"data": []}
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        result = await self.service.batch_encode(["hello"])
-        assert isinstance(result, np.ndarray)
-        assert result.shape == (0,)
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_multiple_batches(self) -> None:
-        """Test batch encoding with multiple batches."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1] * 1024}]
-        }
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        texts = ["text1", "text2", "text3"]
-        await self.service.batch_encode(texts, batch_size=2)
-        assert self.service._client.post.call_count == 2
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_keyerror_raises_value_error(self) -> None:
-        """Test that malformed batch response (missing 'embedding' key)
-        raises ValueError via the KeyError handler."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        # Missing 'embedding' key -> KeyError
-        mock_response.json.return_value = {
-            "data": [{"not_embedding": [0.1] * 1024}]
-        }
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        with pytest.raises(ValueError, match="Invalid response format"):
-            await self.service.batch_encode(["hello"])
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_capped_to_max_batch_size(self) -> None:
-        """Test that batch_size greater than MAX_BATCH_SIZE is capped."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1] * 1024}]
-        }
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        await self.service.batch_encode(["hello"], batch_size=500)
-        call_args = self.service._client.post.call_args
-        assert len(call_args[1]["json"]["input"]) == 1
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_default_batch_size(self) -> None:
-        """Test that batch_encode works without specifying batch_size."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1] * 1024}]
-        }
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        await self.service.batch_encode(["hello"])
-        assert self.service._client.post.call_count == 1
-
-
-class TestZhipuEmbeddingServiceContextManager:
-    """Tests for async context manager support."""
-
-    @pytest.mark.asyncio
-    async def test_async_context_manager(self) -> None:
-        """Test async context manager entry and exit."""
-        service = ZhipuEmbeddingService(api_key="test-key")
-        service._client.aclose = AsyncMock()
-
-        async with service as s:
-            assert s is service
-
-        service._client.aclose.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_close_method(self) -> None:
-        """Test explicit close method."""
-        service = ZhipuEmbeddingService(api_key="test-key")
-        service._client.aclose = AsyncMock()
-
-        await service.close()
-        service._client.aclose.assert_awaited_once()
+        assert mat.shape == (2, 768)

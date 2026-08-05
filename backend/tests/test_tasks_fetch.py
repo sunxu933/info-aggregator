@@ -19,10 +19,10 @@ from app.tasks.fetch_tasks import (
     _batch_fetch_async,
     _cleanup_old_articles_async,
     _fetch_source_async,
-    _get_fetcher_for_source,
+    _legacy_get_fetcher_for_source as _get_fetcher_for_source,  # renamed in fetch_tasks
     _recent_fetch_async,
     _schedule_fetch_async,
-    _store_articles,
+    _legacy_store_articles as _store_articles,  # renamed in fetch_tasks
     batch_fetch_task,
     cleanup_old_articles,
     fetch_source_task,
@@ -38,6 +38,21 @@ def _make_db_context_patch(db_session):
         yield db_session
 
     return _mock_get_db_context
+
+
+@pytest.fixture(autouse=True)
+def _force_legacy_fetcher():
+    """Force the legacy fetch path for the whole suite.
+
+    Every test in this file mocks the legacy fetcher/store helpers
+    (``_legacy_get_fetcher_for_source`` / ``_legacy_store_articles``). Those
+    are only consulted when the module-level ``USE_LEGACY_FETCHER`` flag is
+    True; the production default is False (service path via ContentFetcher +
+    workers, which does real HTTP). Without forcing the flag the mocks are
+    never reached and the tests hit the network / service path, failing.
+    """
+    with patch("app.tasks.fetch_tasks.USE_LEGACY_FETCHER", True):
+        yield
 
 
 @pytest.mark.unit
@@ -96,7 +111,7 @@ class TestFetchSourceTask:
         mock_fetcher.fetch.return_value = mock_entries
 
         with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
-             patch("app.tasks.fetch_tasks._get_fetcher_for_source", return_value=mock_fetcher):
+             patch("app.tasks.fetch_tasks._legacy_get_fetcher_for_source", return_value=mock_fetcher):
             result = await _fetch_source_async(source.id)
 
         assert result["success"] is True
@@ -151,7 +166,7 @@ class TestFetchSourceTask:
         mock_fetcher.fetch.return_value = mock_entries
 
         with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
-             patch("app.tasks.fetch_tasks._get_fetcher_for_source", return_value=mock_fetcher):
+             patch("app.tasks.fetch_tasks._legacy_get_fetcher_for_source", return_value=mock_fetcher):
             result = await _fetch_source_async(source.id)
 
         assert result["success"] is True
@@ -215,7 +230,7 @@ class TestFetchSourceTask:
         await db_session.commit()
 
         with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
-             patch("app.tasks.fetch_tasks._get_fetcher_for_source", return_value=None):
+             patch("app.tasks.fetch_tasks._legacy_get_fetcher_for_source", return_value=None):
             result = await _fetch_source_async(source.id)
 
         assert result["success"] is False
@@ -275,7 +290,7 @@ class TestFetchSourceTask:
         mock_fetcher.fetch.return_value = mock_entries
 
         with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
-             patch("app.tasks.fetch_tasks._get_fetcher_for_source", return_value=mock_fetcher):
+             patch("app.tasks.fetch_tasks._legacy_get_fetcher_for_source", return_value=mock_fetcher):
             result = await _fetch_source_async(source.id)
 
         assert result["success"] is True
@@ -560,7 +575,7 @@ class TestBatchFetchTask:
         with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
              patch("celery.group") as mock_group:
             mock_job = Mock()
-            mock_job.apply_async.return_value.get.return_value = mock_results
+            mock_job.apply_async.return_value.join.return_value = mock_results
             mock_group.return_value = mock_job
 
             result = await _batch_fetch_async(domain_id=1)
@@ -591,7 +606,7 @@ class TestBatchFetchTask:
         with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
              patch("celery.group") as mock_group:
             mock_job = Mock()
-            mock_job.apply_async.return_value.get.return_value = mock_results
+            mock_job.apply_async.return_value.join.return_value = mock_results
             mock_group.return_value = mock_job
 
             result = await _batch_fetch_async(source_ids=[1, 3])
@@ -628,7 +643,7 @@ class TestBatchFetchTask:
         with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
              patch("celery.group") as mock_group:
             mock_job = Mock()
-            mock_job.apply_async.return_value.get.return_value = mock_results
+            mock_job.apply_async.return_value.join.return_value = mock_results
             mock_group.return_value = mock_job
 
             result = await _batch_fetch_async(domain_id=1)
@@ -852,7 +867,7 @@ class TestCleanupOldArticles:
             domain_id=1,
             title="Old",
             url="https://test.com/old",
-            fetched_at=datetime.now(UTC) - timedelta(days=100),
+            fetched_at=datetime.utcnow() - timedelta(days=100),
             processing_status="completed",
             is_duplicate=False,
         )
@@ -864,7 +879,7 @@ class TestCleanupOldArticles:
             domain_id=1,
             title="Recent",
             url="https://test.com/recent",
-            fetched_at=datetime.now(UTC),
+            fetched_at=datetime.utcnow(),
             processing_status="completed",
             is_duplicate=False,
         )
@@ -901,7 +916,7 @@ class TestCleanupOldArticles:
             domain_id=1,
             title="Old Duplicate",
             url="https://test.com/old-dup",
-            fetched_at=datetime.now(UTC) - timedelta(days=100),
+            fetched_at=datetime.utcnow() - timedelta(days=100),
             processing_status="completed",
             is_duplicate=True,
         )
@@ -931,7 +946,7 @@ class TestCleanupOldArticles:
             domain_id=1,
             title="Old Pending",
             url="https://test.com/old-pending",
-            fetched_at=datetime.now(UTC) - timedelta(days=100),
+            fetched_at=datetime.utcnow() - timedelta(days=100),
             processing_status="pending",
             is_duplicate=False,
         )
@@ -1004,7 +1019,7 @@ class TestFetchSourceAsyncFetchException:
         mock_fetcher.fetch.side_effect = RuntimeError("fetch failed")
 
         with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
-             patch("app.tasks.fetch_tasks._get_fetcher_for_source", return_value=mock_fetcher):
+             patch("app.tasks.fetch_tasks._legacy_get_fetcher_for_source", return_value=mock_fetcher):
             with pytest.raises(RuntimeError, match="fetch failed"):
                 await _fetch_source_async(source.id)
 

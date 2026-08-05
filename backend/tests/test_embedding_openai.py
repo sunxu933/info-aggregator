@@ -1,390 +1,182 @@
 """
-Tests for OpenAI embedding service.
-"""
+Tests for OpenAIEmbeddingService.
 
+OpenAI-compatible: httpx.AsyncClient POST {api_base}/embeddings with payload
+``{model, input: [texts]}``, response ``{data: [{embedding}], usage}``.
+Structurally identical to Jina but: dimension 1536, no proxy/trust_env on the
+client, and api_base falls back to OpenAI when empty.
+"""
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import numpy as np
 import pytest
 
-from app.services.embedding.openai_client import OpenAIEmbeddingService
+from app.services.embedding.factory import EmbeddingConfig, OpenAIEmbeddingService
 
 
-class TestOpenAIEmbeddingServiceInit:
-    """Tests for OpenAIEmbeddingService initialization."""
-
-    def test_init_with_valid_params(self) -> None:
-        """Test initialization with valid parameters."""
-        service = OpenAIEmbeddingService(
-            api_key="test-key",
-            base_url="https://api.openai.com/v1",
-            model="text-embedding-3-small",
-        )
-        assert service.api_key == "test-key"
-        assert service.model == "text-embedding-3-small"
-        assert service.dimension == 1536
-
-    def test_init_raises_for_empty_api_key(self) -> None:
-        """Test that empty API key raises ValueError."""
-        with pytest.raises(ValueError, match="OpenAI API key is required"):
-            OpenAIEmbeddingService(api_key="")
-
-    def test_init_unknown_model_uses_default_dimension(self) -> None:
-        """Test that unknown model defaults to 1536 dimensions."""
-        service = OpenAIEmbeddingService(
-            api_key="test-key",
-            model="custom-model",
-        )
-        assert service.dimension == 1536
-
-    def test_init_text_embedding_3_large(self) -> None:
-        """Test dimension for text-embedding-3-large."""
-        service = OpenAIEmbeddingService(
-            api_key="test-key",
-            model="text-embedding-3-large",
-        )
-        assert service.dimension == 3072
-
-    def test_init_text_embedding_ada_002(self) -> None:
-        """Test dimension for text-embedding-ada-002."""
-        service = OpenAIEmbeddingService(
-            api_key="test-key",
-            model="text-embedding-ada-002",
-        )
-        assert service.dimension == 1536
-
-    def test_base_url_trailing_slash_stripped(self) -> None:
-        """Test that trailing slash is stripped from base URL."""
-        service = OpenAIEmbeddingService(
-            api_key="test-key",
-            base_url="https://api.openai.com/v1/",
-        )
-        assert service.base_url == "https://api.openai.com/v1"
-
-    def test_model_name_property(self) -> None:
-        """Test model_name property."""
-        service = OpenAIEmbeddingService(
-            api_key="test-key",
-            model="text-embedding-3-small",
-        )
-        assert service.model_name == "text-embedding-3-small"
+def _make_config(**overrides) -> EmbeddingConfig:
+    base = dict(
+        provider="openai",
+        model="text-embedding-3-small",
+        api_key="test-openai-key",
+        api_base="https://api.openai.com/v1",
+        proxy="",
+    )
+    base.update(overrides)
+    return EmbeddingConfig(**base)
 
 
-class TestOpenAIEmbeddingServiceEncode:
-    """Tests for OpenAIEmbeddingService.encode method."""
+def _fake_openai_response(vectors: list[list[float]], tokens: int = 10):
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = {
+        "data": [{"embedding": v} for v in vectors],
+        "usage": {"total_tokens": tokens},
+    }
+    resp.raise_for_status = MagicMock()
+    return resp
 
-    def setup_method(self) -> None:
-        """Create service instance for tests."""
-        self.service = OpenAIEmbeddingService(
-            api_key="test-key",
-            model="text-embedding-3-small",
-        )
 
+# ---------------------------------------------------------------------------
+# Construction
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+class TestOpenAIInit:
+    def test_reads_config(self) -> None:
+        svc = OpenAIEmbeddingService(_make_config())
+        assert svc.api_key == "test-openai-key"
+        assert svc.model == "text-embedding-3-small"
+        assert svc.api_base == "https://api.openai.com/v1"
+
+    def test_strips_trailing_slash(self) -> None:
+        svc = OpenAIEmbeddingService(_make_config(api_base="https://api.openai.com/v1/"))
+        assert svc.api_base == "https://api.openai.com/v1"
+
+    def test_empty_api_base_falls_back(self) -> None:
+        """Empty api_base falls back to the OpenAI default."""
+        cfg = _make_config()
+        cfg.api_base = ""
+        svc = OpenAIEmbeddingService(cfg)
+        assert svc.api_base == "https://api.openai.com/v1"
+
+    def test_falls_back_to_default_model(self) -> None:
+        cfg = _make_config()
+        cfg.model = ""
+        svc = OpenAIEmbeddingService(cfg)
+        assert svc.model == OpenAIEmbeddingService.DEFAULT_MODEL
+
+    def test_dimension_constant(self) -> None:
+        assert OpenAIEmbeddingService.DIMENSION == 1536
+
+
+# ---------------------------------------------------------------------------
+# embed()
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+class TestOpenAIEmbed:
     @pytest.mark.asyncio
-    async def test_encode_success(self) -> None:
-        """Test successful single text encoding."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1, 0.2, 0.3] * 512}]
-        }
+    async def test_embed_parses_response(self) -> None:
+        svc = OpenAIEmbeddingService(_make_config())
+        vectors = [[0.1] * 1536, [0.2] * 1536]
 
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        result = await self.service.encode("hello world")
-        assert isinstance(result, np.ndarray)
-        assert result.dtype == np.float32
-        assert len(result) == 1536
-
-    @pytest.mark.asyncio
-    async def test_encode_empty_text_raises(self) -> None:
-        """Test that empty text raises ValueError."""
-        with pytest.raises(ValueError, match="Text cannot be empty"):
-            await self.service.encode("")
-
-    @pytest.mark.asyncio
-    async def test_encode_whitespace_only_raises(self) -> None:
-        """Test that whitespace-only text raises ValueError."""
-        with pytest.raises(ValueError, match="Text cannot be empty"):
-            await self.service.encode("   ")
-
-    @pytest.mark.asyncio
-    async def test_encode_strips_whitespace(self) -> None:
-        """Test that text is stripped before encoding."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1] * 1536}]
-        }
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        result = await self.service.encode("  hello world  ")
-        assert isinstance(result, np.ndarray)
-        call_args = self.service._client.post.call_args
-        assert call_args[1]["json"]["input"] == "hello world"
-
-    @pytest.mark.asyncio
-    async def test_encode_http_error(self) -> None:
-        """Test that HTTP error is propagated."""
-        import httpx
-
-        self.service._client.post = AsyncMock(
-            side_effect=httpx.HTTPStatusError(
-                "Bad Request",
-                request=MagicMock(),
-                response=MagicMock(status_code=400),
+        with patch("app.services.embedding.factory.httpx.AsyncClient") as mock_client_cls:
+            mock_client = AsyncMock()
+            mock_client.__aenter__.return_value = mock_client
+            mock_client.__aexit__.return_value = None
+            mock_client.post = AsyncMock(
+                return_value=_fake_openai_response(vectors, tokens=99)
             )
-        )
+            mock_client_cls.return_value = mock_client
 
-        with pytest.raises(httpx.HTTPStatusError):
-            await self.service.encode("hello")
+            results = await svc.embed(["a", "b"])
 
-    @pytest.mark.asyncio
-    async def test_encode_invalid_response_format(self) -> None:
-        """Test that invalid response format raises ValueError."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {"data": []}
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        with pytest.raises(ValueError, match="Invalid response format"):
-            await self.service.encode("hello")
+        assert len(results) == 2
+        assert results[0].embedding == [0.1] * 1536
+        assert results[0].usage == 99
+        assert results[0].provider == "openai"
 
     @pytest.mark.asyncio
-    async def test_encode_long_text_warning(self) -> None:
-        """Test that long text produces a warning log."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1] * 1536}]
-        }
+    async def test_embed_sends_correct_payload(self) -> None:
+        svc = OpenAIEmbeddingService(_make_config())
 
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        long_text = "a" * 9000
-        result = await self.service.encode(long_text)
-        assert isinstance(result, np.ndarray)
-
-
-class TestOpenAIEmbeddingServiceBatchEncode:
-    """Tests for OpenAIEmbeddingService.batch_encode method."""
-
-    def setup_method(self) -> None:
-        """Create service instance for tests."""
-        self.service = OpenAIEmbeddingService(
-            api_key="test-key",
-            model="text-embedding-3-small",
-        )
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_success(self) -> None:
-        """Test successful batch encoding."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [
-                {"embedding": [0.1] * 1536, "index": 0},
-                {"embedding": [0.2] * 1536, "index": 1},
-            ]
-        }
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        result = await self.service.batch_encode(["hello", "world"])
-        assert isinstance(result, np.ndarray)
-        assert result.shape == (2, 1536)
-        assert result.dtype == np.float32
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_empty_list_raises(self) -> None:
-        """Test that empty list raises ValueError."""
-        with pytest.raises(ValueError, match="Texts list cannot be empty"):
-            await self.service.batch_encode([])
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_respects_batch_size(self) -> None:
-        """Test that batch_size parameter is respected."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [
-                {"embedding": [0.1] * 1536, "index": 0},
-            ]
-        }
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        await self.service.batch_encode(["hello"], batch_size=1)
-        assert self.service._client.post.call_count == 1
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_sorts_by_index(self) -> None:
-        """Test that results are sorted by index."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [
-                {"embedding": [0.2] * 1536, "index": 1},
-                {"embedding": [0.1] * 1536, "index": 0},
-            ]
-        }
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        result = await self.service.batch_encode(["hello", "world"])
-        # First row should be index 0
-        assert result[0][0] == pytest.approx(0.1, abs=0.01)
-        assert result[1][0] == pytest.approx(0.2, abs=0.01)
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_http_error(self) -> None:
-        """Test that HTTP error during batch encoding is propagated."""
-        import httpx
-
-        self.service._client.post = AsyncMock(
-            side_effect=httpx.HTTPStatusError(
-                "Server Error",
-                request=MagicMock(),
-                response=MagicMock(status_code=500),
+        with patch("app.services.embedding.factory.httpx.AsyncClient") as mock_client_cls:
+            mock_client = AsyncMock()
+            mock_client.__aenter__.return_value = mock_client
+            mock_client.__aexit__.return_value = None
+            mock_client.post = AsyncMock(
+                return_value=_fake_openai_response([[0.0] * 1536])
             )
-        )
+            mock_client_cls.return_value = mock_client
 
-        with pytest.raises(httpx.HTTPStatusError):
-            await self.service.batch_encode(["hello"])
+            await svc.embed(["hello"])
 
-    @pytest.mark.asyncio
-    async def test_batch_encode_invalid_response(self) -> None:
-        """Test that invalid batch response format returns empty array.
-
-        When the API returns an empty data list, batch_encode does not
-        raise ValueError - it returns an empty numpy array instead.
-        This is because data.get('data', []) returns [] and the
-        list comprehension produces an empty list, which numpy
-        converts to an empty array.
-        """
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {"data": []}
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        result = await self.service.batch_encode(["hello"])
-        assert isinstance(result, np.ndarray)
-        assert result.shape == (0,)
+            _, kwargs = mock_client.post.call_args
+            assert kwargs["json"] == {"model": "text-embedding-3-small", "input": ["hello"]}
+            assert kwargs["headers"]["Authorization"] == "Bearer test-openai-key"
 
     @pytest.mark.asyncio
-    async def test_batch_encode_max_batch_size_cap(self) -> None:
-        """Test that batch size is capped at MAX_BATCH_SIZE."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1] * 1536, "index": 0}]
-        }
+    async def test_embed_raises_on_http_error(self) -> None:
+        svc = OpenAIEmbeddingService(_make_config())
 
-        self.service._client.post = AsyncMock(return_value=mock_response)
+        with patch("app.services.embedding.factory.httpx.AsyncClient") as mock_client_cls:
+            mock_client = AsyncMock()
+            mock_client.__aenter__.return_value = mock_client
+            mock_client.__aexit__.return_value = None
+            resp = MagicMock()
+            resp.raise_for_status.side_effect = httpx.HTTPStatusError(
+                "err", request=MagicMock(), response=MagicMock()
+            )
+            mock_client.post = AsyncMock(return_value=resp)
+            mock_client_cls.return_value = mock_client
 
-        await self.service.batch_encode(["hello"], batch_size=9999)
-        call_args = self.service._client.post.call_args
-        assert len(call_args[1]["json"]["input"]) == 1
+            with pytest.raises(httpx.HTTPStatusError):
+                await svc.embed(["hello"])
+
+
+# ---------------------------------------------------------------------------
+# encode() / batch_encode()
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+class TestOpenAIEncode:
+    @pytest.mark.asyncio
+    async def test_encode_returns_ndarray(self) -> None:
+        svc = OpenAIEmbeddingService(_make_config())
+
+        with patch("app.services.embedding.factory.httpx.AsyncClient") as mock_client_cls:
+            mock_client = AsyncMock()
+            mock_client.__aenter__.return_value = mock_client
+            mock_client.__aexit__.return_value = None
+            mock_client.post = AsyncMock(
+                return_value=_fake_openai_response([[float(i) for i in range(1536)]])
+            )
+            mock_client_cls.return_value = mock_client
+
+            vec = await svc.encode("hi")
+
+        assert isinstance(vec, np.ndarray)
+        assert vec.dtype == np.float32
+        assert vec.shape == (1536,)
 
     @pytest.mark.asyncio
-    async def test_batch_encode_keyerror_raises_value_error(self) -> None:
-        """Test that malformed batch response (missing 'embedding' key)
-        raises ValueError via the KeyError handler."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        # Missing 'embedding' key -> KeyError in list comprehension
-        mock_response.json.return_value = {
-            "data": [{"index": 0}]
-        }
+    async def test_batch_encode_shape(self) -> None:
+        svc = OpenAIEmbeddingService(_make_config())
 
-        self.service._client.post = AsyncMock(return_value=mock_response)
+        with patch("app.services.embedding.factory.httpx.AsyncClient") as mock_client_cls:
+            mock_client = AsyncMock()
+            mock_client.__aenter__.return_value = mock_client
+            mock_client.__aexit__.return_value = None
+            mock_client.post = AsyncMock(
+                return_value=_fake_openai_response([[0.0] * 1536, [0.0] * 1536])
+            )
+            mock_client_cls.return_value = mock_client
 
-        with pytest.raises(ValueError, match="Invalid response format"):
-            await self.service.batch_encode(["hello"])
+            mat = await svc.batch_encode(["a", "b"])
 
-    @pytest.mark.asyncio
-    async def test_batch_encode_missing_index_raises_value_error(self) -> None:
-        """Test that missing 'index' field raises ValueError via KeyError handler."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        # Missing 'index' key -> KeyError in sort key
-        mock_response.json.return_value = {
-            "data": [{"embedding": [0.1] * 1536}]
-        }
-
-        self.service._client.post = AsyncMock(return_value=mock_response)
-
-        with pytest.raises(ValueError, match="Invalid response format"):
-            await self.service.batch_encode(["hello"])
-
-    @pytest.mark.asyncio
-    async def test_batch_encode_custom_batch_size(self) -> None:
-        """Test batch_encode with explicit small batch_size processes multiple batches."""
-        # Track which batch is being processed
-        call_count = [0]
-
-        async def side_effect_post(url, json=None):
-            call_count[0] += 1
-            mock_response = MagicMock()
-            mock_response.status_code = 200
-            mock_response.raise_for_status = MagicMock()
-            batch = json["input"]
-            # Return embeddings matching the size of the batch
-            mock_response.json.return_value = {
-                "data": [
-                    {"embedding": [0.1] * 1536, "index": i}
-                    for i in range(len(batch))
-                ]
-            }
-            return mock_response
-
-        self.service._client.post = AsyncMock(side_effect=side_effect_post)
-
-        result = await self.service.batch_encode(["a", "b", "c"], batch_size=2)
-        # Two batches: ['a', 'b'] and ['c']
-        assert call_count[0] == 2
-        assert result.shape == (3, 1536)
-
-
-class TestOpenAIEmbeddingServiceContextManager:
-    """Tests for async context manager support."""
-
-    @pytest.mark.asyncio
-    async def test_async_context_manager(self) -> None:
-        """Test async context manager entry and exit."""
-        service = OpenAIEmbeddingService(
-            api_key="test-key",
-            model="text-embedding-3-small",
-        )
-        service._client.aclose = AsyncMock()
-
-        async with service as s:
-            assert s is service
-
-        service._client.aclose.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_close_method(self) -> None:
-        """Test explicit close method."""
-        service = OpenAIEmbeddingService(
-            api_key="test-key",
-            model="text-embedding-3-small",
-        )
-        service._client.aclose = AsyncMock()
-
-        await service.close()
-        service._client.aclose.assert_awaited_once()
+        assert mat.shape == (2, 1536)

@@ -671,7 +671,7 @@ class TestCreateVectorDeduplicator:
     async def test_create_with_provider(self):
         """Test creating deduplicator with a provider."""
         with patch(
-            "app.services.content_fetcher.deduplicator.vector_dedup.get_embedding"
+            "app.services.content_fetcher.deduplicator.vector_dedup.get_embedding_service"
         ) as mock_get:
             mock_service = MagicMock()
             mock_service.dimension = 768
@@ -689,7 +689,7 @@ class TestCreateVectorDeduplicator:
     async def test_create_fallback_on_error(self):
         """Test creating deduplicator falls back when embedding service fails."""
         with patch(
-            "app.services.content_fetcher.deduplicator.vector_dedup.get_embedding"
+            "app.services.content_fetcher.deduplicator.vector_dedup.get_embedding_service"
         ) as mock_get:
             mock_get.side_effect = Exception("Service unavailable")
 

@@ -26,6 +26,12 @@ httpx>=0.25.0
 beautifulsoup4>=4.12.0
 scikit-learn>=1.3.0
 
+# Source Evaluation
+# Graph analysis for source influence scoring: PageRank, HITS, centrality
+# over the inter-source link graph (source_management/link_analyzer.py,
+# evaluators/influence_evaluator.py).
+networkx>=3.2
+
 # Authority evaluation uses RDAP (RFC 7480) over httpx, not python-whois:
 # - python-whois hits WHOIS port 43 which Windows ISP often blocks (socket timeout)
 # - RDAP is HTTP/JSON on port 443, cross-platform, IANA bootstrap via rdap.org

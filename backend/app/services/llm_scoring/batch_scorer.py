@@ -153,11 +153,21 @@ class BatchScorer:
             # 2b) 实际调用 LLM
             pending_articles = [article for _, article, _ in pending_indices]
 
-            batch_results = await self.llm.batch_score(
-                pending_articles,
-                domain,
-                batch_size=batch_size
-            )
+            try:
+                batch_results = await self.llm.batch_score(
+                    pending_articles,
+                    domain,
+                    batch_size=batch_size
+                )
+            except Exception as e:
+                # LLM 调用整体失败 → 降级为 default 分数（与日限额超限同一降级路径）
+                logger.error(
+                    f"LLM batch_score failed ({e}), degrading "
+                    f"{len(pending_indices)} articles to default scores"
+                )
+                for idx, article, _ in pending_indices:
+                    results[idx] = self._default_score(article, domain)
+                return results
 
             # 将结果填入正确位置
             for (idx, article, content_hash), score in zip(pending_indices, batch_results, strict=False):

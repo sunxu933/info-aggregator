@@ -62,68 +62,176 @@ class TestAuthorityEvaluator:
         assert score == 0.0
 
     async def test_get_domain_age_established(self, db_session) -> None:
-        """Test domain age for established TLDs."""
+        """Test domain age for established TLDs.
+
+        get_domain_age() queries RDAP over HTTP; mock the client so the test
+        doesn't depend on the live rdap.org service, returning a 2000
+        registration date (age well over 10 years).
+        """
+
+        def _fake_response(url, **kwargs):
+            resp = Mock()
+            resp.status_code = 200
+            # RDAP eventDate — registration in year 2000 -> age > 20 yrs
+            resp.json = Mock(return_value={
+                "events": [{"eventAction": "registration",
+                             "eventDate": "2000-01-01T00:00:00Z"}]
+            })
+            return resp
+
+        fake_client = Mock()
+        fake_client.get = AsyncMock(side_effect=_fake_response)
+
         evaluator = AuthorityEvaluator(db_session)
+        with patch.object(evaluator, "_get_http_client", AsyncMock(return_value=fake_client)):
+            # Educational domain
+            age = await evaluator.get_domain_age("https://mit.edu/research")
+            assert age >= 10.0
 
-        # Educational domain
-        age = await evaluator.get_domain_age("https://mit.edu/research")
-        assert age >= 10.0
-
-        # News domain
-        age = await evaluator.get_domain_age("https://nytimes.com")
-        assert age >= 10.0
+            # News domain (different domain -> different cache key)
+            age = await evaluator.get_domain_age("https://nytimes.com")
+            assert age >= 10.0
 
     async def test_get_domain_age_cache(self, db_session) -> None:
-        """Test domain age caching."""
+        """Test domain age caching.
+
+        Two calls for the same URL must return the same age — the second call
+        hits the instance-level _domain_age_cache. Mock RDAP so the test
+        doesn't depend on live network availability (which made it flaky
+        depending on test execution order / DNS state).
+        """
+
+        def _fake_response(url, **kwargs):
+            resp = Mock()
+            resp.status_code = 200
+            resp.json = Mock(return_value={
+                "events": [{"eventAction": "registration",
+                             "eventDate": "2000-01-01T00:00:00Z"}]
+            })
+            return resp
+
+        fake_client = Mock()
+        fake_client.get = AsyncMock(side_effect=_fake_response)
+
         evaluator = AuthorityEvaluator(db_session)
+        with patch.object(evaluator, "_get_http_client", AsyncMock(return_value=fake_client)):
+            url = "https://example.com"
+            age1 = await evaluator.get_domain_age(url)
+            age2 = await evaluator.get_domain_age(url)
 
-        url = "https://example.com"
-        age1 = await evaluator.get_domain_age(url)
-        age2 = await evaluator.get_domain_age(url)
-
-        assert age1 == age2
+            assert age1 == age2
 
     async def test_check_author_page_social_media(self, db_session) -> None:
-        """Test author page check for social media."""
+        """Test author page check for social media.
+
+        Social-media domains short-circuit via the blacklist (no HTTP). For
+        regular domains _probe_pages does a live GET on /author — mock the
+        client so /author returns 200.
+        """
+
+        def _ok_response(url, **kwargs):
+            resp = Mock()
+            resp.status_code = 200  # 2xx -> page "exists"
+            return resp
+
+        fake_client = Mock()
+        fake_client.get = AsyncMock(side_effect=_ok_response)
+
         evaluator = AuthorityEvaluator(db_session)
+        with patch.object(evaluator, "_get_http_client", AsyncMock(return_value=fake_client)):
+            # Social media should return False (blacklist, no network)
+            result = await evaluator.check_author_page("https://twitter.com/user")
+            assert result is False
 
-        # Social media should return False
-        result = await evaluator.check_author_page("https://twitter.com/user")
-        assert result is False
-
-        # Regular domain should return True
-        result = await evaluator.check_author_page("https://blog.example.com")
-        assert result is True
+            # Regular domain should return True (/author returns 2xx)
+            result = await evaluator.check_author_page("https://blog.example.com")
+            assert result is True
 
     async def test_check_about_page_social_media(self, db_session) -> None:
-        """Test about page check for social media."""
+        """Test about page check for social media.
+
+        Same pattern as author-page test: social blacklisted; regular domain
+        mocked so /about returns 200.
+        """
+
+        def _ok_response(url, **kwargs):
+            resp = Mock()
+            resp.status_code = 200
+            return resp
+
+        fake_client = Mock()
+        fake_client.get = AsyncMock(side_effect=_ok_response)
+
         evaluator = AuthorityEvaluator(db_session)
+        with patch.object(evaluator, "_get_http_client", AsyncMock(return_value=fake_client)):
+            # Social media should return False (blacklist)
+            result = await evaluator.check_about_page("https://youtube.com/channel")
+            assert result is False
 
-        # Social media should return False
-        result = await evaluator.check_about_page("https://youtube.com/channel")
-        assert result is False
-
-        # Regular domain should return True
-        result = await evaluator.check_about_page("https://news.example.com")
-        assert result is True
+            # Regular domain should return True (/about returns 2xx)
+            result = await evaluator.check_about_page("https://news.example.com")
+            assert result is True
 
     async def test_check_schema_org_news_domains(self, db_session) -> None:
-        """Test Schema.org detection for news domains."""
+        """Test Schema.org detection for news domains.
+
+        check_schema_org() fetches the homepage and parses JSON-LD; mock the
+        client to return HTML containing a NewsArticle script so we test the
+        parsing logic without hitting the network.
+        """
+        html_with_news_jsonld = (
+            '<html><head>'
+            '<script type="application/ld+json">'
+            '{"@type": "NewsArticle", "headline": "x"}'
+            '</script></head><body></body></html>'
+        )
+
+        def _fake_response(url, **kwargs):
+            resp = Mock()
+            resp.status_code = 200
+            resp.text = html_with_news_jsonld
+            return resp
+
+        fake_client = Mock()
+        fake_client.get = AsyncMock(side_effect=_fake_response)
+
         evaluator = AuthorityEvaluator(db_session)
+        with patch.object(evaluator, "_get_http_client", AsyncMock(return_value=fake_client)):
+            # Major news domains
+            score = await evaluator.check_schema_org("https://reuters.com/world")
+            assert score == 0.1
 
-        # Major news domains
-        score = await evaluator.check_schema_org("https://reuters.com/world")
-        assert score == 0.1
-
-        score = await evaluator.check_schema_org("https://bbc.com/news")
-        assert score == 0.1
+            score = await evaluator.check_schema_org("https://bbc.com/news")
+            assert score == 0.1
 
     async def test_check_schema_org_educational(self, db_session) -> None:
-        """Test Schema.org detection for educational domains."""
-        evaluator = AuthorityEvaluator(db_session)
+        """Test Schema.org detection for educational domains.
 
-        score = await evaluator.check_schema_org("https://harvard.edu/research")
-        assert score == 0.08
+        check_schema_org() scores 0.1 when a target JSON-LD @type is present
+        and 0.0 otherwise (there is no 0.08 tier — it was a never-implemented
+        design idea). Mock the homepage HTML with a ScholarlyArticle payload.
+        """
+        html_with_scholarly_jsonld = (
+            '<html><head>'
+            '<script type="application/ld+json">'
+            '{"@type": "ScholarlyArticle", "headline": "Research"}'
+            '</script></head><body></body></html>'
+        )
+
+        def _fake_response(url, **kwargs):
+            resp = Mock()
+            resp.status_code = 200
+            resp.text = html_with_scholarly_jsonld
+            return resp
+
+        fake_client = Mock()
+        fake_client.get = AsyncMock(side_effect=_fake_response)
+
+        evaluator = AuthorityEvaluator(db_session)
+        with patch.object(evaluator, "_get_http_client", AsyncMock(return_value=fake_client)):
+            score = await evaluator.check_schema_org("https://harvard.edu/research")
+            # ScholarlyArticle is a target type -> 0.1 (no 0.08 tier exists)
+            assert score == 0.1
 
     async def test_check_aggregate_patterns_known(self, db_session) -> None:
         """Test aggregate pattern detection for known aggregators."""
@@ -237,12 +345,34 @@ class TestAuthorityEvaluator:
         assert result == ""
 
     async def test_get_domain_age_newer_tld(self, db_session) -> None:
-        """Test domain age estimate for non-established TLDs returns newer age."""
-        evaluator = AuthorityEvaluator(db_session)
+        """Test domain age for a newer registration via RDAP.
 
-        # Domain with non-established TLD (not .edu/.gov/.org/.com) -> age 2.0
-        age = await evaluator.get_domain_age("https://example.io/path")
-        assert age == 2.0
+        get_domain_age() now does a real RDAP lookup (the old per-TLD heuristic
+        that guessed 2 years for ".io" etc. is gone). Mock RDAP to return a
+        registration date ~2 years ago and assert the computed age is ~2.
+        """
+        from datetime import datetime, timedelta
+
+        reg_date = (datetime.utcnow() - timedelta(days=2 * 365 + 30)).strftime(
+            "%Y-%m-%dT00:00:00Z"
+        )
+
+        def _fake_response(url, **kwargs):
+            resp = Mock()
+            resp.status_code = 200
+            resp.json = Mock(return_value={
+                "events": [{"eventAction": "registration", "eventDate": reg_date}]
+            })
+            return resp
+
+        fake_client = Mock()
+        fake_client.get = AsyncMock(side_effect=_fake_response)
+
+        evaluator = AuthorityEvaluator(db_session)
+        with patch.object(evaluator, "_get_http_client", AsyncMock(return_value=fake_client)):
+            age = await evaluator.get_domain_age("https://example.io/path")
+            # ~2 years (allow slack for the 30-day buffer above)
+            assert 1.8 <= age <= 2.2
 
     async def test_get_domain_age_exception_default(self, db_session) -> None:
         """Test get_domain_age returns 1.0 when an exception occurs in the try block."""
@@ -283,15 +413,27 @@ class TestAuthorityEvaluator:
         assert result is False
 
     async def test_check_author_about_non_social(self, db_session) -> None:
-        """Test author and about page checks for non-social domains."""
+        """Test author and about page checks for non-social domains.
+
+        Mock the HTTP client so /author and /about both return 200.
+        """
+
+        def _ok_response(url, **kwargs):
+            resp = Mock()
+            resp.status_code = 200
+            return resp
+
+        fake_client = Mock()
+        fake_client.get = AsyncMock(side_effect=_ok_response)
+
         evaluator = AuthorityEvaluator(db_session)
+        with patch.object(evaluator, "_get_http_client", AsyncMock(return_value=fake_client)):
+            # Regular news domain
+            author_result = await evaluator.check_author_page("https://reuters.com")
+            assert author_result is True
 
-        # Regular news domain
-        author_result = await evaluator.check_author_page("https://reuters.com")
-        assert author_result is True
-
-        about_result = await evaluator.check_about_page("https://reuters.com")
-        assert about_result is True
+            about_result = await evaluator.check_about_page("https://reuters.com")
+            assert about_result is True
 
     async def test_check_about_page_all_social_domains(self, db_session) -> None:
         """Test about page detection for all social media domains."""
@@ -1904,22 +2046,38 @@ class TestSourceQualityScoringIntegration:
     """Test integration of source quality scoring components."""
 
     async def test_source_calculate_quality_score(self, db_session) -> None:
-        """Test Source.calculate_quality_score method."""
+        """Test Source.calculate_quality_score method.
+
+        Uses the current 4-dimension weighting (authority 0.30 / originality
+        0.25 / impact 0.25 / frequency 0.20). update_frequency is required —
+        omitting it makes calculate_quality_score() short-circuit to 0.0.
+        """
+        import math
+
         source = Source(
             id=1,
             name="Quality Source",
             url="https://quality.com",
             source_type="blog",
             status="active",
-            authority_score=85.0,  # High authority
+            authority_score=85.0,  # High authority (0-100, normalized to 0.85)
             originality_score=0.9,  # High originality
             impact_score=0.8,  # High impact
+            update_frequency=24.0,  # Hours between updates (24h cadence)
         )
 
         quality = source.calculate_quality_score()
 
-        # Weighted average: 0.85*0.4 + 0.9*0.3 + 0.8*0.3
-        expected = (0.85 * 0.4) + (0.9 * 0.3) + (0.8 * 0.3)
+        # 4-dimension weighted average (weights sum to 1.00):
+        # authority 0.30 + originality 0.25 + impact 0.25 + frequency 0.20
+        # frequency_score = exp(-hours/72); 24h -> exp(-1/3) ≈ 0.7165
+        frequency_score = math.exp(-24.0 / 72.0)
+        expected = (
+            (85.0 / 100.0) * 0.30
+            + 0.9 * 0.25
+            + 0.8 * 0.25
+            + frequency_score * 0.20
+        )
         assert abs(quality - expected) < 0.01
 
     async def test_source_calculate_quality_score_missing_scores(self, db_session) -> None:
@@ -1955,7 +2113,12 @@ class TestSourceQualityScoringIntegration:
         assert quality == 0.0
 
     async def test_source_calculate_quality_score_perfect(self, db_session) -> None:
-        """Test quality score with perfect sub-scores."""
+        """Test quality score with perfect sub-scores.
+
+        For quality == 1.0 every dimension must be maximal: authority=100,
+        originality=1, impact=1, and frequency_score=1 (update_frequency=0,
+        since exp(0)=1). update_frequency is the 4th required dimension.
+        """
         source = Source(
             id=1,
             name="Perfect Source",
@@ -1965,6 +2128,7 @@ class TestSourceQualityScoringIntegration:
             authority_score=100.0,
             originality_score=1.0,
             impact_score=1.0,
+            update_frequency=0.0,  # exp(-0/72) = 1.0 -> maximal frequency score
         )
 
         quality = source.calculate_quality_score()

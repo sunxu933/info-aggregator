@@ -26,6 +26,7 @@ import httpx
 from bs4 import BeautifulSoup
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.http_headers import browser_headers
 from app.models.source import Source
 from app.utils.logger import get_logger
 
@@ -108,7 +109,7 @@ class AuthorityEvaluator:
             self._http_client = httpx.AsyncClient(
                 timeout=10.0,
                 follow_redirects=True,
-                headers={"User-Agent": "Mozilla/5.0 (compatible; InfoAggregator/1.0)"},
+                headers=browser_headers(),
             )
         return self._http_client
 
@@ -234,6 +235,15 @@ class AuthorityEvaluator:
                 )
         except (httpx.HTTPError, ValueError, KeyError) as e:
             self._logger.warning(f"RDAP lookup failed for {domain}: {e}")
+        except Exception as e:
+            # 必须保持 evaluator 空安全 (design intent: never raise).
+            # 早期版本只捕 (HTTPError, ValueError, KeyError), 任意其它异常
+            # (如缓存写入 RuntimeError / RDAP payload 结构异常) 会穿透,
+            # 导致整个 authority 评估链路中断。扩大为兜底捕获以兑现
+            # "降级返回 1.0 + 不缓存" 的契约。
+            self._logger.warning(
+                f"RDAP lookup unexpected error for {domain}: {e}", exc_info=True
+            )
 
         # 降级默认 1 年 + 不缓存 (下次可重试)
         return 1.0

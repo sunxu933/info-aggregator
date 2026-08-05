@@ -65,11 +65,28 @@ def mock_llm_client() -> AsyncMock:
 
 @pytest.fixture
 def mock_redis() -> AsyncMock:
-    """Mock Redis client."""
+    """Mock Redis client.
+
+    Covers the methods BatchScorer actually calls after the async/pipeline
+    refactor: setex/get/delete, pipeline() → (setex, execute), incrby/expire
+    (daily cost-limit counter). Without these, AsyncMock auto-creates magic
+    attributes that break when compared or awaited.
+    """
     redis = AsyncMock()
     redis.get = AsyncMock(return_value=None)
     redis.setex = AsyncMock()
     redis.delete = AsyncMock()
+    redis.incrby = AsyncMock(return_value=1)
+    redis.expire = AsyncMock()
+    redis.decrby = AsyncMock()
+
+    # pipeline() returns an object whose .setex() records calls and
+    # .execute() is awaitable — matching redis-py's pipeline contract.
+    mock_pipeline = MagicMock()
+    mock_pipeline.setex = MagicMock()
+    mock_pipeline.execute = AsyncMock()
+    redis.pipeline = MagicMock(return_value=mock_pipeline)
+
     async def _empty_async_iter(*args, **kwargs):
         return
         yield  # make it an async generator
@@ -267,7 +284,12 @@ class TestBatchScore:
         sample_domain: dict,
         mock_redis: AsyncMock,
     ) -> None:
-        """Test that batch scoring caches successful results."""
+        """Test that batch scoring caches successful results.
+
+        After the pipeline refactor, caching writes go through
+        ``redis.pipeline().setex(...)`` (not ``redis.setex`` directly), so we
+        assert against the pipeline object.
+        """
         mock_redis.get = AsyncMock(return_value=None)
 
         batch_scorer.llm.batch_score = AsyncMock(
@@ -280,7 +302,9 @@ class TestBatchScore:
             [sample_articles[0]], sample_domain, use_cache=True
         )
 
-        mock_redis.setex.assert_called()
+        # _cache_score writes via a redis pipeline
+        pipeline = mock_redis.pipeline.return_value
+        pipeline.setex.assert_called()
 
     async def test_batch_score_does_not_cache_errors(
         self,
@@ -516,11 +540,16 @@ class TestCacheOperations:
     async def test_cache_score(
         self, batch_scorer: BatchScorer, mock_redis: AsyncMock
     ) -> None:
-        """Test caching a score."""
+        """Test caching a score.
+
+        _cache_score writes via ``redis.pipeline().setex(...)`` then
+        ``await pipeline.execute()``; assert against the pipeline.
+        """
         score = {"depth_score": 0.8, "uniqueness_score": 0.7}
         await batch_scorer._cache_score("1", score)
 
-        mock_redis.setex.assert_called_once()
+        pipeline = mock_redis.pipeline.return_value
+        pipeline.setex.assert_called_once()
 
     async def test_cache_score_no_redis(
         self, batch_scorer_no_redis: BatchScorer

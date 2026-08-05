@@ -11,10 +11,36 @@ from collections.abc import AsyncGenerator
 
 import pytest
 import pytest_asyncio
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
+
+# ---------------------------------------------------------------------------
+# Stale test files — skip collection (decided 2026-08-04)
+# ---------------------------------------------------------------------------
+# These embedding test files target an OLD embedding package layout that has
+# since been fully replaced. They import symbols/modules that no longer exist:
+#   - test_embedding_factory.py: get_embedding / get_embeddings_batch /
+#     reset_embedding_cache / get_embedding_text / LocalEmbeddingService
+#   - test_embedding_jina.py:    app.services.embedding.jina_client (module)
+#   - test_embedding_openai.py:  app.services.embedding.openai_client (module)
+#   - test_embedding_zhipu.py:   app.services.embedding.zhipu_client (module)
+# The current API lives in app/services/embedding/factory.py (all provider
+# classes consolidated there + get_embedding_service() singleton). Only ~5-25%
+# of each file's logic maps to the current API, so they were NOT rewritten in
+# this pass — they need a from-scratch rewrite against the real factory.py.
+# Skipping collection here (rather than deleting) preserves the old coverage
+# intent as a reference for the future rewrite. To restore: rewrite the file
+# against factory.py, then remove its name from collect_ignore.
+# (test_embedding_local.py was deleted outright — 0% salvageable, the
+#  LocalEmbeddingService / "local" provider does not exist at all.)
+# NOTE: the 4 embedding test files below were previously listed in
+# collect_ignore because they targeted an obsolete embedding package layout.
+# They have since been rewritten against the current factory.py API, so the
+# ignore list is now empty. Kept as an empty list for documentation of the
+# history; remove the attribute if you prefer.
+collect_ignore: list[str] = []
 
 # ---------------------------------------------------------------------------
 # Event loop fixture (re-exported by e2e/conftest.py)
@@ -201,15 +227,38 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     if _app is None:
         pytest.skip("FastAPI app not available (import error)")
 
+    from app.core.auth import get_current_user
     from app.db.base import get_db
+    from app.models.user import User
 
     async def _override_get_db() -> AsyncGenerator[AsyncSession, None]:
         yield db_session
 
     _app.dependency_overrides[get_db] = _override_get_db
 
+    # Bypass JWT auth in API tests: return a fixed test user so endpoints that
+    # depend on get_current_user don't 401. Tests that need a specific user
+    # context can still create real User rows in db_session and override this
+    # further in their own fixture.
+    _test_user = User(
+        id=1,
+        username="testuser",
+        email="test@example.com",
+        password_hash="x",  # not used; auth is bypassed
+        role="admin",
+    )
+
+    async def _override_get_current_user() -> User:
+        return _test_user
+
+    _app.dependency_overrides[get_current_user] = _override_get_current_user
+
+    # httpx 0.28+ removed the ``app=`` shortcut; use ASGITransport to drive
+    # the FastAPI app in-process without a real network socket.
     async with AsyncClient(
-        app=_app, base_url="http://test", follow_redirects=True
+        transport=ASGITransport(app=_app),
+        base_url="http://test",
+        follow_redirects=True,
     ) as ac:
         yield ac
 

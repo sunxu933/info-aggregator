@@ -144,7 +144,7 @@ class TestRelevanceScorer:
 
     def test_init_default(self):
         """Test initialization with default embedding service."""
-        with patch("app.services.scoring.stage1.relevance_scorer.get_embedding") as mock_get:
+        with patch("app.services.scoring.stage1.relevance_scorer.get_embedding_service") as mock_get:
             mock_embedding = AsyncMock()
             mock_get.return_value = mock_embedding
 
