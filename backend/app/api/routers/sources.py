@@ -284,16 +284,17 @@ async def trigger_fetch(
         )
 
     # Import here to avoid circular dependency
+    from datetime import datetime
+
     from app.tasks.fetch_tasks import fetch_source_task as trigger_fetch_task
     from app.tasks.scoring_tasks import daily_scoring_workflow
-
-    from datetime import datetime
 
     # Step 1: Trigger fetch
     task_result = trigger_fetch_task.delay(source_id)
 
-    from app.models.domain import Domain
     from sqlalchemy import select
+
+    from app.models.domain import Domain
 
     # Step 2: Get domain info for scoring trigger
     domain_result = await session.execute(
@@ -304,7 +305,7 @@ async def trigger_fetch(
     score_date = datetime.utcnow().strftime("%Y-%m-%d")
 
     # Step 3: Auto-trigger scoring workflow for this source's domain
-    score_task = daily_scoring_workflow.delay(
+    daily_scoring_workflow.delay(
         domain_id=source.domain_id,
         date=score_date,
     )

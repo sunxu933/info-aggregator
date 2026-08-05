@@ -7,12 +7,35 @@ These tasks handle:
 - Stage 2: LLM-based scoring for top candidates
 - Score aggregation and final ranking
 - Top 20 daily selection
+
+⚠ Known tech debt — parallel scoring implementations (intentional, pending refactor):
+    This module is the **active production scoring path**. A separate, fully-
+    implemented ``app/services/scoring/pipeline.py`` (ScoringPipeline + Ranker +
+    HeuristicScorer + RelevanceScorer + Stage2Scorer + ScoreCache, ~2350 lines,
+    325 passing tests) exists but is NOT wired into these tasks.
+
+    Wiring it is non-trivial for two reasons (decided to defer on 2026-08-04):
+      1. Data model mismatch — pipeline consumes plain ``dict`` articles/domains;
+         these tasks operate on SQLAlchemy ORM objects with state-machine
+         transitions (``transition_to``) and ``db.commit()``.
+      2. Algorithm divergence — the inline ``_calculate_relevance`` below encodes
+         PropTech-specific business rules (8 semantic groups + off-topic penalty,
+         ~150 lines) that pipeline's ``RelevanceScorer`` (pure cosine sim) does
+         NOT have. Naive re-wiring would silently change PropTech scoring.
+
+    Resolution path (when picked up): migrate the inline relevance/importance
+    logic INTO the service-layer scorers first (preserving behavior), then
+    re-wire the tasks to call them. Do NOT bypass by having tasks call the
+    dict-based pipeline directly without bridging the ORM+algorithm gap.
+
+    Currently-wired service-layer dependencies: ``ScoreAggregator``,
+    ``TimelinessScorer`` (both module-level singletons below).
 """
 import asyncio
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from celery import chain, group
+from celery import chain
 from sqlalchemy import and_, desc, func, select, update
 
 from app.db.base import get_db_context
@@ -225,6 +248,11 @@ async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[s
                     Article.p1_relevance_score.is_(None),
                     Article.is_duplicate == False,  # noqa: E712
                     Article.is_deleted == False,  # noqa: E712
+                    # Skip articles with no meaningful content (fetch failures,
+                    # paywalls, JS-only pages). Prevents garbage data from
+                    # entering the scoring pipeline and polluting Top20.
+                    Article.content.is_not(None),
+                    func.length(Article.content) >= 100,
                 )
             )
             .order_by(Article.fetched_at.desc())
@@ -358,7 +386,7 @@ def _extract_domain_keywords_with_weights(domain: Domain) -> dict[str, float]:
         return {}
 
     if isinstance(domain.keywords, list):
-        return {kw: 1.0 for kw in domain.keywords}
+        return dict.fromkeys(domain.keywords, 1.0)
 
     # 分组名 -> 权重倍率（primary 比 secondary 更重要）。未列出的组默认 1.0。
     group_weight: dict[str, float] = {"primary": 1.5, "secondary": 1.0}
@@ -436,7 +464,7 @@ def _calculate_relevance(
 
     # ===== 回退策略：无 embedding 时使用关键词+语义分组 =====
     if domain_keywords_with_weights is None:
-        domain_keywords_with_weights = {kw: 1.0 for kw in domain_keywords}
+        domain_keywords_with_weights = dict.fromkeys(domain_keywords, 1.0)
 
     title_lower = article.title.lower() if article.title else ""
     excerpt_lower = (article.excerpt or "").lower()
@@ -920,7 +948,19 @@ def aggregate_scores_task(
                 "domains_processed": 0,
             }
     try:
-        return asyncio.run(_aggregate_scores_async(domain_id, date))
+        result = asyncio.run(_aggregate_scores_async(domain_id, date))
+        # Auto-trigger Top20 generation after scoring completes so the daily
+        # ranking stays current regardless of when articles were fetched.
+        if result.get("success"):
+            try:
+                top20_result = asyncio.run(_generate_top20_async(domain_id, date))
+                logger.info(
+                    f"Auto-generated Top20 after aggregation for domain {domain_id}: "
+                    f"{top20_result.get('top20_count', 0)} articles"
+                )
+            except Exception as e:
+                logger.warning(f"Top20 auto-generation failed for domain {domain_id}: {e}")
+        return result
     except Exception as e:
         logger.error(f"Error in aggregate_scores_task for domain {domain_id}: {e}", exc_info=True)
         return {

@@ -26,9 +26,11 @@ build:
 up:
 	cd docker && docker-compose up -d
 
-# Start with hot-reload
+# Start with hot-reload (full stack: postgres + redis + backend + celery + frontend)
+# Note: docker-compose.yml is data-layer only (postgres + redis); the full stack
+# with hot-reload bind mounts lives in docker-compose.full.yml.
 dev:
-	cd docker && docker-compose -f docker-compose.yml -f docker-compose.override.yml up
+	cd docker && docker-compose -f docker-compose.full.yml up
 
 # Stop services
 down:

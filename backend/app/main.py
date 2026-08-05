@@ -15,6 +15,7 @@ except ImportError:
 
 # 加载 .env 文件中的环境变量（让 os.getenv() 能读取 SCORING_API_KEY 等）
 from dotenv import load_dotenv
+
 load_dotenv()
 
 from fastapi import FastAPI
@@ -115,7 +116,7 @@ def create_app() -> FastAPI:
     @app.exception_handler(Exception)
     async def global_exception_handler(request, exc) -> JSONResponse:
         """Global exception handler for uncaught exceptions.
-        
+
         P0 #10b: 只返回通用 500 消息, 不泄漏 str(exc) 到客户端.
         原始异常详情通过 logger.exception() 记录到服务端日志.
         """

@@ -1,6 +1,17 @@
 """
 Scoring Pipeline - End-to-end article scoring workflow.
 
+⚠ NOT WIRED INTO PRODUCTION (as of 2026-08-04):
+    This pipeline is fully implemented and tested (see test_scoring_pipeline.py)
+    but is **not called by the Celery scoring tasks**. The active production
+    scoring path lives inline in ``app/tasks/scoring_tasks.py``.
+
+    See the tech-debt note at the top of ``scoring_tasks.py`` for why re-wiring
+    is deferred (ORM/dict data-model mismatch + algorithm divergence). This
+    module is retained as a ready-to-use design; the migration path is to
+    port the task's inline relevance/importance logic into the service-layer
+    scorers (``stage1/``) first, then switch the tasks to call this pipeline.
+
 Orchestrates the complete two-stage scoring process including:
 - Stage 1: Fast heuristic scoring
 - Candidate selection
