@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 import httpx
 
 from app.core.http_headers import browser_headers
+from app.core.ssrf import validate_outbound_url
 from app.models.source import Source
 from app.utils.logger import get_logger
 
@@ -201,6 +202,8 @@ class WebWorker:
         try:
             # Start from source URL
             base_url = source.url
+            # SSRF guard: the primary fetch URL must resolve publicly.
+            await validate_outbound_url(base_url)
 
             # Extract article links
             article_links = await self.extract_article_links(base_url)

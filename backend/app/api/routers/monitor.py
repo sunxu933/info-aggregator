@@ -58,6 +58,7 @@ async def get_monitor_history(
     metric: str | None = Query(None, description="Filter to a single metric key"),
     hours: int = Query(24, ge=1, le=168, description="Lookback window in hours"),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Return historical snapshots for trend charts (default last 24h)."""
     cutoff = datetime.now(UTC) - timedelta(hours=hours)
@@ -85,6 +86,7 @@ async def get_alerts(
     status_filter: str | None = Query(None, alias="status", description="active|acknowledged|resolved"),
     limit: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Return alert records, optionally filtered by status."""
     q = select(MonitoringAlert).order_by(desc(MonitoringAlert.last_seen_at)).limit(limit)

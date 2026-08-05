@@ -12,16 +12,28 @@ schemas. Both read the Article table but serve different purposes.
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.auth import get_current_user
+from app.core.authz import (
+    require_article_access,
+    require_domain_owner,
+    user_source_ids,
+)
 from app.db.base import get_db
 from app.models.article import Article
-from app.models.domain import Domain
+from app.models.user import User
 
-router = APIRouter(prefix="/content", tags=["content"])
+router = APIRouter(
+    prefix="/content",
+    tags=["content"],
+    # Content is private: every read requires a logged-in user and is scoped
+    # to that user's own sources.
+    dependencies=[Depends(get_current_user)],
+)
 
 
 @router.get("/items")
@@ -34,6 +46,7 @@ async def list_items(
     skip: int = Query(0, ge=0, description="Number of results to skip"),
     limit: int = Query(20, ge=1, le=100, description="Maximum number of results"),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     List content items with filtering and pagination.
@@ -52,6 +65,7 @@ async def list_items(
         Paginated list of content items
     """
     query = select(Article).order_by(Article.final_rank_score.desc())
+    query = query.where(Article.source_id.in_(user_source_ids(current_user.id)))
 
     # Apply filters
     if domain_id is not None:
@@ -114,6 +128,7 @@ async def list_items(
 async def get_item(
     article_id: int,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Get detailed information about a specific content item.
@@ -128,21 +143,17 @@ async def get_item(
     Raises:
         HTTPException: If article not found (404)
     """
+    article = await require_article_access(article_id, db, current_user)
+
     result = await db.execute(
         select(Article)
         .options(
             selectinload(Article.source),
             selectinload(Article.domain)
         )
-        .where(Article.id == article_id)
+        .where(Article.id == article.id)
     )
-    article = result.scalar_one_or_none()
-
-    if not article:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Article with id {article_id} not found"
-        )
+    article = result.scalar_one()
 
     return {
         "id": article.id,
@@ -200,6 +211,7 @@ async def get_feed(
     min_score: float = Query(0.6, ge=0, le=1, description="Minimum score threshold"),
     limit: int = Query(50, ge=1, le=200, description="Maximum items to return"),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Get personalized high-quality content feed for a domain.
@@ -220,17 +232,7 @@ async def get_feed(
 
     cutoff_date = datetime.utcnow() - timedelta(days=days)
 
-    # Verify domain exists
-    domain_result = await db.execute(
-        select(Domain).where(Domain.id == domain_id)
-    )
-    domain = domain_result.scalar_one_or_none()
-
-    if not domain:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Domain with id {domain_id} not found"
-        )
+    domain = await require_domain_owner(domain_id, db, current_user)
 
     # Get top quality articles
     query = (
@@ -283,6 +285,7 @@ async def get_trending(
     hours: int = Query(24, ge=1, le=168, description="Trending time window in hours"),
     limit: int = Query(20, ge=1, le=100, description="Maximum results"),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Get trending content based on recent high-scoring articles.
@@ -309,6 +312,7 @@ async def get_trending(
         .where(
             Article.published_at >= cutoff_time,
             Article.is_duplicate.is_not(True),
+            Article.source_id.in_(user_source_ids(current_user.id)),
         )
         .order_by(
             Article.final_rank_score.desc(),
@@ -318,6 +322,7 @@ async def get_trending(
     )
 
     if domain_id is not None:
+        await require_domain_owner(domain_id, db, current_user)
         query = query.where(Article.domain_id == domain_id)
 
     result = await db.execute(query)
@@ -352,6 +357,7 @@ async def search_content(
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Search content by title and excerpt.
@@ -380,11 +386,13 @@ async def search_content(
                 Article.content.ilike(f"%{q}%"),
             ),
             Article.is_duplicate.is_not(True),
+            Article.source_id.in_(user_source_ids(current_user.id)),
         )
         .order_by(Article.final_rank_score.desc())
     )
 
     if domain_id is not None:
+        await require_domain_owner(domain_id, db, current_user)
         query = query.where(Article.domain_id == domain_id)
     if language is not None:
         query = query.where(Article.language == language)
@@ -428,6 +436,7 @@ async def get_content_stats(
     domain_id: int | None = Query(None, description="Filter by domain"),
     days: int = Query(30, ge=1, le=365, description="Statistics period in days"),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Get content statistics overview.
@@ -448,8 +457,10 @@ async def get_content_stats(
     base_conditions = [
         Article.published_at >= cutoff_date,
         Article.is_duplicate.is_not(True),
+        Article.source_id.in_(user_source_ids(current_user.id)),
     ]
     if domain_id is not None:
+        await require_domain_owner(domain_id, db, current_user)
         base_conditions.append(Article.domain_id == domain_id)
 
     # Total articles

@@ -11,7 +11,7 @@ Covers:
 """
 
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
@@ -23,9 +23,18 @@ from app.models.source import Source
 
 
 def _seed_domain(
-    db: AsyncSession, name: str = "TestDomain", status: str = "active"
+    db: AsyncSession,
+    name: str = "TestDomain",
+    status: str = "active",
+    user_id: str | None = None,
 ) -> Domain:
-    return Domain(name=name, description=f"Desc for {name}", status=status)
+    domain = Domain(name=name, description=f"Desc for {name}", status=status)
+    # Direct-call tests bypass the client fixture's auto-stamping, so they
+    # pass user_id="test-user-id" explicitly; HTTP tests leave it None and the
+    # client fixture stamps the real test user UUID.
+    if user_id is not None:
+        domain.user_id = user_id
+    return domain
 
 
 def _seed_source(db: AsyncSession, domain_id: int, name: str = "Src") -> Source:
@@ -91,6 +100,27 @@ def _test_user():
     user.id = "test-user-id"
     return user
 
+
+def _fake_request():
+    """A minimal starlette Request for direct endpoint calls.
+
+    The trigger endpoints now declare ``request: Request`` for the rate
+    limiter; direct-call tests must supply one (FastAPI injection is skipped).
+    """
+    from starlette.requests import Request
+
+    return Request(
+        scope={
+            "type": "http",
+            "method": "POST",
+            "path": "/",
+            "headers": [],
+            "query_string": b"",
+            "server": ("testserver", 80),
+            "client": ("127.0.0.1", 1234),
+            "scheme": "http",
+        }
+    )
 
 # ---------------------------------------------------------------------------
 # GET /tasks/
@@ -479,14 +509,7 @@ class TestListTasksDomainFilter:
     async def test_list_tasks_filter_by_domain_id(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Filter tasks by domain_id.
-
-        Note: The FetchTask model does not have a domain_id column, but the
-        tasks router queries FetchTask.domain_id. This causes an
-        AttributeError that propagates out of the ASGI transport because
-        the global exception handler does not catch it. The test verifies
-        the AttributeError is raised as expected.
-        """
+        """Filter tasks by domain_id (column added 2026-06-30)."""
         domain = _seed_domain(db_session, "FilterDomain")
         db_session.add(domain)
         await db_session.flush()
@@ -499,10 +522,9 @@ class TestListTasksDomainFilter:
         db_session.add(task)
         await db_session.commit()
 
-        # FetchTask has no domain_id attribute, so the router raises
-        # AttributeError which propagates through the ASGI transport
-        with pytest.raises(AttributeError, match="domain_id"):
-            await client.get(f"/api/v1/tasks/?domain_id={domain.id}")
+        response = await client.get(f"/api/v1/tasks/?domain_id={domain.id}")
+        assert response.status_code == 200
+        assert response.json()["total"] == 1
 
 
 @pytest.mark.asyncio
@@ -682,14 +704,15 @@ class TestListTasksAdditional:
         db_session.add(source2)
         await db_session.flush()
 
-        task1 = _seed_fetch_task(db_session, source1.id, status="pending")
-        task2 = _seed_fetch_task(db_session, source2.id, status="completed")
+        task1 = _seed_fetch_task(db_session, source1, status="pending")
+        task2 = _seed_fetch_task(db_session, source2, status="completed")
         db_session.add(task1)
         db_session.add(task2)
         await db_session.commit()
 
-        with pytest.raises(AttributeError, match="domain_id"):
-            await client.get(f"/api/v1/tasks/?domain_id={domain1.id}")
+        response = await client.get(f"/api/v1/tasks/?domain_id={domain1.id}")
+        assert response.status_code == 200
+        assert response.json()["total"] == 1
 
     async def test_list_tasks_combined_filters(
         self, client: AsyncClient, db_session: AsyncSession
@@ -989,7 +1012,7 @@ class TestListTasksDirect:
         """Cover count_query execution, page/pages calculation, TaskListResponse build."""
         from app.api.routers.tasks import list_tasks
 
-        domain = _seed_domain(db_session, "DirectListDomain")
+        domain = _seed_domain(db_session, "DirectListDomain", user_id="test-user-id")
         db_session.add(domain)
         await db_session.flush()
 
@@ -1023,7 +1046,7 @@ class TestListTasksDirect:
         """Cover page calculation for skip > 0."""
         from app.api.routers.tasks import list_tasks
 
-        domain = _seed_domain(db_session, "DirectPage2Domain")
+        domain = _seed_domain(db_session, "DirectPage2Domain", user_id="test-user-id")
         db_session.add(domain)
         await db_session.flush()
 
@@ -1081,7 +1104,7 @@ class TestGetTaskStatsDirect:
         """Cover total, pending, running, completed, failed count queries."""
         from app.api.routers.tasks import get_task_stats
 
-        domain = _seed_domain(db_session, "DirectStatsDomain")
+        domain = _seed_domain(db_session, "DirectStatsDomain", user_id="test-user-id")
         db_session.add(domain)
         await db_session.flush()
 
@@ -1095,7 +1118,7 @@ class TestGetTaskStatsDirect:
             _seed_fetch_task(db_session, source, status="running"),
             _seed_fetch_task(
                 db_session,
-                source.id,
+                source,
                 status="completed",
                 started_at=now - timedelta(minutes=10),
                 completed_at=now - timedelta(minutes=5),
@@ -1140,7 +1163,7 @@ class TestGetTaskStatsDirect:
         """Cover task_type filter branch in stats."""
         from app.api.routers.tasks import get_task_stats
 
-        domain = _seed_domain(db_session, "DirectStatsTypeDomain")
+        domain = _seed_domain(db_session, "DirectStatsTypeDomain", user_id="test-user-id")
         db_session.add(domain)
         await db_session.flush()
 
@@ -1172,7 +1195,7 @@ class TestGetTaskDirect:
         """Cover TaskResponse.model_validate(task) return path."""
         from app.api.routers.tasks import get_task
 
-        domain = _seed_domain(db_session, "DirectGetDomain")
+        domain = _seed_domain(db_session, "DirectGetDomain", user_id="test-user-id")
         db_session.add(domain)
         await db_session.flush()
 
@@ -1219,11 +1242,12 @@ class TestTriggerDiscoveryDirect:
 
         from app.api.routers.tasks import trigger_discovery_task_endpoint
 
-        domain = _seed_domain(db_session, "DirectDiscoveryDomain")
+        domain = _seed_domain(db_session, "DirectDiscoveryDomain", user_id="test-user-id")
         db_session.add(domain)
         await db_session.commit()
 
         result = await trigger_discovery_task_endpoint(
+            request=_fake_request(),
             domain_id=domain.id, session=db_session, current_user=_test_user()
         )
 
@@ -1244,6 +1268,7 @@ class TestTriggerDiscoveryDirect:
 
         with pytest.raises(HTTPException) as exc_info:
             await trigger_discovery_task_endpoint(
+                request=_fake_request(),
                 domain_id=99999, session=db_session, current_user=_test_user()
             )
 
@@ -1263,11 +1288,12 @@ class TestTriggerFetchDirect:
 
         from app.api.routers.tasks import trigger_fetch_task_endpoint
 
-        domain = _seed_domain(db_session, "DirectFetchDomain")
+        domain = _seed_domain(db_session, "DirectFetchDomain", user_id="test-user-id")
         db_session.add(domain)
         await db_session.commit()
 
         result = await trigger_fetch_task_endpoint(
+            request=_fake_request(),
             domain_id=domain.id, session=db_session, current_user=_test_user()
         )
 
@@ -1288,6 +1314,7 @@ class TestTriggerFetchDirect:
 
         with pytest.raises(HTTPException) as exc_info:
             await trigger_fetch_task_endpoint(
+                request=_fake_request(),
                 domain_id=99999, session=db_session, current_user=_test_user()
             )
 
@@ -1307,7 +1334,7 @@ class TestTriggerScoringDirect:
 
         from app.api.routers.tasks import trigger_scoring_task_endpoint
 
-        domain = _seed_domain(db_session, "DirectScoringDomain")
+        domain = _seed_domain(db_session, "DirectScoringDomain", user_id="test-user-id")
         db_session.add(domain)
         await db_session.flush()
 
@@ -1328,6 +1355,7 @@ class TestTriggerScoringDirect:
         await db_session.commit()
 
         result = await trigger_scoring_task_endpoint(
+            request=_fake_request(),
             domain_id=domain.id, session=db_session, current_user=_test_user()
         )
 
@@ -1347,11 +1375,12 @@ class TestTriggerScoringDirect:
 
         from app.api.routers.tasks import trigger_scoring_task_endpoint
 
-        domain = _seed_domain(db_session, "DirectScoringEmptyDomain")
+        domain = _seed_domain(db_session, "DirectScoringEmptyDomain", user_id="test-user-id")
         db_session.add(domain)
         await db_session.commit()
 
         result = await trigger_scoring_task_endpoint(
+            request=_fake_request(),
             domain_id=domain.id, session=db_session, current_user=_test_user()
         )
 
@@ -1366,7 +1395,7 @@ class TestTriggerScoringDirect:
 
         from app.api.routers.tasks import trigger_scoring_task_endpoint
 
-        domain = _seed_domain(db_session, "DirectScoringManyDomain")
+        domain = _seed_domain(db_session, "DirectScoringManyDomain", user_id="test-user-id")
         db_session.add(domain)
         await db_session.flush()
 
@@ -1387,6 +1416,7 @@ class TestTriggerScoringDirect:
         await db_session.commit()
 
         result = await trigger_scoring_task_endpoint(
+            request=_fake_request(),
             domain_id=domain.id, session=db_session, current_user=_test_user()
         )
 
@@ -1404,6 +1434,7 @@ class TestTriggerScoringDirect:
 
         with pytest.raises(HTTPException) as exc_info:
             await trigger_scoring_task_endpoint(
+                request=_fake_request(),
                 domain_id=99999, session=db_session, current_user=_test_user()
             )
 

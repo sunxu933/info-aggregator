@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -134,6 +135,13 @@ class ScoringFeedback(Base, IntegerIDMixin, TimestampMixin):
         Index("ix_scoring_feedback_user_id", "user_id"),
         Index("ix_scoring_feedback_phase", "phase"),
         Index("ix_scoring_feedback_is_incorporated", "is_incorporated"),
+        # One feedback row per user per article; repeated submissions update
+        # the existing row instead of stacking duplicates.
+        UniqueConstraint(
+            "article_id",
+            "user_id",
+            name="uq_scoring_feedback_article_user",
+        ),
     )
 
     def __repr__(self) -> str:

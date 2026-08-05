@@ -8,9 +8,11 @@ import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
+
+from app.core.ssrf import validate_outbound_url_sync
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +143,7 @@ class URLValidator:
         self._client = httpx.Client(
             headers=headers,
             timeout=timeout,
-            follow_redirects=True,
+            follow_redirects=False,
             max_redirects=max_redirects,
             verify=True,
         )
@@ -235,7 +237,23 @@ class URLValidator:
         metadata: dict[str, Any] = {}
 
         try:
-            response = self._client.get(format_result.normalized_url)
+            # SSRF guard: validate every redirect hop (max 5), never let a
+            # public URL silently redirect into a private address.
+            current_url = format_result.normalized_url
+            for _ in range(5):
+                validate_outbound_url_sync(current_url)
+                probe = self._client.get(current_url)
+                if probe.status_code in (301, 302, 303, 307, 308):
+                    location = probe.headers.get("location")
+                    if not location:
+                        current_url = str(probe.url)
+                        break
+                    current_url = urljoin(current_url, location)
+                    continue
+                current_url = str(probe.url)
+                break
+
+            response = self._client.get(current_url)
             response.raise_for_status()
 
             # Store response metadata

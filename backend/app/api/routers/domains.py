@@ -8,13 +8,14 @@ triggering discovery tasks, and retrieving domain statistics.
 import logging
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
 from app.core.auth import get_current_user
+from app.core.rate_limit import limiter
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
@@ -152,7 +153,12 @@ async def create_domain(
 
 
 @router.post("/suggest-keywords", response_model=KeywordSuggestionResponse)
-async def suggest_domain_keywords(payload: KeywordSuggestionRequest):
+@limiter.limit("5/minute")
+async def suggest_domain_keywords(
+    request: Request,
+    payload: KeywordSuggestionRequest,
+    current_user: User = Depends(get_current_user),
+):
     """
     Use LLM to suggest keywords for a domain based on its name and description.
 

@@ -73,6 +73,17 @@ def _seed_feedback(
     )
 
 
+async def _current_user_id(db_session: AsyncSession) -> str:
+    """Return the ID of the authenticated test user (created by the client fixture)."""
+    from sqlalchemy import select
+
+    from app.models.user import User
+
+    user = await db_session.scalar(select(User).where(User.username == "testuser"))
+    assert user is not None
+    return str(user.id)
+
+
 # ---------------------------------------------------------------------------
 # POST /feedback/
 # ---------------------------------------------------------------------------
@@ -254,16 +265,24 @@ class TestGetUserFeedback:
     """Test GET /api/v1/feedback/user/{user_id}."""
 
     async def test_get_user_feedback_empty(
-        self, client: AsyncClient
+        self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Return empty list for user with no feedback."""
-        user_id = str(uuid4())
+        """Return empty list for the authenticated user with no feedback."""
+        user_id = await _current_user_id(db_session)
         response = await client.get(f"/api/v1/feedback/user/{user_id}")
         assert response.status_code == 200
 
         data = response.json()
         assert data["items"] == []
         assert data["total"] == 0
+
+    async def test_other_user_feedback_returns_404(
+        self, client: AsyncClient
+    ) -> None:
+        """A user cannot read another user's feedback list."""
+        other_user_id = str(uuid4())
+        response = await client.get(f"/api/v1/feedback/user/{other_user_id}")
+        assert response.status_code == 404
 
     async def test_get_user_feedback_with_data(
         self, client: AsyncClient, db_session: AsyncSession
@@ -281,7 +300,7 @@ class TestGetUserFeedback:
         db_session.add(article)
         await db_session.flush()
 
-        user_id = str(uuid4())
+        user_id = await _current_user_id(db_session)
         feedback = _seed_feedback(
             db_session,
             article.id,
@@ -312,12 +331,13 @@ class TestGetUserFeedback:
         db_session.add(source)
         await db_session.flush()
 
-        article = _seed_article(db_session, source.id, domain.id, "PagArticle")
-        db_session.add(article)
-        await db_session.flush()
-
-        user_id = str(uuid4())
+        user_id = await _current_user_id(db_session)
         for i in range(5):
+            article = _seed_article(
+                db_session, source.id, domain.id, f"PagArticle{i}"
+            )
+            db_session.add(article)
+            await db_session.flush()
             feedback = _seed_feedback(
                 db_session,
                 article.id,
@@ -584,12 +604,13 @@ class TestGetUserFeedbackSkipLimit:
         db_session.add(source)
         await db_session.flush()
 
-        article = _seed_article(db_session, source.id, domain.id, "SkipLimitArticle")
-        db_session.add(article)
-        await db_session.flush()
-
-        user_id = str(uuid4())
+        user_id = await _current_user_id(db_session)
         for i in range(8):
+            article = _seed_article(
+                db_session, source.id, domain.id, f"SkipLimitArticle{i}"
+            )
+            db_session.add(article)
+            await db_session.flush()
             feedback = _seed_feedback(
                 db_session,
                 article.id,
@@ -897,7 +918,7 @@ class TestGetUserFeedbackDifferentUsers:
         db_session.add(article)
         await db_session.flush()
 
-        user_a = str(uuid4())
+        user_a = await _current_user_id(db_session)
         user_b = str(uuid4())
 
         fb_a = _seed_feedback(
@@ -915,8 +936,7 @@ class TestGetUserFeedbackDifferentUsers:
         assert response_a.json()["total"] == 1
 
         response_b = await client.get(f"/api/v1/feedback/user/{user_b}")
-        assert response_b.status_code == 200
-        assert response_b.json()["total"] == 1
+        assert response_b.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -1087,7 +1107,8 @@ class TestSubmitFeedbackFullSuccessPath:
         )
         assert response.status_code == 201
 
-        # Submit with score=1 -> stored as 0.2
+        # Submit again with score=1 -> the same (article, user) row is updated
+        # to 0.2 (upsert), not appended.
         response2 = await client.post(
             "/api/v1/feedback/",
             json={
@@ -1108,15 +1129,11 @@ class TestSubmitFeedbackFullSuccessPath:
             .order_by(ScoringFeedback.id)
         )
         feedbacks = fb_result.scalars().all()
-        assert len(feedbacks) == 2
+        assert len(feedbacks) == 1
 
-        # First submission: 5/5 = 1.0
-        assert abs(feedbacks[0].corrected_relevance_score - 1.0) < 0.01
-        assert abs(feedbacks[0].corrected_final_score - 1.0) < 0.01
-
-        # Second submission: 1/5 = 0.2
-        assert abs(feedbacks[1].corrected_relevance_score - 0.2) < 0.01
-        assert abs(feedbacks[1].corrected_final_score - 0.2) < 0.01
+        # The second submission (1/5 = 0.2) replaced the first (5/5 = 1.0).
+        assert abs(feedbacks[0].corrected_relevance_score - 0.2) < 0.01
+        assert abs(feedbacks[0].corrected_final_score - 0.2) < 0.01
 
 
 # ---------------------------------------------------------------------------
@@ -1261,12 +1278,13 @@ class TestGetUserFeedbackCountQuery:
         db_session.add(source)
         await db_session.flush()
 
-        article = _seed_article(db_session, source.id, domain.id, "CountArticle")
-        db_session.add(article)
-        await db_session.flush()
-
-        user_id = str(uuid4())
+        user_id = await _current_user_id(db_session)
         for i in range(4):
+            article = _seed_article(
+                db_session, source.id, domain.id, f"CountArticle{i}"
+            )
+            db_session.add(article)
+            await db_session.flush()
             fb = _seed_feedback(
                 db_session,
                 article.id,
@@ -1300,20 +1318,31 @@ class TestGetUserFeedbackCountQuery:
         db_session.add(article)
         await db_session.flush()
 
-        user_a = str(uuid4())
+        user_a = await _current_user_id(db_session)
         user_b = str(uuid4())
 
-        # 3 feedback for user_a
+        # 3 feedback for user_a (one per article to respect the per-article
+        # unique constraint)
         for i in range(3):
+            article_a = _seed_article(
+                db_session, source.id, domain.id, f"IsolationArticleA{i}"
+            )
+            db_session.add(article_a)
+            await db_session.flush()
             fb = _seed_feedback(
-                db_session, article.id, 0.5, 0.5, user_id=user_a
+                db_session, article_a.id, 0.5, 0.5, user_id=user_a
             )
             db_session.add(fb)
 
         # 2 feedback for user_b
         for i in range(2):
+            article_b = _seed_article(
+                db_session, source.id, domain.id, f"IsolationArticleB{i}"
+            )
+            db_session.add(article_b)
+            await db_session.flush()
             fb = _seed_feedback(
-                db_session, article.id, 0.7, 0.7, user_id=user_b
+                db_session, article_b.id, 0.7, 0.7, user_id=user_b
             )
             db_session.add(fb)
 
@@ -1324,14 +1353,13 @@ class TestGetUserFeedbackCountQuery:
         assert response_a.json()["total"] == 3
 
         response_b = await client.get(f"/api/v1/feedback/user/{user_b}")
-        assert response_b.status_code == 200
-        assert response_b.json()["total"] == 2
+        assert response_b.status_code == 404
 
     async def test_total_is_zero_when_no_feedback(
-        self, client: AsyncClient
+        self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Verify total is 0 when user has no feedback (line 161: scalar() or 0)."""
-        user_id = str(uuid4())
+        """Verify total is 0 when the authenticated user has no feedback."""
+        user_id = await _current_user_id(db_session)
         response = await client.get(f"/api/v1/feedback/user/{user_id}")
         assert response.status_code == 200
         assert response.json()["total"] == 0
@@ -1348,12 +1376,13 @@ class TestGetUserFeedbackCountQuery:
         db_session.add(source)
         await db_session.flush()
 
-        article = _seed_article(db_session, source.id, domain.id, "PagCountArticle")
-        db_session.add(article)
-        await db_session.flush()
-
-        user_id = str(uuid4())
+        user_id = await _current_user_id(db_session)
         for i in range(6):
+            article = _seed_article(
+                db_session, source.id, domain.id, f"PagCountArticle{i}"
+            )
+            db_session.add(article)
+            await db_session.flush()
             fb = _seed_feedback(
                 db_session, article.id, 0.3 + i * 0.1, 0.3 + i * 0.1, user_id=user_id
             )

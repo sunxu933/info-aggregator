@@ -11,11 +11,12 @@ Tests for CRUD operations on information sources including:
 - Getting source statistics
 """
 
+from unittest.mock import MagicMock, patch
+
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from unittest.mock import MagicMock, patch
 
 from app.models.article import Article
 from app.models.domain import Domain
@@ -384,7 +385,8 @@ class TestCreateSource:
     async def test_create_source_invalid_domain(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Test creating source with non-existent domain."""
+        """Test creating source with a domain that does not exist or is not
+        owned by the caller is rejected with 404 (no existence leak)."""
         source_data = {
             "domain_id": 99999,  # Non-existent domain
             "name": "Test Source",
@@ -392,7 +394,7 @@ class TestCreateSource:
         }
 
         response = await client.post("/api/v1/sources", json=source_data)
-        assert response.status_code == 400
+        assert response.status_code == 404
         assert "not found" in response.json()["detail"]
 
     async def test_create_source_duplicate_url(
@@ -1143,7 +1145,7 @@ class TestTriggerFetchMocked:
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
         """Trigger fetch with mocked Celery task returns task_id."""
-        from unittest.mock import AsyncMock, MagicMock, patch
+        from unittest.mock import MagicMock, patch
 
         domain = Domain(name="FetchMocked", description="Test domain")
         db_session.add(domain)
@@ -1397,7 +1399,7 @@ class TestSourceIsHealthy:
     async def test_is_healthy_with_suspended_status(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Source with status != 'active' should be unhealthy."""
+        """A suspended source inside its cooldown window is unhealthy."""
         domain = Domain(name="SuspendedHealth", description="Test domain")
         db_session.add(domain)
         await db_session.flush()
@@ -1409,6 +1411,8 @@ class TestSourceIsHealthy:
             status="suspended",
             is_active=True,
             consecutive_failures=0,
+            # Recent fetch = cooldown not yet expired -> unhealthy.
+            last_fetch_at=datetime.utcnow(),
         )
         db_session.add(source)
         await db_session.commit()
@@ -1491,7 +1495,7 @@ class TestTriggerFetchWithMock:
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
         """Trigger fetch with mock returns task_id and source info."""
-        from unittest.mock import AsyncMock, MagicMock, patch
+        from unittest.mock import MagicMock, patch
 
         domain = Domain(name="FetchMocked2", description="Test domain")
         db_session.add(domain)
@@ -1753,14 +1757,14 @@ class TestCreateSourceFullFlow:
     async def test_create_source_domain_not_found(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Creating source with non-existent domain returns 400."""
+        """Creating source with non-existent domain returns 404 (no existence leak)."""
         source_data = {
             "domain_id": 99999,
             "name": "Bad Domain Source",
             "url": "https://baddomain.example.com",
         }
         response = await client.post("/api/v1/sources", json=source_data)
-        assert response.status_code == 400
+        assert response.status_code == 404
         assert "not found" in response.json()["detail"]
 
     async def test_create_source_duplicate_url_returns_409(

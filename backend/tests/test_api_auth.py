@@ -55,11 +55,11 @@ async def test_register_duplicate_email_conflict(auth_client: AsyncClient):
     """Duplicate email returns 409 even with a different username."""
     await auth_client.post(
         "/api/v1/auth/register",
-        json={"username": "u1", "email": "same@example.com", "password": "pw123456"},
+        json={"username": "u1x", "email": "same@example.com", "password": "pw123456"},
     )
     resp = await auth_client.post(
         "/api/v1/auth/register",
-        json={"username": "u2", "email": "same@example.com", "password": "pw123456"},
+        json={"username": "u2x", "email": "same@example.com", "password": "pw123456"},
     )
     assert resp.status_code == 409
 

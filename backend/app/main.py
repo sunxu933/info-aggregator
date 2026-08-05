@@ -21,12 +21,13 @@ load_dotenv()
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
+from slowapi.middleware import SlowAPIMiddleware
 
 from app.api.routers import api_router
 from app.core.config import settings
+from app.core.rate_limit import limiter
 from app.db.base import close_db, init_db
 from app.db.redis import close_redis
 
@@ -74,15 +75,11 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # P0 #10a: Rate limiting via slowapi (100 requests/min per IP by default)
-    # Uses in-memory backend — sufficient for single-node deployment.
-    # For multi-node, switch to Redis backend via slowapi.RedisLimiter.
-    limiter = Limiter(
-        key_func=get_remote_address,
-        default_limits=["100/minute"],
-        enabled=not settings.debug,  # 开发环境不禁流
-    )
+    # Rate limiting via slowapi. The shared limiter carries the default limits
+    # and per-route decorators on sensitive endpoints; the middleware is what
+    # actually enforces the default limits on every un-decorated route.
     app.state.limiter = limiter
+    app.add_middleware(SlowAPIMiddleware)
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
     # Include API router

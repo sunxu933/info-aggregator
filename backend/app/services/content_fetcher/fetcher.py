@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.ssrf import validate_outbound_url
 from app.models.domain import Domain
 from app.models.source import Source
 from app.utils.logger import get_logger
@@ -139,6 +140,13 @@ class ContentFetcher:
             return result
 
         try:
+            # SSRF guard: never fetch user-supplied URLs that resolve to
+            # private/loopback/metadata addresses.
+            if source.url:
+                await validate_outbound_url(source.url)
+            if getattr(source, "rss_url", None):
+                await validate_outbound_url(source.rss_url)
+
             # Determine worker type
             worker_type = self._get_worker_type(source)
 

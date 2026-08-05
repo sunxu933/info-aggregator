@@ -11,6 +11,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.core.http_headers import browser_headers
+from app.core.ssrf import validate_outbound_url
 from app.models.source import Source
 from app.services.content_fetcher.fetchers.base import BaseFetcher, FetchError
 from app.utils.logger import get_logger
@@ -55,6 +56,9 @@ class HTMLFetcher(BaseFetcher):
             FetchError: If fetching fails
         """
         try:
+            # SSRF guard (legacy fallback chain).
+            await validate_outbound_url(source.url)
+
             # Fetch the main page
             async with httpx.AsyncClient(
                 timeout=self._timeout,

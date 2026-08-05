@@ -12,7 +12,7 @@ Covers:
 """
 
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
@@ -1149,7 +1149,7 @@ class TestTriggerScoringZeroUnscored:
     async def test_trigger_scoring_zero_unscored_estimated_time(
         self, mock_task, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """estimated_time should be max(60, 0*3) = 60 when no unscored articles."""
+        """estimated_time should be max(120, 0*5) = 120 when no unscored articles."""
         mock_task.delay.return_value = _mock_celery_result()
 
         domain = _seed_domain(db_session, "ZeroUnscoredDomain")
@@ -1178,7 +1178,7 @@ class TestTriggerScoringZeroUnscored:
         data = response.json()
         assert data["articles_to_score"] == 0
         # max(60, 0 * 3) = 60
-        assert data["estimated_time_seconds"] == 60
+        assert data["estimated_time_seconds"] == 120
 
 
 # ---------------------------------------------------------------------------
@@ -1437,7 +1437,7 @@ class TestTriggerScoringWithManyArticles:
     async def test_trigger_scoring_many_articles_estimated_time(
         self, mock_task, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """estimated_time = max(60, unscored_count * 3) with many articles."""
+        """estimated_time = max(120, unscored_count * 5) with many articles."""
         mock_task.delay.return_value = _mock_celery_result()
 
         domain = _seed_domain(db_session, "ManyUnscoredDomain")
@@ -1465,8 +1465,8 @@ class TestTriggerScoringWithManyArticles:
 
         data = response.json()
         assert data["articles_to_score"] == 30
-        # max(60, 30 * 3) = 90
-        assert data["estimated_time_seconds"] == 90
+        # max(120, 30 * 5) = 150
+        assert data["estimated_time_seconds"] == 150
 
 
 @pytest.mark.asyncio
@@ -1810,8 +1810,8 @@ class TestTriggerScoringFullSuccessPath:
         assert data["domain_id"] == domain.id
         # Unscored count query result (line 82)
         assert data["articles_to_score"] == 5
-        # Estimated time calculation (line 83): max(60, 5*3) = 60
-        assert data["estimated_time_seconds"] == 60
+        # Estimated time calculation: max(120, 5*5) = 120
+        assert data["estimated_time_seconds"] == 120
         # Task ID from mock (line 91)
         assert data["task_id"] == "quality-task-xyz"
         # Success flag and message (lines 86-87)

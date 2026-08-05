@@ -1,0 +1,107 @@
+"""
+Human feedback submission service.
+
+Owns the transaction that records a user's correction on an article:
+upserts the per-(article, user) feedback row, applies the correction to the
+article's human-review fields, and computes whether the article should be
+hidden from Top20. Ownership verification happens in the router via
+``require_article_access`` so the service stays thin and reusable.
+"""
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.article import Article
+from app.models.scoring_feedback import ScoringFeedback
+from app.models.user import User
+
+# Negative feedback (relevance_score <= 2) immediately hides the article from
+# Top20. Kept in sync with the router constant.
+NEGATIVE_FEEDBACK_THRESHOLD = 2
+
+
+def _upsert_statement(
+    article_id: int,
+    user_id,
+    relevance_score: int,
+    quality_score: int,
+    notes: str | None,
+    dialect: str,
+):
+    """Build INSERT ... ON CONFLICT (article_id, user_id) DO UPDATE."""
+    base = pg_insert if dialect == "postgresql" else sqlite_insert
+    stmt = base(ScoringFeedback).values(
+        article_id=article_id,
+        user_id=user_id,
+        feedback_type="correction",
+        phase="final",
+        corrected_relevance_score=relevance_score / 5.0,
+        corrected_final_score=quality_score / 5.0,
+        notes=notes,
+    )
+    return stmt.on_conflict_do_update(
+        index_elements=[ScoringFeedback.article_id, ScoringFeedback.user_id],
+        set_={
+            "corrected_relevance_score": relevance_score / 5.0,
+            "corrected_final_score": quality_score / 5.0,
+            "notes": notes,
+            "updated_at": func.now(),
+        },
+    )
+
+
+async def submit_feedback(
+    session: AsyncSession,
+    article: Article,
+    user: User,
+    relevance_score: int,
+    quality_score: int,
+    notes: str | None,
+) -> tuple[ScoringFeedback, bool]:
+    """Record (or update) the user's feedback and apply article corrections.
+
+    Returns ``(feedback_row, hidden_from_top20)``.
+    """
+    dialect = (
+        session.bind.dialect.name
+        if session.bind is not None
+        else "postgresql"
+    )
+    stmt = _upsert_statement(
+        article_id=article.id,
+        user_id=user.id,
+        relevance_score=relevance_score,
+        quality_score=quality_score,
+        notes=notes,
+        dialect=dialect,
+    )
+    await session.execute(stmt)
+
+    # Apply corrections to the article (single source of truth for the row).
+    article.human_relevance_score = relevance_score
+    article.human_quality_score = quality_score
+    article.human_feedback_notes = notes
+    from datetime import datetime
+
+    article.human_reviewed_at = datetime.utcnow()
+
+    hidden = relevance_score <= NEGATIVE_FEEDBACK_THRESHOLD
+    if hidden:
+        article.hidden_by_feedback = True
+        article.is_top20 = False
+        if article.daily_rank is not None:
+            article.daily_rank = None
+
+    await session.commit()
+
+    # Re-fetch the row so the response carries persisted values (created_at
+    # survives an update; updated_at comes from the ON CONFLICT clause).
+    feedback = await session.scalar(
+        select(ScoringFeedback).where(
+            ScoringFeedback.article_id == article.id,
+            ScoringFeedback.user_id == user.id,
+        )
+    )
+    return feedback, hidden

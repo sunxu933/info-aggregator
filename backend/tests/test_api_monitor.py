@@ -10,7 +10,7 @@ Covers:
   - snapshot store + alert de-dup reconciliation
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.monitoring import MonitoringAlert, MonitoringSnapshot
-from app.services.monitoring.store import save_snapshot, cleanup_old_snapshots
+from app.services.monitoring.store import cleanup_old_snapshots, save_snapshot
 
 
 def _metrics_ok() -> dict:
@@ -61,7 +61,7 @@ async def test_status_empty_database(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_status_returns_latest_snapshot(client: AsyncClient, db_session: AsyncSession):
     """The most recent snapshot is returned with its metrics."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     db_session.add(MonitoringSnapshot(
         checked_at=now, overall_status="healthy", alarm_count=0, metrics=_metrics_ok()
     ))
@@ -79,7 +79,7 @@ async def test_status_returns_latest_snapshot(client: AsyncClient, db_session: A
 async def test_status_no_auth_required(client: AsyncClient, db_session: AsyncSession):
     """/status must work without an Authorization header (banner needs it)."""
     db_session.add(MonitoringSnapshot(
-        checked_at=datetime.now(timezone.utc), overall_status="healthy",
+        checked_at=datetime.now(UTC), overall_status="healthy",
         alarm_count=0, metrics={},
     ))
     await db_session.commit()
@@ -95,7 +95,7 @@ async def test_status_no_auth_required(client: AsyncClient, db_session: AsyncSes
 @pytest.mark.asyncio
 async def test_history_returns_window(client: AsyncClient, db_session: AsyncSession):
     """History returns snapshots within the lookback window."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     # one recent, one old (outside default 24h window)
     db_session.add(MonitoringSnapshot(
         checked_at=now, overall_status="healthy", alarm_count=0, metrics=_metrics_ok()
@@ -116,7 +116,7 @@ async def test_history_returns_window(client: AsyncClient, db_session: AsyncSess
 async def test_history_extracts_chart_values(client: AsyncClient, db_session: AsyncSession):
     """Chart values are extracted as a flat {metric: number} map."""
     db_session.add(MonitoringSnapshot(
-        checked_at=datetime.now(timezone.utc), overall_status="healthy",
+        checked_at=datetime.now(UTC), overall_status="healthy",
         alarm_count=0, metrics={
             "fetch_success_rate": {"status": "healthy", "alarm": False, "value": 0.95},
             "queues": {"status": "healthy", "alarm": False, "total": 12},
@@ -137,7 +137,7 @@ async def test_history_extracts_chart_values(client: AsyncClient, db_session: As
 @pytest.mark.asyncio
 async def test_alerts_filter_by_status(client: AsyncClient, db_session: AsyncSession):
     """Alerts can be filtered by status."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     db_session.add(MonitoringAlert(
         metric_key="a", severity="critical", message="x", status="active",
         created_at=now, last_seen_at=now,
@@ -155,16 +155,16 @@ async def test_alerts_filter_by_status(client: AsyncClient, db_session: AsyncSes
 
 
 @pytest.mark.asyncio
-async def test_ack_requires_auth(client: AsyncClient, db_session: AsyncSession):
+async def test_ack_requires_auth(auth_client: AsyncClient, db_session: AsyncSession):
     """Acknowledging an alert without a token is rejected (401)."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     db_session.add(MonitoringAlert(
         metric_key="a", severity="critical", message="x", status="active",
         created_at=now, last_seen_at=now,
     ))
     await db_session.commit()
 
-    resp = await client.post("/api/v1/monitor/alerts/1/ack")
+    resp = await auth_client.post("/api/v1/monitor/alerts/1/ack")
     assert resp.status_code in (401, 403)
 
 
@@ -224,10 +224,10 @@ async def test_alert_resolved_on_recovery(db_session: AsyncSession):
 @pytest.mark.asyncio
 async def test_cleanup_old_snapshots(db_session: AsyncSession):
     """Snapshots older than keep_days are deleted."""
-    old = datetime.now(timezone.utc) - timedelta(days=10)
+    old = datetime.now(UTC) - timedelta(days=10)
     db_session.add(MonitoringSnapshot(checked_at=old, overall_status="healthy", alarm_count=0, metrics={}))
     db_session.add(MonitoringSnapshot(
-        checked_at=datetime.now(timezone.utc), overall_status="healthy", alarm_count=0, metrics={}))
+        checked_at=datetime.now(UTC), overall_status="healthy", alarm_count=0, metrics={}))
     await db_session.commit()
 
     deleted = await cleanup_old_snapshots(db_session, keep_days=7)

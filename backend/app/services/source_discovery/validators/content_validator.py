@@ -8,8 +8,11 @@ import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urljoin
 
 import httpx
+
+from app.core.ssrf import validate_outbound_url
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +119,7 @@ class ContentValidator:
         self._client = httpx.Client(
             headers=headers,
             timeout=timeout,
-            follow_redirects=True,
+            follow_redirects=False,
             verify=True,
         )
 
@@ -135,7 +138,22 @@ class ContentValidator:
         metadata: dict[str, Any] = {}
 
         try:
-            response = self._client.get(url)
+            # SSRF guard: validate every redirect hop (max 5).
+            current_url = url
+            for _ in range(5):
+                await validate_outbound_url(current_url)
+                probe = self._client.get(current_url)
+                if probe.status_code in (301, 302, 303, 307, 308):
+                    location = probe.headers.get("location")
+                    if not location:
+                        current_url = str(probe.url)
+                        break
+                    current_url = urljoin(current_url, location)
+                    continue
+                current_url = str(probe.url)
+                break
+
+            response = self._client.get(current_url)
             response.raise_for_status()
 
             content = response.text

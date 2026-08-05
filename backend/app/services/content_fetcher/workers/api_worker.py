@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from app.core.http_headers import browser_headers
+from app.core.ssrf import validate_outbound_url
 from app.models.source import Source
 from app.utils.logger import get_logger
 
@@ -99,6 +100,9 @@ class APIWorker:
             return []
 
         try:
+            # SSRF guard: API endpoints must resolve publicly.
+            await validate_outbound_url(source.url)
+
             # Get API configuration from metadata
             api_config = source.metadata.get("api_config", {})
 

@@ -58,6 +58,29 @@ class Settings(BaseSettings):
         default="change-this-api-key-in-production", description="API key for admin endpoints"
     )
 
+    # Rate limiting (slowapi)
+    rate_limit_enabled: bool = Field(
+        default=True,
+        description="Master switch for rate limiting (also disabled when debug=True)",
+    )
+    rate_limit_default: str = Field(
+        default="300/minute",
+        description="Default rate limit applied to every route",
+    )
+    rate_limit_storage_url: str = Field(
+        default="",
+        description="Redis URL for rate-limit counters (empty = in-memory storage)",
+    )
+
+    # Outbound HTTP (SSRF guard)
+    outbound_allow_private: bool = Field(
+        default=False,
+        description=(
+            "Allow server-side fetches to private/loopback addresses. "
+            "Enable ONLY for trusted corporate-proxy networks."
+        ),
+    )
+
     # OpenAI
     openai_api_key: str = Field(default="", description="OpenAI API key")
     openai_model: str = Field(default="gpt-4-turbo-preview", description="OpenAI model")

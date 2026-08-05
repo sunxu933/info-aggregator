@@ -15,6 +15,7 @@ import feedparser
 import httpx
 
 from app.core.http_headers import browser_headers
+from app.core.ssrf import validate_outbound_url
 from app.models.source import Source
 from app.utils.logger import get_logger
 
@@ -126,6 +127,10 @@ class RSSWorker:
             Extracted articles; empty list on configuration / fetch /
             processing error (errors are logged at WARNING level).
         """
+        # SSRF guard: reject feeds that resolve to non-public addresses.
+        if source.rss_url:
+            await validate_outbound_url(source.rss_url)
+
         articles, update, error = await self.process_feed(source)
 
         if error is not None:
@@ -162,6 +167,9 @@ class RSSWorker:
         Returns:
             Tuple of (parsed feed dict or None, error or None)
         """
+        # SSRF guard at the lowest-level feed entry point as well.
+        await validate_outbound_url(rss_url)
+
         client = await self._get_client()
         headers = {}
 

@@ -5,6 +5,7 @@ Provides endpoints for CRUD operations on information sources,
 triggering fetch/evaluation tasks, and retrieving source statistics.
 """
 
+import logging
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -12,6 +13,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
+from app.core.authz import require_domain_owner
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
@@ -28,6 +30,8 @@ from app.schemas.source import (
 )
 
 router = APIRouter(prefix="/sources", tags=["sources"])
+
+logger = logging.getLogger(__name__)
 
 
 async def get_source_or_404(
@@ -136,15 +140,10 @@ async def create_source(
     Returns:
         Created source
     """
-    # Verify domain exists
-    domain_result = await session.execute(
-        select(Domain).where(Domain.id == source.domain_id)
-    )
-    if domain_result.scalar_one_or_none() is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Domain with id {source.domain_id} not found",
-        )
+    # Verify domain exists AND belongs to the current user.
+    # (SourceUpdate does not allow changing domain_id, so only the create
+    # path needs this check.)
+    await require_domain_owner(source.domain_id, session, current_user)
 
     # Check for duplicate URL
     existing = await session.execute(
@@ -294,7 +293,6 @@ async def trigger_fetch(
 
     from sqlalchemy import select
 
-    from app.models.domain import Domain
 
     # Step 2: Get domain info for scoring trigger
     domain_result = await session.execute(
@@ -304,11 +302,20 @@ async def trigger_fetch(
     domain_name = domain.name if domain else "unknown"
     score_date = datetime.utcnow().strftime("%Y-%m-%d")
 
-    # Step 3: Auto-trigger scoring workflow for this source's domain
-    daily_scoring_workflow.delay(
-        domain_id=source.domain_id,
-        date=score_date,
-    )
+    # Step 3: Auto-trigger scoring workflow for this source's domain.
+    # Best-effort: the fetch task is already queued, so a broker hiccup here
+    # must not turn the whole request into a 500.
+    try:
+        daily_scoring_workflow.delay(
+            domain_id=source.domain_id,
+            date=score_date,
+        )
+    except Exception as scoring_exc:  # noqa: BLE001 - broker failure is expected
+        logger.warning(
+            "Scoring auto-trigger failed for domain %s after fetch: %s",
+            source.domain_id,
+            scoring_exc,
+        )
 
     return FetchTriggerResponse(
         task_id=str(task_result.id),

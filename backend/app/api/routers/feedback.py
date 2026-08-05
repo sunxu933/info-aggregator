@@ -8,11 +8,13 @@ and retrieving feedback statistics.
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
+from app.core.authz import require_article_access, require_domain_owner
+from app.core.rate_limit import limiter
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.scoring_feedback import ScoringFeedback
@@ -23,15 +25,14 @@ from app.schemas.feedback import (
     FeedbackResponse,
     FeedbackStatsResponse,
 )
+from app.services.feedback_service import submit_feedback as service_submit_feedback
 
 router = APIRouter(prefix="/feedback", tags=["feedback"])
 
-# Negative feedback (relevance_score <= 2) immediately hides the article from Top20.
-NEGATIVE_FEEDBACK_THRESHOLD = 2
-
-
 @router.post("/", response_model=FeedbackResponse, status_code=status.HTTP_201_CREATED)
+@limiter.limit("20/minute")
 async def submit_feedback(
+    request: Request,
     feedback: FeedbackCreate,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -46,45 +47,18 @@ async def submit_feedback(
     Returns:
         Created feedback
     """
-    # Verify article exists
-    article_result = await session.execute(
-        select(Article).where(Article.id == feedback.article_id)
-    )
-    article = article_result.scalar_one_or_none()
-    if article is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Article with id {feedback.article_id} not found",
-        )
+    # Ownership check: feedback is only allowed on the caller's own articles,
+    # otherwise any logged-in user could hide another user's Top20 entries.
+    article = await require_article_access(feedback.article_id, session, current_user)
 
-    # Create feedback record
-    new_feedback = ScoringFeedback(
-        article_id=feedback.article_id,
-        feedback_type="correction",
-        phase="final",
-        corrected_relevance_score=feedback.relevance_score / 5.0,
-        corrected_final_score=feedback.quality_score / 5.0,
+    new_feedback, hidden = await service_submit_feedback(
+        session=session,
+        article=article,
+        user=current_user,
+        relevance_score=feedback.relevance_score,
+        quality_score=feedback.quality_score,
         notes=feedback.notes,
     )
-
-    session.add(new_feedback)
-
-    # Update article with feedback
-    article.human_relevance_score = feedback.relevance_score
-    article.human_quality_score = feedback.quality_score
-    article.human_feedback_notes = feedback.notes
-    article.human_reviewed_at = datetime.utcnow()
-
-    # Negative feedback hides the article from Top20 immediately.
-    hidden = feedback.relevance_score <= NEGATIVE_FEEDBACK_THRESHOLD
-    if hidden:
-        article.hidden_by_feedback = True
-        article.is_top20 = False
-        if article.daily_rank is not None:
-            article.daily_rank = None
-
-    await session.commit()
-    await session.refresh(new_feedback)
 
     return FeedbackResponse(
         id=new_feedback.id,
@@ -114,15 +88,8 @@ async def get_article_feedback(
     Returns:
         List of feedback entries
     """
-    # Verify article exists
-    article_result = await session.execute(
-        select(Article).where(Article.id == article_id)
-    )
-    if article_result.scalar_one_or_none() is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Article with id {article_id} not found",
-        )
+    # Only the article owner can read its feedback history.
+    await require_article_access(article_id, session, current_user)
 
     # Get feedback
     result = await session.execute(
@@ -169,6 +136,13 @@ async def get_user_feedback(
     Returns:
         List of feedback entries
     """
+    # Only the requested user's own feedback is visible.
+    if user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Feedback for user {user_id} not found",
+        )
+
     # Get feedback
     query = select(ScoringFeedback).where(ScoringFeedback.user_id == user_id)
 
@@ -226,6 +200,9 @@ async def get_feedback_stats(
         )
 
     next_date = query_date + timedelta(days=1)
+
+    # Stats only for the caller's own domain.
+    await require_domain_owner(domain_id, session, current_user)
 
     # Get feedback for articles in domain on this date
     query = select(ScoringFeedback).join(Article).where(

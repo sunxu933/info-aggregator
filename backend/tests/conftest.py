@@ -6,6 +6,14 @@ dependencies. Models are patched at module load time to remove
 PostgreSQL-specific types (VECTOR, JSONB, etc.).
 """
 
+import os
+
+# Rate limiting must be disabled before the settings singleton is created
+# (get_settings is lru_cached), otherwise the shared FastAPI app is created
+# with the limiter enabled and API tests can hit 429 under load. Dedicated
+# rate-limit tests construct their own limiter/app with small limits.
+os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
+
 import asyncio
 from collections.abc import AsyncGenerator
 
@@ -78,10 +86,26 @@ def _patch_models_for_sqlite() -> None:
     Must be called before any table creation.
     """
     from sqlalchemy import JSON, String, Text
-    from sqlalchemy.sql import expression as sql_expr
+    from sqlalchemy.types import TypeDecorator
 
     import app.models  # noqa: F401
     from app.models.base import Base
+
+    class _UuidAsString(TypeDecorator):
+        """Store UUIDs as VARCHAR(36) on SQLite.
+
+        Accepts both str and UUID bind values (JWT subjects are strings while
+        ORM defaults/IDs are UUID objects), so every query style works.
+        """
+
+        impl = String(36)
+        cache_ok = True
+
+        def process_bind_param(self, value, dialect):
+            return str(value) if value is not None else None
+
+        def process_result_value(self, value, dialect):
+            return value
 
     for _table_name, table in Base.metadata.tables.items():
         for col in list(table.columns):
@@ -94,8 +118,16 @@ def _patch_models_for_sqlite() -> None:
             if type_name == "JSONB":
                 col.type = JSON()
             # Replace PostgreSQL UUID → String for SQLite
-            if "uuid" in type_name.lower() and "postgresql" in type_module:
-                col.type = String(36)
+            # SQLAlchemy 2.0 unified PG UUID into core Uuid (module
+            # sqlalchemy.sql.sqltypes), so match both variants and store as a
+            # string-backed type that accepts str and UUID bind values.
+            if (
+                "uuid" in type_name.lower()
+                and "postgresql" in type_module
+                or type_name == "UUID"
+                and "sqltypes" in type_module
+            ):
+                col.type = _UuidAsString()
             # Replace ARRAY → Text for SQLite
             if type_name == "ARRAY":
                 col.type = Text()

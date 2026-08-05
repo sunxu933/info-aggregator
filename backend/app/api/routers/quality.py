@@ -10,23 +10,31 @@ Provides endpoints for:
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.auth import get_current_user
+from app.core.authz import require_article_access, require_domain_owner
+from app.core.rate_limit import limiter
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
 from app.models.scoring_feedback import ScoringFeedback
+from app.models.user import User
 from app.tasks.scoring_tasks import (
     batch_daily_workflow,
     daily_scoring_workflow,
     generate_daily_top20,
 )
 
-router = APIRouter(prefix="/quality", tags=["quality"])
+router = APIRouter(
+    prefix="/quality",
+    tags=["quality"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 class ScoringTrigger(BaseModel):
@@ -38,9 +46,12 @@ class ScoringTrigger(BaseModel):
 
 
 @router.post("/score/trigger")
+@limiter.limit("5/minute")
 async def trigger_scoring(
+    request: Request,
     trigger: ScoringTrigger,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Trigger complete quality scoring workflow for a domain and date.
@@ -58,17 +69,8 @@ async def trigger_scoring(
     Returns:
         Task information
     """
-    # Verify domain exists
-    domain_result = await db.execute(
-        select(Domain).where(Domain.id == trigger.domain_id)
-    )
-    domain = domain_result.scalar_one_or_none()
-
-    if not domain:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Domain with id {trigger.domain_id} not found"
-        )
+    # Only the domain owner may trigger paid LLM scoring on it.
+    domain = await require_domain_owner(trigger.domain_id, db, current_user)
 
     # Trigger complete scoring workflow
     from datetime import datetime
@@ -98,6 +100,7 @@ async def trigger_scoring(
         "domain_id": trigger.domain_id,
         "domain_name": domain.name,
         "date": score_date,
+        "force_rescoring": trigger.force,
         "task_id": task.id,
         "articles_to_score": unscored_count,
         "estimated_time_seconds": estimated_time,
@@ -107,9 +110,12 @@ async def trigger_scoring(
 
 
 @router.post("/score/batch-trigger")
+@limiter.limit("5/minute")
 async def trigger_batch_scoring(
+    request: Request,
     date: str | None = Query(None, description="Date in YYYY-MM-DD format"),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Trigger complete scoring workflow for all active domains.
@@ -131,9 +137,12 @@ async def trigger_batch_scoring(
 
     score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
 
-    # Get all active domains
+    # Only the caller's own active domains are scored (no cross-tenant cost).
     domains_result = await db.execute(
-        select(Domain).where(Domain.status == "active")
+        select(Domain).where(
+            Domain.status == "active",
+            Domain.user_id == current_user.id,
+        )
     )
     domains = domains_result.scalars().all()
 
@@ -160,10 +169,13 @@ async def trigger_batch_scoring(
 
 
 @router.post("/score/stage1/{domain_id}")
+@limiter.limit("5/minute")
 async def trigger_top20_generation(
+    request: Request,
     domain_id: int,
     date: str | None = Query(None, description="Date in YYYY-MM-DD format"),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Trigger Top20 generation for a domain and date.
@@ -176,17 +188,7 @@ async def trigger_top20_generation(
     Returns:
         Task information
     """
-    # Verify domain exists
-    domain_result = await db.execute(
-        select(Domain).where(Domain.id == domain_id)
-    )
-    domain = domain_result.scalar_one_or_none()
-
-    if not domain:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Domain with id {domain_id} not found"
-        )
+    domain = await require_domain_owner(domain_id, db, current_user)
 
     # Trigger Top20 task
     from datetime import datetime
@@ -206,6 +208,25 @@ async def trigger_top20_generation(
     }
 
 
+@router.post("/score/top20/{domain_id}")
+@limiter.limit("5/minute")
+async def trigger_top20_generation_alias(
+    request: Request,
+    domain_id: int,
+    date: str | None = Query(None, description="Date in YYYY-MM-DD format"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Alias for :func:`trigger_top20_generation` under the intuitive path."""
+    return await trigger_top20_generation(
+        request=request,
+        domain_id=domain_id,
+        date=date,
+        db=db,
+        current_user=current_user,
+    )
+
+
 @router.get("/scores/{domain_id}")
 async def list_domain_scores(
     domain_id: int,
@@ -214,6 +235,7 @@ async def list_domain_scores(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     List quality scores for articles in a domain.
@@ -229,6 +251,8 @@ async def list_domain_scores(
     Returns:
         Paginated list of scores
     """
+    await require_domain_owner(domain_id, db, current_user)
+
     query = select(Article).where(
         Article.domain_id == domain_id,
         Article.final_rank_score.is_not(None)
@@ -301,6 +325,7 @@ async def list_domain_scores(
 async def get_article_scores(
     article_id: int,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Get detailed quality scores for a specific article.
@@ -315,18 +340,14 @@ async def get_article_scores(
     Raises:
         HTTPException: If article not found
     """
+    article = await require_article_access(article_id, db, current_user)
+
     result = await db.execute(
         select(Article)
         .options(selectinload(Article.source))
-        .where(Article.id == article_id)
+        .where(Article.id == article.id)
     )
-    article = result.scalar_one_or_none()
-
-    if not article:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Article with id {article_id} not found"
-        )
+    article = result.scalar_one()
 
     return {
         "article_id": article.id,
@@ -397,6 +418,7 @@ async def get_quality_stats(
     domain_id: int,
     date: str | None = Query(None, description="Filter by date"),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Get quality scoring statistics for a domain.
@@ -409,6 +431,8 @@ async def get_quality_stats(
     Returns:
         Quality statistics
     """
+    await require_domain_owner(domain_id, db, current_user)
+
     base_conditions = [
         Article.domain_id == domain_id,
         Article.final_rank_score.is_not(None)
@@ -519,6 +543,7 @@ async def list_unscored_articles(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     List articles that haven't been scored yet.
@@ -532,6 +557,8 @@ async def list_unscored_articles(
     Returns:
         List of unscored articles
     """
+    await require_domain_owner(domain_id, db, current_user)
+
     query = select(Article).where(
         Article.domain_id == domain_id,
         Article.processing_status == "fetched",
@@ -574,6 +601,7 @@ async def get_feedback_stats(
     domain_id: int,
     days: int = Query(30, ge=1, le=365, description="Period in days"),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Get human feedback statistics for quality assessment.
@@ -586,6 +614,8 @@ async def get_feedback_stats(
     Returns:
         Feedback statistics
     """
+    await require_domain_owner(domain_id, db, current_user)
+
     from datetime import datetime, timedelta
 
     cutoff_date = datetime.utcnow() - timedelta(days=days)
