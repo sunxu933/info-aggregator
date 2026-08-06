@@ -29,6 +29,7 @@ CREATE_NO_WINDOW = 0x08000000
 
 env = os.environ.copy()
 env["PYTHONPATH"] = str(BACKEND_DIR)
+env["CELERY_WORKER"] = "1"  # NullPool DB engine (per-task loop isolation)
 
 
 def _start_worker(role: str, queues: str, logf):

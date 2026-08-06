@@ -7,7 +7,6 @@ These tasks handle:
 - Scheduled fetching for all active sources
 """
 import asyncio
-import contextlib
 import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -245,8 +244,11 @@ async def _service_fetch_source_async(source_id: int) -> dict[str, Any]:
     finally:
         # 7. 释放 redis 连接
         if redis_client is not None:
-            async with contextlib.suppress(Exception):
+            try:
                 await redis_client.close()
+            except Exception as redis_close_exc:
+                # Redis teardown is best-effort; never mask the fetch result.
+                logger.debug("Redis client close failed: %s", redis_close_exc)
 
 
 def _empty_result(source_id: int, error: str) -> dict[str, Any]:

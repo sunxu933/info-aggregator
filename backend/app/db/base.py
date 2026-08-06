@@ -4,6 +4,7 @@ Database base class and session management.
 Provides async database session using SQLAlchemy 2.0 patterns.
 """
 
+import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -12,17 +13,25 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 
-# Create async engine
-engine = create_async_engine(
-    settings.database_url,
-    echo=settings.database_echo,
-    pool_pre_ping=True,
-    pool_size=10,
-    max_overflow=20,
-)
+# Create async engine.
+# Celery workers run each task in its own ``asyncio.run`` loop; a shared
+# connection pool would hand connections to the wrong loop and explode at
+# teardown. Use NullPool there (connection per task, closed in-loop).
+_celery_worker = os.getenv("CELERY_WORKER") == "1"
+_engine_kwargs = {
+    "echo": settings.database_echo,
+    "pool_pre_ping": not _celery_worker,
+}
+if _celery_worker:
+    _engine_kwargs["poolclass"] = NullPool
+else:
+    _engine_kwargs["pool_size"] = 10
+    _engine_kwargs["max_overflow"] = 20
+engine = create_async_engine(settings.database_url, **_engine_kwargs)
 
 # Create async session maker
 async_session_maker = async_sessionmaker(
