@@ -314,12 +314,14 @@ def mock_celery_delays(monkeypatch: pytest.MonkeyPatch) -> dict:
     _patch_task("app.tasks.fetch_tasks.fetch_source_task")
     _patch_task("app.tasks.scoring_tasks.score_stage1_task")
     _patch_task("app.tasks.scoring_tasks.score_domain_articles")
+    _patch_task("app.tasks.scoring_tasks.daily_scoring_workflow")
     _patch_task("app.tasks.top20_tasks.generate_top20_task")
 
     # Symbols referenced by mounted routers but NOT defined as real tasks
     # (see backend contract: source_discovery.py, quality.py, admin.py).
     _patch_task("app.api.routers.source_discovery.discover_sources_for_domain")
     _patch_task("app.api.routers.quality.score_domain_articles")
+    _patch_task("app.api.routers.quality.daily_scoring_workflow")
     _patch_task("app.api.routers.quality.generate_daily_top20")
     _patch_task("app.api.routers.admin.discover_sources_for_domain")
     _patch_task("app.api.routers.admin.fetch_from_source")
@@ -337,7 +339,7 @@ def mock_celery_delays(monkeypatch: pytest.MonkeyPatch) -> dict:
 # ---------------------------------------------------------------------------
 @pytest.fixture
 async def isolated_client(
-    client,  # from tests.conftest (AsyncClient over ASGI)
+    client,  # noqa: F811 - from tests.conftest (AsyncClient over ASGI)
     mock_redis,
     mock_celery_delays,
 ) -> AsyncGenerator[Any, None]:

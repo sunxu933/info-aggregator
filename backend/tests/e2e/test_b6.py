@@ -217,7 +217,7 @@ async def test_stage1_heuristic_scoring_seeds_p1_scores(
             author="Jane Doe",
             fetched_at=target_date + timedelta(hours=1, minutes=i),
             published_at=target_date + timedelta(hours=2, minutes=i),
-            processing_status="fetched",
+            processing_status="pending",
         )
         for i in range(2)
     ]
@@ -225,7 +225,11 @@ async def test_stage1_heuristic_scoring_seeds_p1_scores(
     await db_session.commit()
 
     # Act -- no LLM, no network, pure CPU scoring.
-    result = await _score_stage1_async(domain.id, date_str)
+    with patch(
+        "app.tasks.embedding_tasks._generate_embeddings_async",
+        new=AsyncMock(),
+    ):
+        result = await _score_stage1_async(domain.id, date_str)
 
     # Refresh to read back persisted scores.
     for article in articles:
@@ -528,7 +532,7 @@ async def test_http_trigger_scoring_happy_path(
 
     # Celery trigger was actually called.
     quality_task = mock_celery_delays.get(
-        "app.api.routers.quality.score_domain_articles"
+        "app.api.routers.quality.daily_scoring_workflow"
     )
     assert quality_task is not None
     quality_task.delay.assert_called_once()

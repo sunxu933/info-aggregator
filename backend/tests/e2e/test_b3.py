@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
@@ -209,7 +209,7 @@ async def test_domains_discover_triggers_celery_and_returns_200(
     fake_task.id = "b3-discover-task-id"
     with patch(
         "app.api.routers.domains.trigger_discovery_task",
-        new=MagicMock(delay=AsyncMock(return_value=fake_task)),
+        new=MagicMock(delay=MagicMock(return_value=fake_task)),
     ):
         resp = await client.post(f"/api/v1/domains/{domain.id}/discover")
 

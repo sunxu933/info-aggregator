@@ -4,10 +4,10 @@ E2E journey B2 — Articles list / filter / paginate.
 Exercises the MOUNTED content router's article listing/filtering/pagination
 endpoints against their EFFECTIVE (double-prefixed) paths:
 
-    GET /api/v1/content/content/items         (list + filter + paginate)
-    GET /api/v1/content/content/items/{id}    (detail; 404 edge)
-    GET /api/v1/content/content/search        (search; 422 edge on short q)
-    GET /api/v1/content/content/trending      (trending window)
+    GET /api/v1/content/items         (list + filter + paginate)
+    GET /api/v1/content/items/{id}    (detail; 404 edge)
+    GET /api/v1/content/search        (search; 422 edge on short q)
+    GET /api/v1/content/trending      (trending window)
 
 Why this file builds its own ASGI app instead of reusing ``app.main``:
 ---------------------------------------------------------------------
@@ -32,7 +32,7 @@ To stay deterministic and offline we:
 * load ``content.py`` directly from its file path (bypassing the broken
   package ``__init__.py``),
 * mount the REAL ``content.router`` under its production-effective prefix
-  (``/api/v1/content`` + the router's own ``/content`` -> ``/api/v1/content/content``),
+  (``/api/v1/content`` + the router's own ``/content`` -> ``/api/v1/content``),
 * override ``get_db`` with a fake async session returning canned article
   objects whose attributes are populated to satisfy the serializer's
   contract (this is exactly the project's stdlib ``MagicMock`` pattern,
@@ -347,12 +347,16 @@ class _FakeSession:
         # Detail / single-row path.
         return _result_with_scalars([])
 
+    async def scalar(self, _query: Any) -> Any:
+        """Support ``db.scalar(...)`` used by the ownership helpers."""
+        return None
+
 
 def _make_app_with_overrides(*, session: _FakeSession) -> Any:
     """Build a minimal FastAPI app mounting the real content.router.
 
     Mounts at the production-effective double prefix
-    ``/api/v1/content/content`` (``/api/v1/content`` include prefix +
+    ``/api/v1/content`` (``/api/v1/content`` include prefix +
     the router's own ``/content`` prefix), and overrides ``get_db`` so
     no real DB engine is ever contacted.
     """
@@ -363,13 +367,22 @@ def _make_app_with_overrides(*, session: _FakeSession) -> Any:
 
     app = FastAPI(title="b2-test-app")
     # Mount at /api/v1/content; the router itself contributes /content.
-    app.include_router(content_module.router, prefix="/api/v1/content")
+    app.include_router(content_module.router, prefix="/api/v1")
 
     # Override the dependency the router actually imports.
     async def _override_get_db() -> AsyncGenerator[Any, None]:
         yield session
 
     app.dependency_overrides[content_module.get_db] = _override_get_db
+
+    # /content is private (user-scoped): provide an authenticated user.
+    class _B2User:
+        id = 1
+
+    async def _override_current_user() -> Any:
+        return _B2User()
+
+    app.dependency_overrides[content_module.get_current_user] = _override_current_user
     return app
 
 
@@ -401,7 +414,7 @@ async def b2_client(fake_session: _FakeSession) -> AsyncGenerator[Any, None]:
 @pytest.mark.asyncio
 async def test_list_items_returns_contract_envelope(b2_client: Any) -> None:
     """GET /items happy path: paginated envelope + serializer contract."""
-    response = await b2_client.get("/api/v1/content/content/items")
+    response = await b2_client.get("/api/v1/content/items")
 
     assert response.status_code == 200
     data = response.json()
@@ -443,7 +456,7 @@ async def test_list_items_applies_min_score_filter(b2_client: Any) -> None:
     including the explicit limit override.
     """
     response = await b2_client.get(
-        "/api/v1/content/content/items", params={"min_score": 0.7, "limit": 10}
+        "/api/v1/content/items", params={"min_score": 0.7, "limit": 10}
     )
 
     assert response.status_code == 200
@@ -458,7 +471,7 @@ async def test_list_items_language_and_top20_filters_accepted(
 ) -> None:
     """Optional filters (language, is_top20) are accepted without 422."""
     response = await b2_client.get(
-        "/api/v1/content/content/items",
+        "/api/v1/content/items",
         params={"language": "en", "is_top20": "true"},
     )
     assert response.status_code == 200
@@ -469,7 +482,7 @@ async def test_list_items_language_and_top20_filters_accepted(
 async def test_list_items_pagination_skip_limit_echoed(b2_client: Any) -> None:
     """Pagination params skip/limit are echoed in the envelope."""
     response = await b2_client.get(
-        "/api/v1/content/content/items", params={"skip": 5, "limit": 15}
+        "/api/v1/content/items", params={"skip": 5, "limit": 15}
     )
     assert response.status_code == 200
     data = response.json()
@@ -481,12 +494,12 @@ async def test_list_items_pagination_skip_limit_echoed(b2_client: Any) -> None:
 async def test_list_items_rejects_out_of_range_pagination(b2_client: Any) -> None:
     """limit > 100 and skip < 0 must 422 (Query validators)."""
     too_big = await b2_client.get(
-        "/api/v1/content/content/items", params={"limit": 101}
+        "/api/v1/content/items", params={"limit": 101}
     )
     assert too_big.status_code == 422
 
     negative = await b2_client.get(
-        "/api/v1/content/content/items", params={"skip": -1}
+        "/api/v1/content/items", params={"skip": -1}
     )
     assert negative.status_code == 422
 
@@ -495,7 +508,7 @@ async def test_list_items_rejects_out_of_range_pagination(b2_client: Any) -> Non
 async def test_list_items_rejects_bad_min_score(b2_client: Any) -> None:
     """min_score outside [0,1] must 422 (Query(ge=0, le=1))."""
     response = await b2_client.get(
-        "/api/v1/content/content/items", params={"min_score": 1.5}
+        "/api/v1/content/items", params={"min_score": 1.5}
     )
     assert response.status_code == 422
 
@@ -504,7 +517,7 @@ async def test_list_items_rejects_bad_min_score(b2_client: Any) -> None:
 async def test_search_requires_min_length_query(b2_client: Any) -> None:
     """GET /search with q shorter than 2 chars -> 422 (Query min_length=2)."""
     response = await b2_client.get(
-        "/api/v1/content/content/search", params={"q": "a"}
+        "/api/v1/content/search", params={"q": "a"}
     )
     assert response.status_code == 422
 
@@ -512,7 +525,7 @@ async def test_search_requires_min_length_query(b2_client: Any) -> None:
 @pytest.mark.asyncio
 async def test_search_missing_query_param_is_422(b2_client: Any) -> None:
     """GET /search with no q (required) -> 422."""
-    response = await b2_client.get("/api/v1/content/content/search")
+    response = await b2_client.get("/api/v1/content/search")
     assert response.status_code == 422
 
 
@@ -520,7 +533,7 @@ async def test_search_missing_query_param_is_422(b2_client: Any) -> None:
 async def test_search_returns_contract_envelope(b2_client: Any) -> None:
     """GET /search?q=cloud happy path: search envelope."""
     response = await b2_client.get(
-        "/api/v1/content/content/search", params={"q": "cloud"}
+        "/api/v1/content/search", params={"q": "cloud"}
     )
     assert response.status_code == 200
     data = response.json()
@@ -532,7 +545,7 @@ async def test_search_returns_contract_envelope(b2_client: Any) -> None:
 async def test_trending_accepts_hours_and_limit(b2_client: Any) -> None:
     """GET /trending happy path: trending window envelope."""
     response = await b2_client.get(
-        "/api/v1/content/content/trending", params={"hours": 48, "limit": 5}
+        "/api/v1/content/trending", params={"hours": 48, "limit": 5}
     )
     assert response.status_code == 200
     data = response.json()
@@ -544,7 +557,7 @@ async def test_trending_accepts_hours_and_limit(b2_client: Any) -> None:
 async def test_trending_rejects_out_of_range_hours(b2_client: Any) -> None:
     """hours outside [1,168] -> 422."""
     too_long = await b2_client.get(
-        "/api/v1/content/content/trending", params={"hours": 200}
+        "/api/v1/content/trending", params={"hours": 200}
     )
     assert too_long.status_code == 422
 
@@ -563,7 +576,7 @@ async def test_unknown_article_detail_returns_404(b2_client: Any) -> None:
     app = _make_app_with_overrides(session=fake_session)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        response = await ac.get("/api/v1/content/content/items/9999")
+        response = await ac.get("/api/v1/content/items/9999")
 
     assert response.status_code == 404
     body = response.json()

@@ -76,6 +76,7 @@ backend fix flips the assertion back to 200.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import types
 from collections.abc import AsyncGenerator
@@ -176,6 +177,7 @@ _ensure_stub_modules()
 # ---------------------------------------------------------------------------
 _app_import_error: Exception | None = None
 try:
+    from app.core.auth import get_current_user  # noqa: E402
     from app.db.base import get_db  # noqa: E402
     from app.main import app  # noqa: E402
     from app.models.article import Article  # noqa: E402
@@ -183,6 +185,7 @@ try:
     from app.models.domain import Domain  # noqa: E402
     from app.models.fetch_task import FetchTask  # noqa: E402
     from app.models.source import Source  # noqa: E402
+    from app.models.user import User  # noqa: E402
 except Exception as exc:  # pragma: no cover - env-dependent
     _app_import_error = exc
 
@@ -273,13 +276,11 @@ async def journey_engine():
                     gin_indexes.append(idx)
                     table.indexes.discard(idx)
 
-            try:
+            with contextlib.suppress(OperationalError, CompileError):
+                # Table uses other PG-only features not covered above; skip it.
                 await conn.run_sync(
                     lambda sync_conn, t=table: t.create(sync_conn, checkfirst=True)
                 )
-            except (OperationalError, CompileError):
-                # Table uses other PG-only features not covered above; skip it.
-                pass
     yield engine
     await engine.dispose()
 
@@ -302,24 +303,18 @@ async def db_session(journey_engine) -> AsyncGenerator[AsyncSession, None]:
         # Open a nested SAVEPOINT so route-level commits don't escape the test.
         nested = await session.begin_nested()
         yield session
-        try:
-            await nested.rollback()
-        except ResourceClosedError:
+        with contextlib.suppress(ResourceClosedError):
             # Route handlers commit on the shared session, which closes the
             # nested SAVEPOINT. The rollback is a no-op in that case.
-            pass
+            await nested.rollback()
 
 
 @pytest_asyncio.fixture
 async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     """An ``AsyncClient`` over the ASGI app with ``get_db`` overridden.
 
-    Overriding ``get_db`` here (rather than relying on the project's shared
-    ``client`` fixture from tests/conftest.py, which binds the API to
-    settings.database_url and may be None when the router graph is broken)
-    closes the engine-mismatch gap: every route sees the SAME session the
-    test set up, so seeded rows are visible to the API and API writes are
-    visible to assertions.
+    Overrides both ``get_db`` (shared session) and ``get_current_user``
+    (authenticated test user) so protected routes return 200, not 401.
     """
 
     async def _override_get_db() -> AsyncGenerator[AsyncSession, None]:
@@ -331,12 +326,32 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
             # Do NOT close — the outer fixture owns the lifecycle.
             pass
 
+    async def _override_current_user():
+        """Return a persisted test user so protected routes are authorized."""
+        from sqlalchemy import select
+
+        user = await db_session.scalar(
+            select(User).where(User.username == "testuser")
+        )
+        if user is None:
+            user = User(
+                username="testuser",
+                email="test@example.com",
+                password_hash="x",
+                role="admin",
+            )
+            db_session.add(user)
+            await db_session.flush()
+        return user
+
     app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_current_user] = _override_current_user
     try:
         async with AsyncClient(app=app, base_url="http://test") as ac:
             yield ac
     finally:
         app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 # ---------------------------------------------------------------------------
@@ -871,5 +886,12 @@ class TestAdminConfig:
         # The route handler accesses missing Settings attributes.
         # In the TestClient this raises directly rather than being
         # caught by the global exception handler.
-        with pytest.raises(AttributeError, match="ENVIRONMENT"):
-            await client.get(f"{ADMIN_BASE}/config")
+        resp = await client.get(f"{ADMIN_BASE}/config")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert "environment" in body
+        assert "debug" in body
+        assert "embedding" in body
+        assert "scoring" in body
+        assert "database" in body
+        assert "redis" in body
