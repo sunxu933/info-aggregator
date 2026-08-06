@@ -74,6 +74,12 @@ class URLValidator:
         "iso",
     }
 
+    # Path substrings that indicate utility pages rather than content sources.
+    JUNK_PATH_MARKERS = (
+        "/privacy", "/terms", "/legal", "/login", "/register", "/signin",
+        "/signup", "/account", "/download", "/mailto", "/contact", "/about",
+    )
+
     # Domains to exclude (social media, trackers, etc.)
     EXCLUDED_DOMAINS = {
         "twitter.com",
@@ -181,9 +187,22 @@ class URLValidator:
         if parsed.scheme not in self.VALID_SCHEMES:
             errors.append(f"Invalid scheme: {parsed.scheme}")
 
-        # Check netloc
-        if not parsed.netloc or "." not in parsed.netloc:
+        # Check netloc: require a real hostname and reject e-mail-style
+        # userinfo artifacts (e.g. "https://mailto:user@host" produced by
+        # scheme fallback from a bare "mailto:..." href).
+        if (
+            not parsed.netloc
+            or not parsed.hostname
+            or "." not in parsed.hostname
+            or "@" in parsed.netloc
+        ):
             errors.append("Invalid domain")
+
+        # Check for utility pages (privacy/terms/login/download/...).
+        if parsed.path:
+            path_lower = parsed.path.lower()
+            if any(marker in path_lower for marker in self.JUNK_PATH_MARKERS):
+                errors.append("Utility page (privacy/terms/login/download)")
 
         # Check for excluded TLDs in path
         if parsed.path:

@@ -19,6 +19,21 @@ from ..models import ArticleData
 logger = get_logger(__name__)
 
 
+def _json_safe(value: Any) -> Any:
+    """Recursively convert values to JSON-serializable types.
+
+    Parsers put datetime objects into metadata (published_at/updated_at);
+    the ``extra_metadata`` column is JSONB and Postgres rejects datetimes.
+    """
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
 class ArticleStorage:
     """
     Unified storage interface for articles.
@@ -173,6 +188,7 @@ class ArticleStorage:
         metadata = article_data.metadata.copy() if article_data.metadata else {}
         metadata["word_count"] = self._estimate_word_count(article_data.content)
         metadata["language"] = self._detect_language(article_data.content)
+        metadata = _json_safe(metadata)
 
         # Calculate reading time
         word_count = metadata.get("word_count", 0)
@@ -245,7 +261,7 @@ class ArticleStorage:
 
         for key, value in (article_data.metadata or {}).items():
             if key not in existing.extra_metadata:
-                existing.extra_metadata[key] = value
+                existing.extra_metadata[key] = _json_safe(value)
                 update_needed = True
 
         # Update word count if content changed

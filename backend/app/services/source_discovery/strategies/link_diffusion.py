@@ -16,6 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.http_headers import browser_headers
 from app.models.source_discovery import DISCOVERY_METHODS, DISCOVERY_STATUS, SourceDiscovery
+from app.services.source_discovery.strategies.search_supplement import (
+    URL_BLACKLIST_HOSTS,
+    URL_BLACKLIST_PATTERNS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +118,23 @@ class LinkDiffusionStrategy:
         "googletagmanager.com",
         "google-analytics.com",
     }
+
+    # File extensions that are never information sources (images, archives,
+    # binaries, documents, stylesheets, scripts, media).
+    RESOURCE_EXTENSIONS = {
+        ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp",
+        ".ico", ".avif", ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2",
+        ".xz", ".exe", ".dmg", ".msi", ".apk", ".mp3", ".mp4", ".avi",
+        ".mov", ".wmv", ".flv", ".webm", ".m4a", ".wav", ".css", ".js",
+        ".json", ".csv", ".xls", ".xlsx", ".doc", ".docx", ".ppt", ".pptx",
+        ".txt", ".xml",
+    }
+
+    # Path substrings that indicate utility pages rather than content sources.
+    JUNK_PATH_MARKERS = (
+        "/privacy", "/terms", "/legal", "/login", "/register", "/signin",
+        "/signup", "/account", "/download", "/mailto", "/contact", "/about",
+    )
 
     # Protocol for validation timeout (seconds)
     DEFAULT_TIMEOUT = 10
@@ -253,7 +274,7 @@ class LinkDiffusionStrategy:
                     "url": normalized_link,
                     "title": validation.title,
                     "description": validation.description,
-                    "discovery_method": DISCOVERY_METHODS[2],  # "link_diffusion"
+                    "discovery_method": DISCOVERY_METHODS[1],  # "link_diffusion"
                     "fetch_strategy": "web_scrape",
                     "source_type": "web",
                     "discovered_by_id": discovered_by_id,
@@ -317,6 +338,36 @@ class LinkDiffusionStrategy:
 
             # Resolve relative URLs
             absolute_url = urljoin(url, href)
+
+            # Reject explicit non-http(s) schemes (mailto:, javascript:, tel:,
+            # data:, file:) that urljoin passes through as absolute, and URLs
+            # whose netloc encodes an e-mail address (a bare "mailto:user@host"
+            # href gets turned into "https://mailto:user@host" by the scheme
+            # fallback in _normalize_url).
+            parsed_url = urlparse(absolute_url)
+            if parsed_url.scheme not in ("http", "https") or not parsed_url.hostname:
+                continue
+            if "@" in parsed_url.netloc:
+                continue
+
+            # Skip resource files (images, PDFs, archives, media...).
+            path_lower = (parsed_url.path or "").lower()
+            if path_lower.endswith(tuple(self.RESOURCE_EXTENSIONS)):
+                continue
+
+            # Skip utility pages (privacy/terms/login/download/...).
+            if any(marker in path_lower for marker in self.JUNK_PATH_MARKERS):
+                continue
+
+            # Apply the shared discovery blacklist (same YAML config used by
+            # search_supplement): hostname + URL-path patterns.
+            host_lower = parsed_url.hostname.lower()
+            if host_lower in URL_BLACKLIST_HOSTS or host_lower.endswith(
+                tuple(f".{h}" for h in URL_BLACKLIST_HOSTS)
+            ):
+                continue
+            if any(pattern in path_lower for pattern in URL_BLACKLIST_PATTERNS):
+                continue
 
             # Skip if same domain (internal link)
             link_domain = urlparse(absolute_url).netloc
@@ -504,7 +555,13 @@ class LinkDiffusionStrategy:
             return False
 
         parsed = urlparse(url)
-        return not (not parsed.netloc or "." not in parsed.netloc)
+        if not parsed.hostname or "." not in parsed.hostname:
+            return False
+        # Reject URLs whose netloc carries e-mail userinfo (e.g. the
+        # "https://mailto:user@host" artifacts produced by scheme fallback).
+        if "@" in parsed.netloc:
+            return False
+        return True
 
     def _is_excluded_domain(self, url: str) -> bool:
         """

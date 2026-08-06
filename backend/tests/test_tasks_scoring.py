@@ -15,8 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.article import Article, ProcessingStatus
 from app.models.domain import Domain
+from app.models.domain_feedback_aggregation import DomainFeedbackAggregation
 from app.models.scoring_feedback import ScoringFeedback
 from app.tasks.scoring_tasks import (
+    _aggregate_feedback_async,
     _aggregate_scores_async,
     _batch_daily_workflow_async,
     _cleanup_old_top20_async,
@@ -2008,3 +2010,56 @@ class TestStateMachineCandidateFilter:
             f"但实际处理了 {result2.get('articles_updated')} — "
             f"说明 candidate query 的 processing_status 过滤失效了！"
         )
+
+
+class TestFeedbackAggregation:
+    """Regression tests for domain-level feedback aggregation."""
+
+    async def test_aggregate_feedback_computes_domain_stats(
+        self,
+        db_session: AsyncSession,
+        sample_domain: Domain,
+        sample_articles: list[Article],
+    ) -> None:
+        """Feedback rows + top-scored articles produce a correct aggregation."""
+        from app.models.user import User
+
+        user = User(username="feedback_user", email="fb@example.com", password_hash="x")
+        db_session.add(user)
+        await db_session.flush()
+
+        for idx, article in enumerate(sample_articles[:3]):
+            article.final_rank_score = 0.9 - idx * 0.1
+            article.processing_status = "completed"
+            db_session.add(
+                ScoringFeedback(
+                    article_id=article.id,
+                    user_id=user.id,
+                    feedback_type="correction",
+                    phase="final",
+                    auto_final_score=0.7,
+                    corrected_relevance_score=0.6 + idx * 0.1,
+                    corrected_final_score=0.8,
+                    notes="test",
+                )
+            )
+        await db_session.flush()
+
+        with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)):
+            result = await _aggregate_feedback_async(domain_id=sample_domain.id, date_str=None)
+
+        assert result["success"] is True
+        assert result["domains_processed"] == 1
+
+        agg = (
+            await db_session.execute(
+                select(DomainFeedbackAggregation).where(
+                    DomainFeedbackAggregation.domain_id == sample_domain.id
+                )
+            )
+        ).scalar_one()
+        assert agg.total_feedback == 3
+        assert agg.avg_quality_score == pytest.approx(0.8)
+        assert agg.avg_relevance_score == pytest.approx(0.7)
+        assert agg.total_top20 == 3
+        assert agg.top20_quality_avg == pytest.approx(0.8)

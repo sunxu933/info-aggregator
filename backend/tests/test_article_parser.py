@@ -144,6 +144,25 @@ class TestArticleParserParse:
         assert result.metadata["original_url"] == "https://www.example.com/article?utm_source=rss"
 
     @pytest.mark.asyncio
+    async def test_parse_resolves_relative_canonical_url(self) -> None:
+        """A relative canonical href must be joined onto the page URL."""
+        parser = ArticleParser()
+        with patch("app.services.content_fetcher.parsers.article_parser.trafilatura") as mock_tf:
+            mock_tf.extract.return_value = "Content here."
+
+            with (
+                patch.object(parser, "extract_metadata", return_value={"title": "Test"}),
+                patch.object(parser, "detect_canonical", return_value="/post/112551"),
+            ):
+                result = await parser.parse(
+                    "https://sspai.com/post/112551?from=rss",
+                    html=SAMPLE_HTML,
+                )
+
+        assert result is not None
+        assert result.url == "https://sspai.com/post/112551"
+
+    @pytest.mark.asyncio
     async def test_parse_falls_back_to_original_url_when_no_canonical(self) -> None:
         parser = ArticleParser()
         with patch("app.services.content_fetcher.parsers.article_parser.trafilatura") as mock_tf:

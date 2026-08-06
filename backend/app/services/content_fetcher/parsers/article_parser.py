@@ -8,6 +8,7 @@ import hashlib
 import re
 from datetime import datetime
 from typing import Any
+from urllib.parse import urljoin
 
 import trafilatura
 from bs4 import BeautifulSoup
@@ -76,7 +77,10 @@ class ArticleParser:
 
             # Detect canonical URL
             canonical = self.detect_canonical(html)
-            final_url = canonical or url
+            # Canonical/og:url may be a relative path (e.g. sspai.com emits
+            # <link rel="canonical" href="/post/123">); resolve against the
+            # page URL so articles are never stored with a bare path.
+            final_url = urljoin(url, canonical) if canonical else url
 
             # Get author
             author = metadata.get("author")

@@ -27,13 +27,19 @@ hostname_blacklist:
   - segmentfault.com           # SegmentFault 博客
   - www.jianshu.com            # 简书
   - www.cnblogs.com            # 博客园 (article view, not source feed)
+  - download.csdn.net          # CSDN 下载页 (2026-08-06 审计: download/blog/column 被误提升为源)
+  - www.pdf.cn                 # PDF 工具站 (pdf-to-word 等工具页, 非内容源)
 
 # URL path pattern blacklist — substring match on path component only
 # Conservative: excludes /blog/ to keep legit blogs (e.g. bair.berkeley.edu/blog)
 # 5 patterns cover 26 URL-pattern quarantined sources in Phase 0
 url_pattern_blacklist:
-  - /p/                       # 11 sources — generic article slug pattern
+  - /p/                       # 11 sources – generic article slug pattern
   - /view/                    # CSDN 视图页
   - /article/                 # php.cn / generic
   - /post/                    # single-post paths
   - /posts/                   # collection-of-posts paths
+  - /download/                # 下载/工具页 (CSDN download, pdf.cn 等)
+  - /privacy                  # 隐私政策页
+  - /terms                    # 服务条款页
+  - /legal                    # 法律声明页

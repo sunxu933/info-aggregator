@@ -772,19 +772,18 @@ class TestExtractLinksAdditional:
     async def test_extract_links_skips_non_http_protocols(self, strategy):
         """Test that mailto:, javascript: and other non-http links are skipped.
 
-        Note: The current implementation's _normalize_url adds 'https://'
-        prefix to any URL not starting with 'http://' or 'https://'
-        (case-sensitive). This means 'mailto:' and 'javascript:' URLs
-        become 'https://mailto:...' and 'https://javascript:...' after
-        normalization, which pass the http/https startswith check. The
-        non-http protocol filtering in extract_links does not catch these
-        because the check happens AFTER normalization. This test verifies
-        the actual behavior: these URLs are included in results.
+        extract_links now rejects explicit non-http schemes (mailto:,
+        javascript:) before normalization, rejects e-mail-style netlocs
+        (``https://mailto:user@host`` artifacts from protocol-relative
+        ``//mailto:`` hrefs), resource files and utility-page paths.
         """
         html = """
         <html><body>
             <a href="mailto:user@example.com">Email</a>
             <a href="javascript:void(0)">Click</a>
+            <a href="//mailto:cloudbbs@huaweicloud.com">Proto-relative mail</a>
+            <a href="https://static.example.com/img/xkz.jpg">Image</a>
+            <a href="https://external.com/privacy">Privacy</a>
             <a href="https://external.com/article">Good Link</a>
         </body></html>
         """
@@ -794,10 +793,12 @@ class TestExtractLinksAdditional:
         urls = [link.url for link in links]
         # The good link should always be present
         assert any("external.com" in u for u in urls)
-        # mailto: and javascript: URLs are currently not filtered out
-        # because _normalize_url prepends https:// to them
-        assert any("mailto:" in u for u in urls)
-        assert any("javascript:" in u for u in urls)
+        # Non-http protocols, e-mail netlocs, resource files and utility
+        # pages must never become discoveries.
+        assert not any("mailto" in u for u in urls)
+        assert not any("javascript" in u for u in urls)
+        assert not any(".jpg" in u for u in urls)
+        assert not any("/privacy" in u for u in urls)
 
 
 class TestValidateSourceAdditional:

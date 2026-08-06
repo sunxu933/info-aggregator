@@ -183,12 +183,6 @@ if settings.celery_beat_schedule_enabled:
             "schedule": crontab(hour=4, minute=0, day_of_week=0),
             "options": {"queue": "fetch"},
         },
-        # Stage 1 scoring - hourly
-        "score-stage1-hourly": {
-            "task": "app.tasks.scoring_tasks.score_stage1_task",
-            "schedule": crontab(minute=0),
-            "options": {"queue": "scoring"},
-        },
         # Stage 2 scoring - every 2 hours
         "score-stage2-hourly": {
             "task": "app.tasks.scoring_tasks.score_stage2_task",

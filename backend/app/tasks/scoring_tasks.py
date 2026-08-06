@@ -201,15 +201,14 @@ async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[s
     Returns:
         评分结果字典
     """
-    # 解析日期 (use naive datetime to match DB column storage)
+
+    # 定义日期范围
+
+    # 解析目标日期 (used by timeliness scoring)
     if date:
         target_date = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=None)
     else:
         target_date = datetime.now(UTC).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
-
-    # 定义日期范围
-    date_start = target_date
-    date_end = target_date + timedelta(days=1)
 
     # Ensure articles have embeddings before cosine-similarity scoring.
     # Idempotent: only processes articles where embedding IS NULL.
@@ -244,8 +243,6 @@ async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[s
             .where(
                 and_(
                     Article.domain_id == domain_id,
-                    Article.fetched_at >= date_start,
-                    Article.fetched_at < date_end,
                     Article.p1_relevance_score.is_(None),
                     Article.is_duplicate == False,  # noqa: E712
                     Article.is_deleted == False,  # noqa: E712
@@ -768,14 +765,7 @@ async def _score_stage2_async(
     Returns:
         评分结果字典
     """
-    # 解析日期 (use naive datetime to match DB column storage)
-    if date:
-        target_date = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=None)
-    else:
-        target_date = datetime.now(UTC).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
 
-    date_start = target_date
-    date_end = target_date + timedelta(days=1)
 
     async with get_db_context() as db:
         # 获取领域
@@ -801,8 +791,6 @@ async def _score_stage2_async(
             .where(
                 and_(
                     Article.domain_id == domain_id,
-                    Article.fetched_at >= date_start,
-                    Article.fetched_at < date_end,
                     Article.p1_raw_score.is_not(None),
                     Article.processing_status.in_([
                         ProcessingStatus.STAGE1_COMPLETED,
@@ -1062,14 +1050,7 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
     Returns:
         聚合结果字典
     """
-    # 解析日期 (use naive datetime to match DB column storage)
-    if date:
-        target_date = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=None)
-    else:
-        target_date = datetime.now(UTC).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
 
-    date_start = target_date
-    date_end = target_date + timedelta(days=1)
 
     async with get_db_context() as db:
         # 获取领域
@@ -1095,8 +1076,6 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
             .where(
                 and_(
                     Article.domain_id == domain_id,
-                    Article.fetched_at >= date_start,
-                    Article.fetched_at < date_end,
                     Article.p2_raw_score.is_not(None),
                     Article.processing_status == ProcessingStatus.STAGE2_COMPLETED,
                     Article.is_duplicate == False,  # noqa: E712
@@ -1657,29 +1636,26 @@ async def _aggregate_feedback_async(
             model_accuracy = max(0.0, 1.0 - avg_error)
 
             # Compute top20 quality avg for this domain+date
-            top20_query = (
-                select(func.avg(Article.final_score))
+            top20_subq = (
+                select(Article.final_rank_score)
                 .where(
                     Article.domain_id == d_id,
                     func.date(Article.fetched_at) == target_date,
-                    Article.final_score.is_not(None),
+                    Article.final_rank_score.is_not(None),
                 )
-                .order_by(Article.final_score.desc())
+                .order_by(Article.final_rank_score.desc())
                 .limit(20)
+                .subquery()
             )
-            top20_avg = await db.execute(top20_query)
+            top20_avg = await db.execute(
+                select(func.avg(top20_subq.c.final_rank_score))
+            )
             top20_quality_avg = top20_avg.scalar()
 
-            top20_count_query = (
-                select(func.count(Article.id))
-                .where(
-                    Article.domain_id == d_id,
-                    func.date(Article.fetched_at) == target_date,
-                    Article.final_score.is_not(None),
-                )
+            top20_count_result = await db.execute(
+                select(func.count()).select_from(top20_subq)
             )
-            top20_count_result = await db.execute(top20_count_query)
-            total_top20 = min(top20_count_result.scalar() or 0, 20)
+            total_top20 = top20_count_result.scalar() or 0
 
             # UPSERT: insert or update
             upsert_query = (
