@@ -1731,7 +1731,9 @@ class TestRSSDirectoryResultMaxBreak:
             mock_response.raise_for_status = MagicMock()
             mock_get.return_value = mock_response
 
-            results = await rss_directory_strategy._search_blogcatalog(keywords=["ai"])
+            results = await rss_directory_strategy._search_blogcatalog(
+                keywords=["ai"], categories=[]
+            )
 
             # Results capped at MAX_RESULTS_PER_DIRECTORY
             assert len(results) <= rss_directory_strategy.MAX_RESULTS_PER_DIRECTORY

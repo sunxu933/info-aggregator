@@ -413,13 +413,15 @@ class TestSourceScoring:
         source.authority_score = 80.0  # 0.8 normalized
         source.originality_score = 0.7
         source.impact_score = 0.9
+        # 4-dimension model (2026): frequency weight 0.20; 0h -> score 1.0.
+        source.update_frequency = 0.0
         await db_session.commit()
         await db_session.refresh(source)
 
-        # Calculate: (0.8 * 0.4) + (0.7 * 0.3) + (0.9 * 0.3)
-        # = 0.32 + 0.21 + 0.27 = 0.80
+        # Calculate: 0.8*0.30 + 0.7*0.25 + 0.9*0.25 + 1.0*0.20
+        # = 0.24 + 0.175 + 0.225 + 0.20 = 0.84
         quality = source.calculate_quality_score()
-        assert quality == 0.8
+        assert quality == 0.84
 
     async def test_calculate_quality_score_missing_scores(
         self, db_session: AsyncSession
@@ -469,6 +471,7 @@ class TestSourceScoring:
         source.authority_score = 100.0
         source.originality_score = 1.0
         source.impact_score = 1.0
+        source.update_frequency = 0.0
         await db_session.commit()
         await db_session.refresh(source)
 
@@ -820,6 +823,8 @@ class TestSourceQueries:
             source.authority_score = 50.0 + i * 10
             source.originality_score = 0.5 + i * 0.1
             source.impact_score = 0.5 + i * 0.1
+            # 72h -> frequency score ~0.0736; keeps exactly sources 2-4 > 0.6.
+            source.update_frequency = 72.0
             source.quality_score = source.calculate_quality_score()
             sources.append(source)
             db_session.add(source)

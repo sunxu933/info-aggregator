@@ -52,8 +52,7 @@ class TestHTMLFetcherBasic:
     async def test_user_agent_header(self) -> None:
         """Test user agent is set correctly."""
         fetcher = HTMLFetcher()
-        assert "Info-Aggregator" in fetcher.USER_AGENT
-        assert "https://" in fetcher.USER_AGENT
+        assert fetcher.USER_AGENT.startswith("Mozilla/5.0")
 
 
 @pytest.mark.asyncio

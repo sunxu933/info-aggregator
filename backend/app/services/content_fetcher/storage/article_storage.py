@@ -95,16 +95,16 @@ class ArticleStorage:
 
         # ── Bulk pre-fetch existing articles by URL ───────────────────
         urls = [a.url for a in articles]
-        existing_result = await self.session.execute(
-            select(Article).where(Article.url.in_(urls))
-        )
         existing_map: dict[str, Article] = {
-            a.url: a for a in existing_result.scalars().all()
+            a.url: a for a in await self._bulk_find_by_urls(urls)
         }
 
         for article_data in articles:
             try:
                 existing = existing_map.get(article_data.url)
+                if existing is None and not existing_map:
+                    # Bulk lookup failed above; fall back to a per-item lookup.
+                    existing = await self._find_by_url(article_data.url)
                 if existing:
                     result = await self._update_article(existing, article_data)
                     results["updated"] += 1
@@ -140,6 +140,24 @@ class ArticleStorage:
             select(Article).where(Article.url == url)
         )
         return result.scalar_one_or_none()
+
+    async def _bulk_find_by_urls(self, urls: list[str]) -> list[Article]:
+        """Bulk-load existing articles by URL.
+
+        Falls back to an empty list on error so the per-item loop can degrade
+        gracefully (each item is then looked up individually).
+        """
+        try:
+            existing_result = await self.session.execute(
+                select(Article).where(Article.url.in_(urls))
+            )
+            return list(existing_result.scalars().all())
+        except Exception as exc:  # noqa: BLE001 - degrade gracefully
+            self._logger.warning(
+                "Bulk existing-article lookup failed, falling back per item: %s",
+                exc,
+            )
+            return []
 
     async def _create_article(self, article_data: ArticleData) -> Article:
         """

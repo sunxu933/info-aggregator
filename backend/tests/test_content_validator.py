@@ -16,7 +16,6 @@ from app.services.source_discovery.validators.content_validator import (
     ContentValidator,
 )
 
-
 # ---------------------------------------------------------------------------
 # ContentValidationResult dataclass
 # ---------------------------------------------------------------------------
@@ -85,36 +84,29 @@ class TestContentValidatorInit:
     def test_default_initialization(self, mock_client_cls: MagicMock) -> None:
         """Test default initialization uses default timeout and user-agent."""
         validator = ContentValidator()
-        mock_client_cls.assert_called_once_with(
-            headers={
-                "User-Agent": "Mozilla/5.0 (compatible; ContentValidator/1.0; +https://info-aggregator.bot)",
-                "Accept": "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,*/*",
-            },
-            timeout=15,
-            follow_redirects=True,
-            verify_ssl=True,
-        )
+        mock_client_cls.assert_called_once()
+        call_kwargs = mock_client_cls.call_args[1]
+        assert call_kwargs["timeout"] == 15
+        assert call_kwargs["follow_redirects"] is False
+        assert call_kwargs["verify"] is True
+        assert "User-Agent" in call_kwargs["headers"]
         assert validator._timeout == 15
 
     @patch("app.services.source_discovery.validators.content_validator.httpx.Client")
     def test_custom_timeout(self, mock_client_cls: MagicMock) -> None:
         """Test initialization with custom timeout."""
         validator = ContentValidator(timeout=30)
-        mock_client_cls.assert_called_once_with(
-            headers={
-                "User-Agent": "Mozilla/5.0 (compatible; ContentValidator/1.0; +https://info-aggregator.bot)",
-                "Accept": "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,*/*",
-            },
-            timeout=30,
-            follow_redirects=True,
-            verify_ssl=True,
-        )
+        mock_client_cls.assert_called_once()
+        call_kwargs = mock_client_cls.call_args[1]
+        assert call_kwargs["timeout"] == 30
+        assert call_kwargs["follow_redirects"] is False
+        assert call_kwargs["verify"] is True
         assert validator._timeout == 30
 
     @patch("app.services.source_discovery.validators.content_validator.httpx.Client")
     def test_custom_user_agent(self, mock_client_cls: MagicMock) -> None:
         """Test initialization with custom user-agent."""
-        validator = ContentValidator(user_agent="CustomBot/2.0")
+        ContentValidator(user_agent="CustomBot/2.0")
         call_kwargs = mock_client_cls.call_args[1]
         assert call_kwargs["headers"]["User-Agent"] == "CustomBot/2.0"
 
@@ -221,7 +213,7 @@ class TestValidateUrl:
         validator = self._make_validator()
         validator._client.get.side_effect = httpx.TimeoutException("timed out")
 
-        result = await validator.validate_url("https://slow.example.com")
+        result = await validator.validate_url("https://example.com/")
 
         assert result.is_valid is False
         assert "Request timeout" in result.errors[0]
@@ -232,7 +224,7 @@ class TestValidateUrl:
         validator = self._make_validator()
         validator._client.get.side_effect = httpx.NetworkError("connection refused")
 
-        result = await validator.validate_url("https://unreachable.example.com")
+        result = await validator.validate_url("https://example.com/")
 
         assert result.is_valid is False
         assert "Network error" in result.errors[0]

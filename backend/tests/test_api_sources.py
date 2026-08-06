@@ -11,6 +11,7 @@ Tests for CRUD operations on information sources including:
 - Getting source statistics
 """
 
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -870,7 +871,10 @@ class TestTriggerFetch:
         # Mock Celery delay to avoid Redis broker connection issues
         mock_task = MagicMock()
         mock_task.id = "fetch-task-123"
-        with patch("app.tasks.fetch_tasks.fetch_source_task.delay", return_value=mock_task):
+        with (
+            patch("app.tasks.fetch_tasks.fetch_source_task.delay", return_value=mock_task),
+            patch("app.tasks.scoring_tasks.daily_scoring_workflow"),
+        ):
             response = await client.post(f"/api/v1/sources/{source.id}/fetch")
         assert response.status_code == 200
 
@@ -901,7 +905,10 @@ class TestTriggerFetch:
         # Mock Celery delay to avoid Redis broker connection issues
         mock_task = MagicMock()
         mock_task.id = "task-123"
-        with patch("app.tasks.fetch_tasks.fetch_source_task.delay", return_value=mock_task):
+        with (
+            patch("app.tasks.fetch_tasks.fetch_source_task.delay", return_value=mock_task),
+            patch("app.tasks.scoring_tasks.daily_scoring_workflow"),
+        ):
             response = await client.post(f"/api/v1/sources/{source.id}/fetch")
 
         assert response.status_code == 200
@@ -1165,9 +1172,10 @@ class TestTriggerFetchMocked:
         mock_result = MagicMock()
         mock_result.id = "fetch-task-789"
 
-        with patch(
-            "app.tasks.fetch_tasks.fetch_source_task"
-        ) as mock_task:
+        with (
+            patch("app.tasks.fetch_tasks.fetch_source_task") as mock_task,
+            patch("app.tasks.scoring_tasks.daily_scoring_workflow"),
+        ):
             mock_task.delay = MagicMock(return_value=mock_result)
 
             response = await client.post(f"/api/v1/sources/{source.id}/fetch")
@@ -1515,7 +1523,10 @@ class TestTriggerFetchWithMock:
         mock_result = MagicMock()
         mock_result.id = "fetch-task-mocked-2"
 
-        with patch("app.tasks.fetch_tasks.fetch_source_task") as mock_task:
+        with (
+            patch("app.tasks.fetch_tasks.fetch_source_task") as mock_task,
+            patch("app.tasks.scoring_tasks.daily_scoring_workflow"),
+        ):
             mock_task.delay = MagicMock(return_value=mock_result)
 
             response = await client.post(f"/api/v1/sources/{source.id}/fetch")
@@ -2080,7 +2091,10 @@ class TestTriggerFetchCeleryImport:
         mock_result = MagicMock()
         mock_result.id = "celery-fetch-task-001"
 
-        with patch("app.tasks.fetch_tasks.fetch_source_task") as mock_task:
+        with (
+            patch("app.tasks.fetch_tasks.fetch_source_task") as mock_task,
+            patch("app.tasks.scoring_tasks.daily_scoring_workflow"),
+        ):
             mock_task.delay = MagicMock(return_value=mock_result)
 
             response = await client.post(f"/api/v1/sources/{source.id}/fetch")

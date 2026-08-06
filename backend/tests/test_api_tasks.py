@@ -12,6 +12,7 @@ Covers:
 
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
@@ -20,6 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.domain import Domain
 from app.models.fetch_task import FetchTask
 from app.models.source import Source
+
+# Direct-call tests bypass FastAPI's DI and use a concrete (valid) UUID for
+# the mock user; the SQLite UUID TypeDecorator converts results to UUID.
+TEST_USER_ID = str(uuid4())
 
 
 def _seed_domain(
@@ -97,7 +102,7 @@ def _test_user():
     so current_user would otherwise be a raw ``Depends(...)`` placeholder.
     """
     user = MagicMock()
-    user.id = "test-user-id"
+    user.id = TEST_USER_ID
     return user
 
 
@@ -1012,7 +1017,7 @@ class TestListTasksDirect:
         """Cover count_query execution, page/pages calculation, TaskListResponse build."""
         from app.api.routers.tasks import list_tasks
 
-        domain = _seed_domain(db_session, "DirectListDomain", user_id="test-user-id")
+        domain = _seed_domain(db_session, "DirectListDomain", user_id=TEST_USER_ID)
         db_session.add(domain)
         await db_session.flush()
 
@@ -1046,7 +1051,7 @@ class TestListTasksDirect:
         """Cover page calculation for skip > 0."""
         from app.api.routers.tasks import list_tasks
 
-        domain = _seed_domain(db_session, "DirectPage2Domain", user_id="test-user-id")
+        domain = _seed_domain(db_session, "DirectPage2Domain", user_id=TEST_USER_ID)
         db_session.add(domain)
         await db_session.flush()
 
@@ -1104,7 +1109,7 @@ class TestGetTaskStatsDirect:
         """Cover total, pending, running, completed, failed count queries."""
         from app.api.routers.tasks import get_task_stats
 
-        domain = _seed_domain(db_session, "DirectStatsDomain", user_id="test-user-id")
+        domain = _seed_domain(db_session, "DirectStatsDomain", user_id=TEST_USER_ID)
         db_session.add(domain)
         await db_session.flush()
 
@@ -1163,7 +1168,7 @@ class TestGetTaskStatsDirect:
         """Cover task_type filter branch in stats."""
         from app.api.routers.tasks import get_task_stats
 
-        domain = _seed_domain(db_session, "DirectStatsTypeDomain", user_id="test-user-id")
+        domain = _seed_domain(db_session, "DirectStatsTypeDomain", user_id=TEST_USER_ID)
         db_session.add(domain)
         await db_session.flush()
 
@@ -1195,7 +1200,7 @@ class TestGetTaskDirect:
         """Cover TaskResponse.model_validate(task) return path."""
         from app.api.routers.tasks import get_task
 
-        domain = _seed_domain(db_session, "DirectGetDomain", user_id="test-user-id")
+        domain = _seed_domain(db_session, "DirectGetDomain", user_id=TEST_USER_ID)
         db_session.add(domain)
         await db_session.flush()
 
@@ -1242,7 +1247,7 @@ class TestTriggerDiscoveryDirect:
 
         from app.api.routers.tasks import trigger_discovery_task_endpoint
 
-        domain = _seed_domain(db_session, "DirectDiscoveryDomain", user_id="test-user-id")
+        domain = _seed_domain(db_session, "DirectDiscoveryDomain", user_id=TEST_USER_ID)
         db_session.add(domain)
         await db_session.commit()
 
@@ -1288,7 +1293,7 @@ class TestTriggerFetchDirect:
 
         from app.api.routers.tasks import trigger_fetch_task_endpoint
 
-        domain = _seed_domain(db_session, "DirectFetchDomain", user_id="test-user-id")
+        domain = _seed_domain(db_session, "DirectFetchDomain", user_id=TEST_USER_ID)
         db_session.add(domain)
         await db_session.commit()
 
@@ -1334,7 +1339,7 @@ class TestTriggerScoringDirect:
 
         from app.api.routers.tasks import trigger_scoring_task_endpoint
 
-        domain = _seed_domain(db_session, "DirectScoringDomain", user_id="test-user-id")
+        domain = _seed_domain(db_session, "DirectScoringDomain", user_id=TEST_USER_ID)
         db_session.add(domain)
         await db_session.flush()
 
@@ -1375,7 +1380,7 @@ class TestTriggerScoringDirect:
 
         from app.api.routers.tasks import trigger_scoring_task_endpoint
 
-        domain = _seed_domain(db_session, "DirectScoringEmptyDomain", user_id="test-user-id")
+        domain = _seed_domain(db_session, "DirectScoringEmptyDomain", user_id=TEST_USER_ID)
         db_session.add(domain)
         await db_session.commit()
 
@@ -1395,7 +1400,7 @@ class TestTriggerScoringDirect:
 
         from app.api.routers.tasks import trigger_scoring_task_endpoint
 
-        domain = _seed_domain(db_session, "DirectScoringManyDomain", user_id="test-user-id")
+        domain = _seed_domain(db_session, "DirectScoringManyDomain", user_id=TEST_USER_ID)
         db_session.add(domain)
         await db_session.flush()
 

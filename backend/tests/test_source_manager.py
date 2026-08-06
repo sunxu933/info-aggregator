@@ -263,15 +263,15 @@ class TestUpdateSource:
 
     async def test_update_source_not_found(self, manager: SourceManager) -> None:
         """Updating a non-existent source raises ValueError."""
-        with patch.object(manager, "get_by_id", return_value=None):
-            with pytest.raises(ValueError, match="not found"):
-                await manager.update_source(999, {"name": "Ghost"})
+        with patch.object(manager, "get_by_id", return_value=None), pytest.raises(
+            ValueError, match="not found"
+        ):
+            await manager.update_source(999, {"name": "Ghost"})
 
     async def test_update_source_invalid_field_warning(
         self, manager: SourceManager
     ) -> None:
         """Updating with an invalid field logs a warning but does not crash."""
-        source = _make_source()
         # MagicMock returns MagicMock for any attribute access, so hasattr
         # always returns True. We need to make hasattr return False for
         # the invalid field by using a real Source spec or by adjusting
@@ -283,12 +283,13 @@ class TestUpdateSource:
         source_with_spec.status = "active"
         source_with_spec.updated_at = None
 
-        with patch.object(manager, "get_by_id", return_value=source_with_spec):
-            with patch.object(manager, "_logger") as mock_logger:
-                updated = await manager.update_source(1, {"nonexistent_field": "value"})
+        with patch.object(
+            manager, "get_by_id", return_value=source_with_spec
+        ), patch.object(manager, "_logger") as mock_logger:
+            updated = await manager.update_source(1, {"nonexistent_field": "value"})
 
-                mock_logger.warning.assert_called_once()
-                assert "Invalid field" in mock_logger.warning.call_args[0][0]
+            mock_logger.warning.assert_called_once()
+            assert "Invalid field" in mock_logger.warning.call_args[0][0]
 
         # The source should still be returned; the invalid field is simply skipped
         assert updated is source_with_spec
@@ -299,12 +300,13 @@ class TestUpdateSource:
         """Updating with values identical to current ones does not record changes."""
         source = _make_source(name="Same Name", status="active")
 
-        with patch.object(manager, "get_by_id", return_value=source):
-            with patch.object(manager, "_logger") as mock_logger:
-                updated = await manager.update_source(1, {"name": "Same Name"})
+        with patch.object(
+            manager, "get_by_id", return_value=source
+        ), patch.object(manager, "_logger") as mock_logger:
+            updated = await manager.update_source(1, {"name": "Same Name"})
 
-                # info should NOT be called because no actual changes occurred
-                mock_logger.info.assert_not_called()
+            # info should NOT be called because no actual changes occurred
+            mock_logger.info.assert_not_called()
 
         assert updated.name == "Same Name"
         mock_session.flush.assert_awaited_once()
@@ -315,16 +317,17 @@ class TestUpdateSource:
         """Updating with actual field changes logs the changes."""
         source = _make_source(name="Old Name", status="active")
 
-        with patch.object(manager, "get_by_id", return_value=source):
-            with patch.object(manager, "_logger") as mock_logger:
-                updated = await manager.update_source(
-                    1, {"name": "New Name", "status": "inactive"}
-                )
+        with patch.object(
+            manager, "get_by_id", return_value=source
+        ), patch.object(manager, "_logger") as mock_logger:
+            updated = await manager.update_source(
+                1, {"name": "New Name", "status": "inactive"}
+            )
 
-                # info should be called with change details
-                mock_logger.info.assert_called_once()
-                log_msg = mock_logger.info.call_args[0][0]
-                assert "Updated source" in log_msg
+            # info should be called with change details
+            mock_logger.info.assert_called_once()
+            log_msg = mock_logger.info.call_args[0][0]
+            assert "Updated source" in log_msg
 
         assert updated.name == "New Name"
         assert updated.status == "inactive"
@@ -505,8 +508,10 @@ class TestCalculateAllQualityScores:
     @patch("app.services.source_management.evaluators.InfluenceEvaluator")
     @patch("app.services.source_management.evaluators.OriginalityEvaluator")
     @patch("app.services.source_management.evaluators.AuthorityEvaluator")
+    @patch("app.services.source_management.evaluators.FrequencyEvaluator")
     async def test_calculate_all_quality_scores_success(
         self,
+        mock_frequency_cls: MagicMock,
         mock_authority_cls: MagicMock,
         mock_originality_cls: MagicMock,
         mock_influence_cls: MagicMock,
@@ -542,6 +547,15 @@ class TestCalculateAllQualityScores:
             mock_infl.calculate_influence_score.side_effect = [0.9, 0.4]
             mock_influence_cls.return_value = mock_infl
 
+            mock_freq = AsyncMock()
+
+            async def _fake_update(source, force=False):
+                source.update_frequency = 24.0
+                return source
+
+            mock_freq.update_source_frequency.side_effect = _fake_update
+            mock_frequency_cls.return_value = mock_freq
+
             source1.calculate_quality_score = MagicMock(return_value=0.82)
             source2.calculate_quality_score = MagicMock(return_value=0.52)
 
@@ -555,8 +569,10 @@ class TestCalculateAllQualityScores:
     @patch("app.services.source_management.evaluators.InfluenceEvaluator")
     @patch("app.services.source_management.evaluators.OriginalityEvaluator")
     @patch("app.services.source_management.evaluators.AuthorityEvaluator")
+    @patch("app.services.source_management.evaluators.FrequencyEvaluator")
     async def test_calculate_all_quality_scores_failed_individual_source(
         self,
+        mock_frequency_cls: MagicMock,
         mock_authority_cls: MagicMock,
         mock_originality_cls: MagicMock,
         mock_influence_cls: MagicMock,
@@ -585,6 +601,15 @@ class TestCalculateAllQualityScores:
             mock_infl = AsyncMock()
             mock_infl.calculate_influence_score.return_value = 0.9
             mock_influence_cls.return_value = mock_infl
+
+            mock_freq = AsyncMock()
+
+            async def _fake_update(source, force=False):
+                source.update_frequency = 24.0
+                return source
+
+            mock_freq.update_source_frequency.side_effect = _fake_update
+            mock_frequency_cls.return_value = mock_freq
 
             source_ok.calculate_quality_score = MagicMock(return_value=0.82)
 
@@ -730,11 +755,12 @@ class TestRecordFetchAttempt:
         self, manager: SourceManager, mock_session: AsyncMock
     ) -> None:
         """Recording a fetch for a non-existent source logs warning and returns early."""
-        with patch.object(manager, "get_by_id", return_value=None):
-            with patch.object(manager, "_logger") as mock_logger:
-                await manager.record_fetch_attempt(source_id=999, success=True)
+        with patch.object(
+            manager, "get_by_id", return_value=None
+        ), patch.object(manager, "_logger") as mock_logger:
+            await manager.record_fetch_attempt(source_id=999, success=True)
 
-                mock_logger.warning.assert_called_once()
+            mock_logger.warning.assert_called_once()
 
         # flush should NOT be called since source was not found
         mock_session.flush.assert_not_awaited()
@@ -745,14 +771,15 @@ class TestRecordFetchAttempt:
         """Recording a failed fetch with an error message logs the error."""
         source = _make_source(id=1, consecutive_failures=0, crawl_success_rate=1.0)
 
-        with patch.object(manager, "get_by_id", return_value=source):
-            with patch.object(manager, "_logger") as mock_logger:
-                await manager.record_fetch_attempt(
-                    source_id=1, success=False, error_message="Connection timeout"
-                )
+        with patch.object(
+            manager, "get_by_id", return_value=source
+        ), patch.object(manager, "_logger") as mock_logger:
+            await manager.record_fetch_attempt(
+                source_id=1, success=False, error_message="Connection timeout"
+            )
 
-                mock_logger.debug.assert_called_once()
-                assert "Connection timeout" in mock_logger.debug.call_args[0][0]
+            mock_logger.debug.assert_called_once()
+            assert "Connection timeout" in mock_logger.debug.call_args[0][0]
 
         source.record_crawl_result.assert_called_once_with(False)
         mock_session.flush.assert_awaited_once()

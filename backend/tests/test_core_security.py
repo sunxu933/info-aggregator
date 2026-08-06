@@ -6,7 +6,6 @@ and edge cases like expired tokens and invalid inputs.
 """
 
 from datetime import timedelta
-from unittest.mock import patch
 
 import pytest
 from jose import jwt
@@ -123,7 +122,6 @@ class TestVerifyToken:
 
     def test_verify_token_with_wrong_secret(self) -> None:
         """Test verification with wrong secret key returns None."""
-        token = create_access_token(subject="user")
         # Tamper with token by encoding with different key
         tampered_payload = {"sub": "attacker", "exp": 9999999999}
         tampered_token = jwt.encode(tampered_payload, "wrong-secret", algorithm=settings.algorithm)
@@ -149,39 +147,31 @@ class TestPasswordHashing:
 
     def test_hash_password(self) -> None:
         """Test password hashing produces a hash string."""
-        with patch("app.core.security.pwd_context") as mock_ctx:
-            mock_ctx.hash.return_value = "$2b$12$hashedvalue"
-            hashed = get_password_hash("mypassword")
+        hashed = get_password_hash("mypassword")
 
-            assert isinstance(hashed, str)
-            assert hashed != "mypassword"
-            mock_ctx.hash.assert_called_once_with("mypassword")
+        assert isinstance(hashed, str)
+        assert hashed != "mypassword"
+        assert hashed.startswith("$2b$")
 
     def test_hash_is_bcrypt_format(self) -> None:
         """Test hashed password has bcrypt format."""
-        with patch("app.core.security.pwd_context") as mock_ctx:
-            mock_ctx.hash.return_value = "$2b$12$somerandomhashvalue"
-            hashed = get_password_hash("test123")
+        hashed = get_password_hash("test123")
 
-            assert hashed.startswith("$2b$")
+        assert hashed.startswith("$2b$")
 
     def test_different_passwords_produce_different_hashes(self) -> None:
         """Test that different passwords produce different hashes."""
-        with patch("app.core.security.pwd_context") as mock_ctx:
-            mock_ctx.hash.side_effect = ["$2b$12$hash1", "$2b$12$hash2"]
-            hash1 = get_password_hash("password1")
-            hash2 = get_password_hash("password2")
+        hash1 = get_password_hash("password1")
+        hash2 = get_password_hash("password2")
 
-            assert hash1 != hash2
+        assert hash1 != hash2
 
     def test_same_password_produces_different_hashes(self) -> None:
         """Test that same password produces different hashes (salt)."""
-        with patch("app.core.security.pwd_context") as mock_ctx:
-            mock_ctx.hash.side_effect = ["$2b$12$hash_a", "$2b$12$hash_b"]
-            hash1 = get_password_hash("samepass")
-            hash2 = get_password_hash("samepass")
+        hash1 = get_password_hash("samepass")
+        hash2 = get_password_hash("samepass")
 
-            assert hash1 != hash2
+        assert hash1 != hash2
 
 
 @pytest.mark.unit
@@ -190,40 +180,33 @@ class TestVerifyPassword:
 
     def test_verify_correct_password(self) -> None:
         """Test verification of correct password returns True."""
-        with patch("app.core.security.pwd_context") as mock_ctx:
-            mock_ctx.verify.return_value = True
-            result = verify_password("correctpassword", "hashed")
+        hashed = get_password_hash("correctpassword")
+        result = verify_password("correctpassword", hashed)
 
-            assert result is True
-            mock_ctx.verify.assert_called_once_with("correctpassword", "hashed")
+        assert result is True
 
     def test_verify_wrong_password(self) -> None:
         """Test verification of wrong password returns False."""
-        with patch("app.core.security.pwd_context") as mock_ctx:
-            mock_ctx.verify.return_value = False
-            result = verify_password("wrongpassword", "hashed")
+        hashed = get_password_hash("correctpassword")
+        result = verify_password("wrongpassword", hashed)
 
-            assert result is False
+        assert result is False
 
     def test_verify_empty_password_against_hash(self) -> None:
         """Test verification of empty password against hash returns False."""
-        with patch("app.core.security.pwd_context") as mock_ctx:
-            mock_ctx.verify.return_value = False
-            result = verify_password("", "hashed")
+        hashed = get_password_hash("secret")
+        result = verify_password("", hashed)
 
-            assert result is False
+        assert result is False
 
     def test_verify_password_empty_hash(self) -> None:
         """Test verification against empty hash returns False."""
-        with patch("app.core.security.pwd_context") as mock_ctx:
-            mock_ctx.verify.return_value = False
-            result = verify_password("password", "")
+        result = verify_password("password", "")
 
-            assert result is False
+        assert result is False
 
     def test_verify_password_case_sensitivity(self) -> None:
         """Test password verification is case-sensitive."""
-        with patch("app.core.security.pwd_context") as mock_ctx:
-            mock_ctx.verify.side_effect = [False, True]
-            assert verify_password("casesensitive", "hashed_CaseSensitive") is False
-            assert verify_password("CaseSensitive", "hashed_CaseSensitive") is True
+        hashed = get_password_hash("CaseSensitive")
+        assert verify_password("casesensitive", hashed) is False
+        assert verify_password("CaseSensitive", hashed) is True

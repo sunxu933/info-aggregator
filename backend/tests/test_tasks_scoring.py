@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.article import Article, ProcessingStatus
 from app.models.domain import Domain
 from app.models.scoring_feedback import ScoringFeedback
-
 from app.tasks.scoring_tasks import (
     _aggregate_scores_async,
     _batch_daily_workflow_async,
@@ -205,8 +204,12 @@ class TestStage1ScoringAsync:
 
         article = Article(
             title="AI and Machine Learning Advances",
-            content="This article discusses artificial intelligence and machine learning trends.",
-            excerpt="AI trends overview",
+            content=(
+                "This article discusses artificial intelligence and machine "
+                "learning trends in detail, covering recent research findings, "
+                "industry adoption, and practical implications for businesses."
+            ),
+            excerpt="AI trends overview and industry adoption analysis",
             url="https://example.com/ai-article",
             source_id=source.id,
             domain_id=sample_domain.id,
@@ -239,8 +242,12 @@ class TestStage1ScoringAsync:
 
         article = Article(
             title="Recent AI News",
-            content="Latest news in AI",
-            excerpt="Recent developments",
+            content=(
+                "Latest news in artificial intelligence covering new model "
+                "releases, benchmark results, regulatory updates, and real "
+                "world deployments across multiple industries this week."
+            ),
+            excerpt="Recent developments in AI models and regulation",
             url="https://example.com/news",
             source_id=source.id,
             domain_id=sample_domain.id,
@@ -1454,10 +1461,13 @@ class TestScoringTaskRetryLogic:
         """score_stage1_task retries when retries remain."""
         score_stage1_task.push_request(retries=0)
         try:
-            with patch("app.tasks.scoring_tasks.asyncio.run", side_effect=RuntimeError("boom")), \
-                 patch.object(score_stage1_task, "retry", side_effect=RetryError("retrying")):
-                with pytest.raises(RetryError):
-                    score_stage1_task.__wrapped__(domain_id=1)
+            with patch(
+                "app.tasks.scoring_tasks.asyncio.run",
+                side_effect=RuntimeError("boom"),
+            ), patch.object(
+                score_stage1_task, "retry", side_effect=RetryError("retrying")
+            ), pytest.raises(RetryError):
+                score_stage1_task.__wrapped__(domain_id=1)
         finally:
             score_stage1_task.pop_request()
 
@@ -1475,10 +1485,13 @@ class TestScoringTaskRetryLogic:
         """score_stage2_task retries when retries remain."""
         score_stage2_task.push_request(retries=0)
         try:
-            with patch("app.tasks.scoring_tasks.asyncio.run", side_effect=RuntimeError("boom")), \
-                 patch.object(score_stage2_task, "retry", side_effect=RetryError("retrying")):
-                with pytest.raises(RetryError):
-                    score_stage2_task.__wrapped__(domain_id=1)
+            with patch(
+                "app.tasks.scoring_tasks.asyncio.run",
+                side_effect=RuntimeError("boom"),
+            ), patch.object(
+                score_stage2_task, "retry", side_effect=RetryError("retrying")
+            ), pytest.raises(RetryError):
+                score_stage2_task.__wrapped__(domain_id=1)
         finally:
             score_stage2_task.pop_request()
 

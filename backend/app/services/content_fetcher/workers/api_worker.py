@@ -155,6 +155,9 @@ class APIWorker:
         Returns:
             List of item dictionaries
         """
+        # SSRF guard at the lowest-level API entry point as well.
+        await validate_outbound_url(url)
+
         client = await self._get_client()
 
         # Build request parameters

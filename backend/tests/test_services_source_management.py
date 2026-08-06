@@ -712,14 +712,17 @@ class TestBulkOperations:
 
         # Mock the evaluators to avoid complex dependencies
         with patch(
-            "app.services.source_management.evaluators.authority_evaluator.AuthorityEvaluator"
+            "app.services.source_management.evaluators.AuthorityEvaluator"
         ) as mock_auth_eval, \
         patch(
-            "app.services.source_management.evaluators.originality_evaluator.OriginalityEvaluator"
+            "app.services.source_management.evaluators.OriginalityEvaluator"
         ) as mock_orig_eval, \
         patch(
-            "app.services.source_management.evaluators.influence_evaluator.InfluenceEvaluator"
-        ) as mock_impact_eval:
+            "app.services.source_management.evaluators.InfluenceEvaluator"
+        ) as mock_impact_eval, \
+        patch(
+            "app.services.source_management.evaluators.FrequencyEvaluator"
+        ) as mock_freq_eval:
 
             # Setup mocks
             mock_auth_instance = AsyncMock()
@@ -733,6 +736,15 @@ class TestBulkOperations:
             mock_impact_instance = AsyncMock()
             mock_impact_instance.calculate_influence_score.return_value = 0.9
             mock_impact_eval.return_value = mock_impact_instance
+
+            mock_freq_instance = AsyncMock()
+
+            async def _fake_update(source, force=False):
+                source.update_frequency = 24.0
+                return source
+
+            mock_freq_instance.update_source_frequency.side_effect = _fake_update
+            mock_freq_eval.return_value = mock_freq_instance
 
             stats = await service.bulk_evaluate_domain(domain.id)
 

@@ -4,7 +4,7 @@ Tests for Seed Strategy.
 Covers seed management, whitelist/blacklist, URL validation,
 discovery workflow, and serialization.
 """
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -378,7 +378,8 @@ class TestSeedStrategyDiscover:
 
         result = await strategy.discover(discovered_by_id=42)
 
-        assert result[0]["discovered_by_id"] == 42
+        # P0 #7: discovered_by_id is kept inside discovery_metadata for audit.
+        assert result[0]["discovery_metadata"]["discovered_by_id"] == 42
 
     @pytest.mark.asyncio
     async def test_discover_includes_metadata(self, strategy, mock_session):
@@ -389,8 +390,9 @@ class TestSeedStrategyDiscover:
 
         result = await strategy.discover()
 
-        assert result[0]["suggested_category"] == "technology"
-        assert result[0]["suggested_tags"] == "tech,news"
+        # P0 #7: category goes into discovery_metadata, tags into keywords.
+        assert result[0]["discovery_metadata"]["suggested_category"] == "technology"
+        assert result[0]["keywords"] == {"tags": ["tech", "news"]}
 
 
 class TestSeedStrategyNormalizeUrl:

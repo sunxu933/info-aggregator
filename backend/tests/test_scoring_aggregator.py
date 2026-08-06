@@ -6,12 +6,10 @@ weight normalization, score breakdown, and batch aggregation.
 """
 
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 
 from app.services.scoring.aggregator import ScoreAggregator
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -64,9 +62,17 @@ class TestAggregatorInit:
         s1_sum = aggregator.s1_relevance_w + aggregator.s1_timeliness_w + aggregator.s1_heuristic_w
         assert abs(s1_sum - 1.0) < 0.001
 
-        # Stage 2 weights should sum to 1.0
+        # Stage 2 LLM weights (depth/uniqueness/relevance) sum to 0.75 by
+        # design 6.3; the retained stage-1 dimensions (0.20 + 0.05) complete
+        # the 5-dimension direct sum to 1.0.
         s2_sum = aggregator.s2_depth_w + aggregator.s2_uniqueness_w + aggregator.s2_relevance_w
-        assert abs(s2_sum - 1.0) < 0.001
+        assert abs(s2_sum - 0.75) < 0.001
+        assert abs(
+            s2_sum
+            + aggregator.STAGE2_TIMELINESS_RETENTION
+            + aggregator.STAGE2_HEURISTIC_RETENTION
+            - 1.0
+        ) < 0.001
 
     def test_custom_weights(self) -> None:
         """Test custom weight normalization."""
@@ -88,9 +94,11 @@ class TestAggregatorInit:
         assert ScoreAggregator.STAGE1_RELEVANCE_WEIGHT == 0.40
         assert ScoreAggregator.STAGE1_TIMELINESS_WEIGHT == 0.30
         assert ScoreAggregator.STAGE1_HEURISTIC_WEIGHT == 0.30
-        assert ScoreAggregator.STAGE2_DEPTH_WEIGHT == 0.40
-        assert ScoreAggregator.STAGE2_UNIQUENESS_WEIGHT == 0.35
+        assert ScoreAggregator.STAGE2_DEPTH_WEIGHT == 0.25
+        assert ScoreAggregator.STAGE2_UNIQUENESS_WEIGHT == 0.25
         assert ScoreAggregator.STAGE2_RELEVANCE_WEIGHT == 0.25
+        assert ScoreAggregator.STAGE2_TIMELINESS_RETENTION == 0.20
+        assert ScoreAggregator.STAGE2_HEURISTIC_RETENTION == 0.05
         assert ScoreAggregator.FINAL_STAGE1_WEIGHT == 0.30
         assert ScoreAggregator.FINAL_STAGE2_WEIGHT == 0.70
 
@@ -273,11 +281,11 @@ class TestAggregateStage2:
 
         score = aggregator.aggregate_stage2(article)
 
-        # depth=0.0, uniqueness=0.0, relevance_s2=0.5 (0.0 or fallback -> None -> 0.5)
-        # timeliness=0.5, heuristic=0.5 (same `or` chain behavior)
-        # llm_score = 0.0*0.4 + 0.0*0.35 + 0.5*0.25 = 0.125
-        # stage2 = 0.125*0.75 + 0.5*0.20 + 0.5*0.05 = 0.21875
-        assert abs(score - 0.21875) < 0.01
+        # Design 6.3 five-dimension direct sum:
+        # depth 0.0*0.25 + uniqueness 0.0*0.25 + relevance_s2 0.5*0.25
+        #   + timeliness 0.5*0.20 + heuristic 0.5*0.05
+        # = 0 + 0 + 0.125 + 0.10 + 0.025 = 0.25
+        assert abs(score - 0.25) < 0.01
 
     def test_aggregate_stage2_clamps_to_range(
         self, aggregator: ScoreAggregator

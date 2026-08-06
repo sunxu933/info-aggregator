@@ -15,7 +15,7 @@ Covers:
 """
 
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
@@ -645,15 +645,16 @@ class TestGetSystemConfig:
     """Test GET /api/v1/admin/config."""
 
     async def test_config_returns_settings(self, client: AsyncClient) -> None:
-        """Return system configuration.
-
-        NOTE: The admin config endpoint references settings.ENVIRONMENT,
-        settings.SCORING_PROVIDER, etc. which don't exist on the Settings
-        class (it uses app_env, embedding_provider, etc.). This causes an
-        AttributeError at runtime. The test documents this bug.
-        """
-        with pytest.raises(AttributeError):
-            await client.get("/api/v1/admin/config")
+        """Return system configuration with the real settings object."""
+        response = await client.get("/api/v1/admin/config")
+        assert response.status_code == 200
+        data = response.json()
+        assert "environment" in data
+        assert "debug" in data
+        assert "embedding" in data
+        assert "scoring" in data
+        assert "database" in data
+        assert "redis" in data
 
 
 # ---------------------------------------------------------------------------
@@ -1412,14 +1413,14 @@ class TestGetSystemConfigPatched:
         self, mock_settings, client: AsyncClient
     ) -> None:
         """Return system configuration when settings attributes exist."""
-        mock_settings.ENVIRONMENT = "testing"
-        mock_settings.DEBUG = True
-        mock_settings.EMBEDDING_PROVIDER = "openai"
-        mock_settings.EMBEDDING_MODEL = "text-embedding-3-small"
-        mock_settings.SCORING_PROVIDER = "deepseek"
-        mock_settings.SCORING_DAILY_LIMIT = 1000
-        mock_settings.DB_ECHO = False
-        mock_settings.REDIS_URL = "redis://user:pass@localhost:6379/0"
+        mock_settings.app_env = "testing"
+        mock_settings.debug = True
+        mock_settings.embedding_provider = "openai"
+        mock_settings.openai_embedding_model = "text-embedding-3-small"
+        mock_settings.scoring_provider = "deepseek"
+        mock_settings.scoring_daily_limit = 1000
+        mock_settings.database_echo = False
+        mock_settings.redis_url = "redis://user:pass@localhost:6379/0"
 
         response = await client.get("/api/v1/admin/config")
         assert response.status_code == 200
@@ -1438,14 +1439,14 @@ class TestGetSystemConfigPatched:
         self, mock_settings, client: AsyncClient
     ) -> None:
         """Redis URL is sanitized by removing the auth part before @."""
-        mock_settings.ENVIRONMENT = "production"
-        mock_settings.DEBUG = False
-        mock_settings.EMBEDDING_PROVIDER = "jina"
-        mock_settings.EMBEDDING_MODEL = "default"
-        mock_settings.SCORING_PROVIDER = "openai"
-        mock_settings.SCORING_DAILY_LIMIT = 500
-        mock_settings.DB_ECHO = True
-        mock_settings.REDIS_URL = "redis://admin:secret@redis-host:6379/0"
+        mock_settings.app_env = "production"
+        mock_settings.debug = False
+        mock_settings.embedding_provider = "jina"
+        mock_settings.openai_embedding_model = "default"
+        mock_settings.scoring_provider = "openai"
+        mock_settings.scoring_daily_limit = 500
+        mock_settings.database_echo = True
+        mock_settings.redis_url = "redis://admin:secret@redis-host:6379/0"
 
         response = await client.get("/api/v1/admin/config")
         assert response.status_code == 200
@@ -1459,14 +1460,14 @@ class TestGetSystemConfigPatched:
         self, mock_settings, client: AsyncClient
     ) -> None:
         """Redis URL without auth returns 'configured'."""
-        mock_settings.ENVIRONMENT = "development"
-        mock_settings.DEBUG = True
-        mock_settings.EMBEDDING_PROVIDER = "openai"
-        mock_settings.EMBEDDING_MODEL = "default"
-        mock_settings.SCORING_PROVIDER = "deepseek"
-        mock_settings.SCORING_DAILY_LIMIT = 100
-        mock_settings.DB_ECHO = False
-        mock_settings.REDIS_URL = "redis://localhost:6379/0"
+        mock_settings.app_env = "development"
+        mock_settings.debug = True
+        mock_settings.embedding_provider = "openai"
+        mock_settings.openai_embedding_model = "default"
+        mock_settings.scoring_provider = "deepseek"
+        mock_settings.scoring_daily_limit = 100
+        mock_settings.database_echo = False
+        mock_settings.redis_url = "redis://localhost:6379/0"
 
         response = await client.get("/api/v1/admin/config")
         assert response.status_code == 200
@@ -1479,14 +1480,14 @@ class TestGetSystemConfigPatched:
         self, mock_settings, client: AsyncClient
     ) -> None:
         """When EMBEDDING_MODEL is in settings, getattr returns the value."""
-        mock_settings.ENVIRONMENT = "development"
-        mock_settings.DEBUG = False
-        mock_settings.EMBEDDING_PROVIDER = "openai"
-        mock_settings.EMBEDDING_MODEL = "text-embedding-3-large"
-        mock_settings.SCORING_PROVIDER = "deepseek"
-        mock_settings.SCORING_DAILY_LIMIT = 100
-        mock_settings.DB_ECHO = False
-        mock_settings.REDIS_URL = "redis://localhost:6379/0"
+        mock_settings.app_env = "development"
+        mock_settings.debug = False
+        mock_settings.embedding_provider = "openai"
+        mock_settings.openai_embedding_model = "text-embedding-3-large"
+        mock_settings.scoring_provider = "deepseek"
+        mock_settings.scoring_daily_limit = 100
+        mock_settings.database_echo = False
+        mock_settings.redis_url = "redis://localhost:6379/0"
 
         response = await client.get("/api/v1/admin/config")
         assert response.status_code == 200

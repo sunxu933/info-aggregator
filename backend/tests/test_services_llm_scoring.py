@@ -143,7 +143,12 @@ class TestLLMClientFactory:
         # Ensure no API keys are set in the environment
         import os
         saved_keys = {}
-        for key in ["DEEPSEEK_API_KEY", "KIMI_API_KEY", "GLM_API_KEY"]:
+        for key in [
+            "SCORING_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "KIMI_API_KEY",
+            "GLM_API_KEY",
+        ]:
             if key in os.environ:
                 saved_keys[key] = os.environ.pop(key)
 
@@ -158,23 +163,29 @@ class TestLLMClientFactory:
     def test_create_client_constructor_failure_logs_and_reraises(self) -> None:
         """When the underlying client constructor raises, factory logs and re-raises."""
         from unittest.mock import patch
-        with patch("app.services.llm_scoring.factory.DeepSeekClient", side_effect=RuntimeError("ctor boom")):
-            with pytest.raises(RuntimeError, match="ctor boom"):
-                create_llm_client(LLMProvider.DEEPSEEK, api_key="test-key")
+        with patch(
+            "app.services.llm_scoring.factory.DeepSeekClient",
+            side_effect=RuntimeError("ctor boom"),
+        ), pytest.raises(RuntimeError, match="ctor boom"):
+            create_llm_client(LLMProvider.DEEPSEEK, api_key="test-key")
 
     def test_create_client_kimi_constructor_failure(self) -> None:
         """Kimi client constructor failure is logged and re-raised."""
         from unittest.mock import patch
-        with patch("app.services.llm_scoring.factory.KimiClient", side_effect=RuntimeError("kimi boom")):
-            with pytest.raises(RuntimeError, match="kimi boom"):
-                create_llm_client(LLMProvider.KIMI, api_key="test-key")
+        with patch(
+            "app.services.llm_scoring.factory.KimiClient",
+            side_effect=RuntimeError("kimi boom"),
+        ), pytest.raises(RuntimeError, match="kimi boom"):
+            create_llm_client(LLMProvider.KIMI, api_key="test-key")
 
     def test_create_client_glm_constructor_failure(self) -> None:
         """GLM client constructor failure is logged and re-raised."""
         from unittest.mock import patch
-        with patch("app.services.llm_scoring.factory.GLMClient", side_effect=RuntimeError("glm boom")):
-            with pytest.raises(RuntimeError, match="glm boom"):
-                create_llm_client(LLMProvider.GLM, api_key="test-key")
+        with patch(
+            "app.services.llm_scoring.factory.GLMClient",
+            side_effect=RuntimeError("glm boom"),
+        ), pytest.raises(RuntimeError, match="glm boom"):
+            create_llm_client(LLMProvider.GLM, api_key="test-key")
 
     def test_create_client_from_config(self) -> None:
         """Test creating client from configuration dictionary."""
@@ -1033,7 +1044,6 @@ class TestLLMClientInterface:
     async def test_all_health_check_default_implementation(self) -> None:
         """Test default health_check returns True."""
         # Can't instantiate abstract class, test via a concrete client
-        client = DeepSeekClient(api_key="test-key")
         # The base class default health_check returns True
         # DeepSeekClient overrides this, so we test the base method directly
         from app.services.llm_scoring.base import LLMClient

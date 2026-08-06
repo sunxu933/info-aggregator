@@ -38,6 +38,7 @@ from typing import Any
 from celery import chain
 from sqlalchemy import and_, desc, func, select, update
 
+from app.core.config import settings
 from app.db.base import get_db_context
 from app.models.article import Article, ProcessingStatus
 from app.models.domain import Domain
@@ -854,7 +855,7 @@ async def _score_stage2_async(
         # 创建LLM客户端和批量评分器
         try:
             # TODO: 从配置或领域设置获取LLM提供商
-            llm_client = create_llm_client("deepseek")
+            llm_client = create_llm_client(settings.scoring_provider)
             batch_scorer = BatchScorer(llm_client)
 
             # 执行批量评分

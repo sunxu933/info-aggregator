@@ -5,18 +5,14 @@ Covers source routing, batch fetching, domain processing,
 worker type resolution, and error handling.
 """
 
-import asyncio
-import time
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.source import Source
 from app.services.content_fetcher.fetcher import ContentFetcher
 from app.services.content_fetcher.models import ArticleData, FetchResult, FetchStatus
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -28,6 +24,7 @@ def _make_source(
     url: str = "https://www.example.com",
     rss_url: str | None = None,
     source_type: str = "rss",
+    fetch_strategy: str | None = None,
     domain_id: int = 10,
     is_active: bool = True,
     status: str = "active",
@@ -38,6 +35,7 @@ def _make_source(
         "id", "url", "rss_url", "source_type", "domain_id",
         "is_active", "status", "consecutive_failures",
         "is_healthy", "record_crawl_result", "metadata",
+        "fetch_strategy",  # added 2026-06-27 (fetch_strategy routing)
     ])
     source.id = source_id
     source.url = url
@@ -48,6 +46,8 @@ def _make_source(
     source.status = status
     source.consecutive_failures = consecutive_failures
     source.metadata = {}
+    if fetch_strategy is not None:
+        source.fetch_strategy = fetch_strategy
     source.is_healthy.return_value = (
         is_active and status == "active" and consecutive_failures < 5
     )
@@ -119,9 +119,9 @@ class TestContentFetcherInit:
         fetcher = _make_fetcher()
 
         # Mock worker creation since RSSWorker init signature differs
-        with patch("app.services.content_fetcher.fetcher.RSSWorker") as mock_rss, \
-             patch("app.services.content_fetcher.fetcher.WebWorker") as mock_web, \
-             patch("app.services.content_fetcher.fetcher.APIWorker") as mock_api:
+        with patch("app.services.content_fetcher.fetcher.RSSWorker"), \
+             patch("app.services.content_fetcher.fetcher.WebWorker"), \
+             patch("app.services.content_fetcher.fetcher.APIWorker"):
             workers = fetcher.workers
             assert "rss" in workers
             assert "web" in workers
@@ -154,12 +154,10 @@ class TestContentFetcherInit:
         with patch("app.services.content_fetcher.fetcher.RSSWorker") as mock_rss, \
              patch("app.services.content_fetcher.fetcher.WebWorker") as mock_web, \
              patch("app.services.content_fetcher.fetcher.APIWorker") as mock_api:
-            workers = fetcher.workers
+            _ = fetcher.workers
 
-            mock_rss.assert_called_once_with(
-                parser_service=None,
-                article_parser=fetcher.article_parser,
-            )
+            # RSSWorker's current constructor takes only timeout/retries/UA.
+            mock_rss.assert_called_once_with()
             mock_web.assert_called_once_with(
                 article_parser=fetcher.article_parser,
             )
@@ -197,9 +195,10 @@ class TestGetWorkerType:
         assert fetcher._get_worker_type(source) == "rss"
 
     def test_blog_type_maps_to_rss(self) -> None:
+        """Blog sources without RSS route to the web worker (2026 change)."""
         fetcher = _make_fetcher()
         source = _make_source(source_type="blog")
-        assert fetcher._get_worker_type(source) == "rss"
+        assert fetcher._get_worker_type(source) == "web"
 
     def test_web_type(self) -> None:
         fetcher = _make_fetcher()
@@ -921,36 +920,41 @@ class TestGetEmbeddingService:
 
     def test_returns_service_when_available(self) -> None:
         mock_service = MagicMock(name="EmbeddingServiceInstance")
-        mock_cls = MagicMock(return_value=mock_service)
-        fake_module = MagicMock()
-        fake_module.EmbeddingService = mock_cls
-
-        with patch.dict("sys.modules", {"app.services.llm_scoring.embedding": fake_module}):
+        with patch(
+            "app.services.embedding.factory.get_embedding_service",
+            return_value=mock_service,
+        ) as mock_get:
             fetcher = _make_fetcher()
             result = fetcher._get_embedding_service()
 
-            # Called once during __init__ (for deduplicator) and once explicitly
-            assert mock_cls.call_count >= 1
+            mock_get.assert_called()
             assert result is mock_service
 
     def test_returns_none_when_import_fails(self) -> None:
-        with patch.dict("sys.modules", {"app.services.llm_scoring.embedding": None}):
+        with patch(
+            "app.services.embedding.factory.get_embedding_service",
+            side_effect=Exception("provider unavailable"),
+        ):
             fetcher = _make_fetcher()
             result = fetcher._get_embedding_service()
             assert result is None
 
     def test_embedding_service_passed_to_deduplicator_on_init(self) -> None:
         mock_service = MagicMock(name="EmbeddingServiceInstance")
-        mock_cls = MagicMock(return_value=mock_service)
-        fake_module = MagicMock()
-        fake_module.EmbeddingService = mock_cls
-
-        with patch.dict("sys.modules", {"app.services.llm_scoring.embedding": fake_module}), \
-             patch("app.services.content_fetcher.fetcher.CrossSourceDeduplicator") as mock_dedup_cls:
+        with (
+            patch(
+                "app.services.embedding.factory.get_embedding_service",
+                return_value=mock_service,
+            ),
+            patch("app.services.content_fetcher.fetcher.CrossSourceDeduplicator") as mock_dedup_cls,
+        ):
             mock_dedup_cls.return_value = MagicMock()
             session = AsyncMock(spec=AsyncSession)
             redis = MagicMock()
-            fetcher = ContentFetcher(db_session=session, redis_client=redis)
+            ContentFetcher(db_session=session, redis_client=redis)
+            assert mock_dedup_cls.call_count >= 1
+            _, kwargs = mock_dedup_cls.call_args
+            assert kwargs["embedding_service"] is mock_service
 
             # CrossSourceDeduplicator should have been called with the embedding service
             mock_dedup_cls.assert_called_once_with(
@@ -964,14 +968,13 @@ class TestFetchResultProperties:
 
     def test_article_data_to_dict(self) -> None:
         """ArticleData.to_dict serializes all fields (line 55)."""
-        from datetime import datetime, timezone
         article = ArticleData(
             title="T",
             url="https://example.com/a",
             content="c",
             excerpt="e",
             author="au",
-            published_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            published_at=datetime(2024, 1, 1, tzinfo=UTC),
             source_id=1,
             domain_id=2,
         )

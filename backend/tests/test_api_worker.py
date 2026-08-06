@@ -13,7 +13,6 @@ import pytest
 from app.services.content_fetcher.models import ArticleData
 from app.services.content_fetcher.workers.api_worker import APIWorker
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -21,7 +20,7 @@ from app.services.content_fetcher.workers.api_worker import APIWorker
 
 def _make_source(
     source_id: int = 1,
-    url: str = "https://api.example.com/v1/articles",
+    url: str = "https://example.com/v1/articles",
     source_type: str = "api",
     domain_id: int = 10,
     metadata: dict | None = None,
@@ -301,7 +300,7 @@ class TestFetchApiItems:
 
         with patch.object(worker, "_get_client", return_value=mock_client):
             items = await worker.fetch_api_items(
-                "https://api.example.com",
+                "https://example.com",
                 {"items_path": "data.items"},
             )
 
@@ -323,7 +322,7 @@ class TestFetchApiItems:
 
         with patch.object(worker, "_get_client", return_value=mock_client):
             items = await worker.fetch_api_items(
-                "https://api.example.com",
+                "https://example.com",
                 {},
             )
 
@@ -341,7 +340,7 @@ class TestFetchApiItems:
 
         with patch.object(worker, "_get_client", return_value=mock_client):
             items = await worker.fetch_api_items(
-                "https://api.example.com",
+                "https://example.com",
                 {},
             )
 
@@ -365,7 +364,7 @@ class TestFetchApiItems:
         }
 
         with patch.object(worker, "_get_client", return_value=mock_client):
-            await worker.fetch_api_items("https://api.example.com", config)
+            await worker.fetch_api_items("https://example.com", config)
 
         call_kwargs = mock_client.get.call_args
         headers = call_kwargs.kwargs.get("headers") or call_kwargs[1].get("headers", {})
@@ -391,7 +390,7 @@ class TestFetchApiItems:
         }
 
         with patch.object(worker, "_get_client", return_value=mock_client):
-            await worker.fetch_api_items("https://api.example.com", config)
+            await worker.fetch_api_items("https://example.com", config)
 
         call_kwargs = mock_client.get.call_args
         auth = call_kwargs.kwargs.get("auth") or call_kwargs[1].get("auth")
@@ -413,7 +412,7 @@ class TestFetchApiItems:
         }
 
         with patch.object(worker, "_get_client", return_value=mock_client):
-            await worker.fetch_api_items("https://api.example.com", config)
+            await worker.fetch_api_items("https://example.com", config)
 
         call_kwargs = mock_client.get.call_args
         headers = call_kwargs.kwargs.get("headers") or call_kwargs[1].get("headers", {})
@@ -428,7 +427,7 @@ class TestFetchApiItems:
         mock_client.get = AsyncMock(side_effect=httpx.HTTPError("connection error"))
 
         with patch.object(worker, "_get_client", return_value=mock_client):
-            items = await worker.fetch_api_items("https://api.example.com", {})
+            items = await worker.fetch_api_items("https://example.com", {})
 
         assert items == []
 
@@ -439,7 +438,7 @@ class TestFetchApiItems:
         mock_client.get = AsyncMock(side_effect=ValueError("bad json"))
 
         with patch.object(worker, "_get_client", return_value=mock_client):
-            items = await worker.fetch_api_items("https://api.example.com", {})
+            items = await worker.fetch_api_items("https://example.com", {})
 
         assert items == []
 
@@ -455,7 +454,7 @@ class TestFetchApiItems:
 
         with patch.object(worker, "_get_client", return_value=mock_client):
             items = await worker.fetch_api_items(
-                "https://api.example.com",
+                "https://example.com",
                 {"items_path": "items"},
             )
 
@@ -481,7 +480,7 @@ class TestFetchApiItems:
         }
 
         with patch.object(worker, "_get_client", return_value=mock_client):
-            await worker.fetch_api_items("https://api.example.com", config)
+            await worker.fetch_api_items("https://example.com", config)
 
         call_kwargs = mock_client.get.call_args
         auth = call_kwargs.kwargs.get("auth") or call_kwargs[1].get("auth")

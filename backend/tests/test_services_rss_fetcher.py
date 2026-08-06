@@ -6,7 +6,6 @@ timeout handling, and error cases with mocked HTTP requests.
 """
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import feedparser
@@ -513,9 +512,10 @@ class TestRSSFetcherErrors:
             status="active",
         )
 
-        with patch.object(fetcher, "_parse_feed", side_effect=RuntimeError("Parse error")):
-            with pytest.raises(FetchError, match="RSS fetch failed"):
-                await fetcher.fetch(source)
+        with patch.object(
+            fetcher, "_parse_feed", side_effect=RuntimeError("Parse error")
+        ), pytest.raises(FetchError, match="RSS fetch failed"):
+            await fetcher.fetch(source)
 
     async def test_parse_feed_http_error(self) -> None:
         """Test _parse_feed handles HTTP errors gracefully."""
@@ -566,9 +566,10 @@ class TestRSSFetcherErrors:
             status="active",
         )
 
-        with patch.object(fetcher, "_parse_feed", side_effect=RuntimeError("Unexpected error")):
-            with pytest.raises(FetchError):
-                await fetcher.fetch(source)
+        with patch.object(
+            fetcher, "_parse_feed", side_effect=RuntimeError("Unexpected error")
+        ), pytest.raises(FetchError):
+            await fetcher.fetch(source)
 
 
 @pytest.mark.unit
@@ -617,8 +618,7 @@ class TestRSSFetcherUserAgent:
 
     def test_user_agent_string(self) -> None:
         """Test the fetcher uses a proper user agent."""
-        assert "Info-Aggregator" in RSSFetcher.USER_AGENT
-        assert "+https://" in RSSFetcher.USER_AGENT
+        assert RSSFetcher.USER_AGENT.startswith("Mozilla/5.0")
 
 
 @pytest.mark.unit

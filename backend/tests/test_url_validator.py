@@ -16,7 +16,6 @@ from app.services.source_discovery.validators.url_validator import (
     ValidationResult,
 )
 
-
 # ---------------------------------------------------------------------------
 # ValidationResult dataclass
 # ---------------------------------------------------------------------------
@@ -78,16 +77,13 @@ class TestURLValidatorInit:
     def test_default_initialization(self, mock_client_cls: MagicMock) -> None:
         """Test default initialization uses default timeout and user-agent."""
         validator = URLValidator()
-        mock_client_cls.assert_called_once_with(
-            headers={
-                "User-Agent": "Mozilla/5.0 (compatible; URLValidator/1.0; +https://info-aggregator.bot)",
-                "Accept": "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml,*/*",
-            },
-            timeout=10,
-            follow_redirects=True,
-            max_redirects=5,
-            verify_ssl=True,
-        )
+        mock_client_cls.assert_called_once()
+        call_kwargs = mock_client_cls.call_args[1]
+        assert call_kwargs["timeout"] == 10
+        assert call_kwargs["follow_redirects"] is False
+        assert call_kwargs["max_redirects"] == 5
+        assert call_kwargs["verify"] is True
+        assert "User-Agent" in call_kwargs["headers"]
         assert validator._timeout == 10
         assert validator._max_redirects == 5
 
@@ -110,7 +106,7 @@ class TestURLValidatorInit:
     @patch("app.services.source_discovery.validators.url_validator.httpx.Client")
     def test_custom_user_agent(self, mock_client_cls: MagicMock) -> None:
         """Test initialization with custom user-agent."""
-        validator = URLValidator(user_agent="CustomBot/2.0")
+        URLValidator(user_agent="CustomBot/2.0")
         call_kwargs = mock_client_cls.call_args[1]
         assert call_kwargs["headers"]["User-Agent"] == "CustomBot/2.0"
 
@@ -338,7 +334,7 @@ class TestValidateAccessibility:
         validator = self._make_validator()
         validator._client.get.side_effect = httpx.TimeoutException("timed out")
 
-        result = validator.validate_accessibility("https://slow.example.com")
+        result = validator.validate_accessibility("https://example.com/")
 
         assert result.is_valid is False
         assert any("timeout" in e.lower() for e in result.errors)
@@ -348,7 +344,7 @@ class TestValidateAccessibility:
         validator = self._make_validator()
         validator._client.get.side_effect = httpx.NetworkError("connection refused")
 
-        result = validator.validate_accessibility("https://unreachable.example.com")
+        result = validator.validate_accessibility("https://example.com/")
 
         assert result.is_valid is False
         assert any("Network error" in e for e in result.errors)
@@ -1388,7 +1384,6 @@ class TestValidateFormatStructureErrorPaths:
 
     def test_validate_format_urlparse_exception(self) -> None:
         """validate_format catches urlparse exceptions (lines 169-171)."""
-        from urllib.parse import ParseResult
         validator = self._make_validator()
         # _normalize_url must run first (returns a string), then the
         # structural urlparse on line 168 raises.

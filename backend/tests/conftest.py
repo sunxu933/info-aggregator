@@ -95,7 +95,8 @@ def _patch_models_for_sqlite() -> None:
         """Store UUIDs as VARCHAR(36) on SQLite.
 
         Accepts both str and UUID bind values (JWT subjects are strings while
-        ORM defaults/IDs are UUID objects), so every query style works.
+        ORM defaults/IDs are UUID objects), so every query style works. Result
+        values are returned as UUID objects to match PG ``as_uuid=True``.
         """
 
         impl = String(36)
@@ -105,7 +106,11 @@ def _patch_models_for_sqlite() -> None:
             return str(value) if value is not None else None
 
         def process_result_value(self, value, dialect):
-            return value
+            if value is None:
+                return None
+            from uuid import UUID as _UUID
+
+            return _UUID(value) if isinstance(value, str) else value
 
     for _table_name, table in Base.metadata.tables.items():
         for col in list(table.columns):

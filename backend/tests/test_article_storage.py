@@ -15,7 +15,6 @@ from app.models.article import Article
 from app.services.content_fetcher.models import ArticleData
 from app.services.content_fetcher.storage.article_storage import ArticleStorage
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -213,7 +212,7 @@ class TestBatchStore:
     async def test_batch_store_limits_errors(self) -> None:
         storage = ArticleStorage(db_session=AsyncMock(spec=AsyncSession))
 
-        with patch.object(storage, "store_article", side_effect=Exception("error")):
+        with patch.object(storage, "_create_article", side_effect=Exception("error")):
             articles = [_make_article_data(url=f"https://www.example.com/article/{i}") for i in range(15)]
 
             results = await storage.batch_store(articles)
@@ -409,7 +408,7 @@ class TestUpdateArticle:
         storage = ArticleStorage(db_session=mock_session)
         article_data = _make_article_data()
 
-        result = await storage._update_article(existing, article_data)
+        await storage._update_article(existing, article_data)
 
         # flush should not be called since nothing changed
         mock_session.flush.assert_not_called()
@@ -512,6 +511,7 @@ class TestUpdateProcessingStatus:
 
     @pytest.mark.asyncio
     async def test_updates_status(self) -> None:
+        """update_processing_status applies a valid state transition."""
         article = Article(
             id=1, source_id=1, title="Test", url="https://example.com",
             processing_status="pending", is_duplicate=False, extra_metadata={},
@@ -520,12 +520,13 @@ class TestUpdateProcessingStatus:
         mock_session.flush = AsyncMock()
 
         storage = ArticleStorage(db_session=mock_session)
-        await storage.update_processing_status(article, "completed")
+        await storage.update_processing_status(article, "stage1_completed")
 
-        assert article.processing_status == "completed"
+        assert article.processing_status == "stage1_completed"
 
     @pytest.mark.asyncio
     async def test_updates_status_with_error(self) -> None:
+        """update_processing_status sets status and error_message."""
         article = Article(
             id=1, source_id=1, title="Test", url="https://example.com",
             processing_status="pending", is_duplicate=False, extra_metadata={},
@@ -534,9 +535,11 @@ class TestUpdateProcessingStatus:
         mock_session.flush = AsyncMock()
 
         storage = ArticleStorage(db_session=mock_session)
-        await storage.update_processing_status(article, "failed", error_message="Processing error")
+        await storage.update_processing_status(
+            article, "stage1_completed", error_message="Processing error"
+        )
 
-        assert article.processing_status == "failed"
+        assert article.processing_status == "stage1_completed"
         assert article.error_message == "Processing error"
 
 
@@ -556,8 +559,6 @@ class TestGetSourceStats:
     @pytest.mark.asyncio
     async def test_computes_stats_from_query_result(self) -> None:
         """Test that stats are computed correctly from query row data."""
-        storage = ArticleStorage(db_session=AsyncMock(spec=AsyncSession))
-
         # Simulate what get_source_stats does internally:
         # Build result dict from row data
         row = MagicMock()
@@ -649,12 +650,10 @@ class TestBatchStoreAdditional:
         )
         mock_session = AsyncMock(spec=AsyncSession)
 
-        # First call finds existing, second finds None (new article)
-        find_results = [
-            MagicMock(scalar_one_or_none=MagicMock(return_value=existing_article)),
-            MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-        ]
-        mock_session.execute = AsyncMock(side_effect=find_results)
+        # Bulk lookup returns the existing article; new URL is created.
+        bulk_result = MagicMock()
+        bulk_result.scalars.return_value.all.return_value = [existing_article]
+        mock_session.execute = AsyncMock(return_value=bulk_result)
         mock_session.flush = AsyncMock()
 
         storage = ArticleStorage(db_session=mock_session)
@@ -666,7 +665,8 @@ class TestBatchStoreAdditional:
         results = await storage.batch_store(articles)
 
         assert results["total"] == 2
-        assert results["created"] == 2
+        assert results["created"] == 1
+        assert results["updated"] == 1
         assert results["failed"] == 0
 
     @pytest.mark.asyncio
@@ -674,9 +674,9 @@ class TestBatchStoreAdditional:
         """batch_store tracks error messages and caps at 10."""
         storage = ArticleStorage(db_session=AsyncMock(spec=AsyncSession))
 
-        # Make store_article raise exceptions so batch_store's except block fires
+        # Make _create_article raise exceptions so batch_store's except block fires
         with patch.object(
-            storage, "store_article", side_effect=Exception("DB error")
+            storage, "_create_article", side_effect=Exception("DB error")
         ):
             # 12 articles to exceed the 10-error limit
             articles = [
@@ -695,10 +695,10 @@ class TestBatchStoreAdditional:
 
     @pytest.mark.asyncio
     async def test_batch_store_with_null_result_counts_as_failed(self) -> None:
-        """When store_article returns None, it counts as failed."""
+        """When _create_article returns None, it counts as failed."""
         storage = ArticleStorage(db_session=AsyncMock(spec=AsyncSession))
 
-        with patch.object(storage, "store_article", return_value=None):
+        with patch.object(storage, "_create_article", return_value=None):
             articles = [_make_article_data()]
             results = await storage.batch_store(articles)
 
@@ -846,7 +846,7 @@ class TestUpdateArticleAdditional:
         # Same metadata key as existing - no new keys
         article_data = _make_article_data(metadata={"source_type": "web"})
 
-        result = await storage._update_article(existing, article_data)
+        await storage._update_article(existing, article_data)
 
         mock_session.flush.assert_not_called()
 
@@ -922,10 +922,10 @@ class TestUpdateProcessingStatusAdditional:
 
         storage = ArticleStorage(db_session=mock_session)
         await storage.update_processing_status(
-            article, "failed", error_message="Connection timeout"
+            article, "stage1_completed", error_message="Connection timeout"
         )
 
-        assert article.processing_status == "failed"
+        assert article.processing_status == "stage1_completed"
         assert article.error_message == "Connection timeout"
         assert article.updated_at is not None
 
@@ -940,9 +940,9 @@ class TestUpdateProcessingStatusAdditional:
         mock_session.flush = AsyncMock()
 
         storage = ArticleStorage(db_session=mock_session)
-        await storage.update_processing_status(article, "completed")
+        await storage.update_processing_status(article, "stage1_completed")
 
-        assert article.processing_status == "completed"
+        assert article.processing_status == "stage1_completed"
         assert article.error_message is None
 
 
@@ -1049,8 +1049,8 @@ class TestDetectLanguageAdditional:
 # ---------------------------------------------------------------------------
 
 
-class TestGetSourceStats:
-    """Tests for ArticleStorage.get_source_stats (lines 303-314)."""
+class TestGetSourceStatsCounts:
+    """Additional tests for ArticleStorage.get_source_stats counts."""
 
     @pytest.mark.asyncio
     async def test_get_source_stats_with_counts(self) -> None:

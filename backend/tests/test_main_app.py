@@ -15,7 +15,6 @@ import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -544,7 +543,7 @@ class TestGlobalExceptionHandler:
 
     @pytest.mark.asyncio
     async def test_exception_handler_returns_error_message(self) -> None:
-        """Test that the exception handler includes the error message."""
+        """The handler returns a generic 500 WITHOUT leaking exception detail."""
         from fastapi import Request
 
         mock_settings = _make_mock_settings()
@@ -572,10 +571,10 @@ class TestGlobalExceptionHandler:
 
             body = result.body
             data = json.loads(body)
-            assert "error" in data
             assert data["error"] == "Internal Server Error"
-            assert "message" in data
-            assert "test error detail" in data["message"]
+            # P0 #10b: str(exc) must never reach the client.
+            assert "message" not in data
+            assert b"test error detail" not in body
 
     def test_exception_handler_is_registered(self) -> None:
         """Test that the Exception handler is registered on the app."""
@@ -736,6 +735,7 @@ class TestModuleLevelApp:
 
             # Re-import to get the module-level app with our patches
             import importlib
+
             import app.main
 
             importlib.reload(app.main)
@@ -750,6 +750,7 @@ class TestModuleLevelApp:
              patch("app.main.api_router", MagicMock()):
 
             import importlib
+
             import app.main
 
             importlib.reload(app.main)

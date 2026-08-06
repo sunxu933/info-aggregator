@@ -578,7 +578,7 @@ async def get_system_config(
             "model": settings.openai_embedding_model,
         },
         "scoring": {
-            "provider": settings.embedding_provider,
+            "provider": settings.scoring_provider,
             "daily_limit": settings.scoring_daily_limit,
         },
         "database": {

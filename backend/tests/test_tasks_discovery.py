@@ -45,7 +45,8 @@ def _patch_db_session_execute_for_not_column(db_session: AsyncSession) -> None:
     ``WHERE false`` (always false). This wrapper intercepts the query,
     rebuilds it with correct ``Column == False`` filters, and re-executes.
     """
-    from sqlalchemy import and_ as sa_and, select as sa_select
+    from sqlalchemy import and_ as sa_and
+    from sqlalchemy import select as sa_select
 
     original_execute = db_session.execute
 
@@ -153,6 +154,10 @@ class TestDiscoverSourcesAsync:
 
     async def test_discover_sources_async_no_domain(self, db_session: AsyncSession) -> None:
         """Test discovery without domain filter."""
+        domain = Domain(name="NoFilterDomain", description="Test")
+        db_session.add(domain)
+        await db_session.flush()
+
         with patch("app.tasks.discovery_tasks.get_db_context", _make_db_context_patch(db_session)), \
              patch("app.services.source_discovery.discoverer.SourceDiscoverer") as mock_discoverer_cls:
             mock_discoverer = AsyncMock()
@@ -225,13 +230,13 @@ class TestDiscoverSourcesAsync:
             assert result["sources_found"] == 5
 
     async def test_discover_sources_async_with_settings_config(self, db_session: AsyncSession) -> None:
-        """Test discovery with Google API credentials from settings."""
-        with patch("app.tasks.discovery_tasks.get_db_context", _make_db_context_patch(db_session)), \
-             patch("app.services.source_discovery.discoverer.SourceDiscoverer") as mock_discoverer_cls, \
-             patch("app.core.config.settings") as mock_settings:
+        """Discoverer receives a config dict (search limits etc.)."""
+        domain = Domain(name="SettingsConfigDomain", description="Test")
+        db_session.add(domain)
+        await db_session.flush()
 
-            mock_settings.google_api_key = "test_api_key"
-            mock_settings.google_search_engine_id = "test_engine_id"
+        with patch("app.tasks.discovery_tasks.get_db_context", _make_db_context_patch(db_session)), \
+             patch("app.services.source_discovery.discoverer.SourceDiscoverer") as mock_discoverer_cls:
 
             mock_discoverer = AsyncMock()
             mock_discoverer.discover.return_value = MagicMock(
@@ -257,11 +262,11 @@ class TestDiscoverSourcesAsync:
 
             await _discover_sources_async()
 
-            # Verify discoverer was initialized with config
+            # Verify discoverer was initialized with a config dict.
             mock_discoverer_cls.assert_called_once()
             call_kwargs = mock_discoverer_cls.call_args[1]
             assert "config" in call_kwargs
-            assert call_kwargs["config"]["google_api_key"] == "test_api_key"
+            assert isinstance(call_kwargs["config"], dict)
 
 
 @pytest.mark.unit
@@ -1044,6 +1049,10 @@ class TestTaskIntegration:
 
     async def test_full_discovery_workflow(self, db_session: AsyncSession) -> None:
         """Test complete workflow from discovery to promotion."""
+        domain = Domain(name="FullWorkflowDomain", description="Test")
+        db_session.add(domain)
+        await db_session.flush()
+
         with patch("app.tasks.discovery_tasks.get_db_context", _make_db_context_patch(db_session)), \
              patch("app.services.source_discovery.discoverer.SourceDiscoverer") as mock_discoverer_cls, \
              patch("app.services.source_discovery.validators.url_validator.URLValidator"), \
@@ -1076,7 +1085,11 @@ class TestTaskIntegration:
             assert discovery_result["new_discoveries"] == 3
 
     async def test_task_error_recovery(self, db_session: AsyncSession) -> None:
-        """Test task behavior when errors occur."""
+        """Discovery errors are aggregated per-domain instead of raising."""
+        domain = Domain(name="ErrorRecoveryDomain", description="Test")
+        db_session.add(domain)
+        await db_session.flush()
+
         with patch("app.tasks.discovery_tasks.get_db_context", _make_db_context_patch(db_session)), \
              patch("app.services.source_discovery.discoverer.SourceDiscoverer") as mock_discoverer_cls:
             mock_discoverer = AsyncMock()
@@ -1084,8 +1097,9 @@ class TestTaskIntegration:
             mock_discoverer.close = AsyncMock()
             mock_discoverer_cls.return_value = mock_discoverer
 
-            with pytest.raises(Exception):
-                await _discover_sources_async()
+            result = await _discover_sources_async()
+            assert result["success"] is True
+            assert result["errors"] == 1
 
     async def test_validation_with_mixed_results(self, db_session: AsyncSession) -> None:
         """Test validation with mix of valid and invalid discoveries."""

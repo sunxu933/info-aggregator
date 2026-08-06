@@ -88,6 +88,12 @@ class Settings(BaseSettings):
         default="text-embedding-3-small", description="OpenAI embedding model"
     )
 
+    # Scoring (LLM quality scoring provider)
+    scoring_provider: str = Field(
+        default="deepseek",
+        description="LLM provider for quality scoring (deepseek, glm, kimi)",
+    )
+
     # Content Fetching
     user_agent: str = Field(
         default="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",

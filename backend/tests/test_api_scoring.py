@@ -10,7 +10,6 @@ Tests for scoring-related endpoints including:
 
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
-from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
@@ -838,7 +837,16 @@ async def test_get_user_feedback(db_session: AsyncSession, client: AsyncClient):
     await db_session.flush()
 
     # Create feedback from user (use uuid.UUID object for PG_UUID compatibility)
-    test_user_id = uuid4()
+    from sqlalchemy import select
+
+    from app.models.user import User
+
+    # Only the authenticated test user's own feedback is visible.
+    test_user = await db_session.scalar(
+        select(User).where(User.username == "testuser")
+    )
+    assert test_user is not None
+    test_user_id = test_user.id
     feedback1 = ScoringFeedback(
         article_id=article1.id,
         user_id=test_user_id,
