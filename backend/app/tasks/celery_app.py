@@ -97,7 +97,10 @@ celery_app.conf.update(
     # quickly instead of blocking on long OS-level connect timeouts.
     broker_transport_options={
         "socket_connect_timeout": 2,
-        "socket_timeout": 5,
+        "socket_timeout": 10,
+        # WSL2 localhost forwarding can stall a read for a few seconds;
+        # retry timed-out transport ops instead of failing the channel.
+        "retry_on_timeout": True,
     },
     # Task tracking
     task_track_started=True,

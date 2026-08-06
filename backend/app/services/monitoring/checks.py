@@ -97,19 +97,41 @@ async def check_postgres() -> dict[str, Any]:
         return critical(f"PostgreSQL 不可达: {type(e).__name__}", error=str(e))
 
 
+async def _redis_probe_with_retry(operation, attempts: int = 3, delay: float = 0.6):
+    """Run a fresh Redis probe, retrying transient WSL2 localhost-forwarding
+    failures (Windows error 64: network name no longer available).
+
+    A single failed handshake is not evidence that Redis is down; only a
+    persistent failure should raise a critical alert.
+    """
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            return await operation()
+        except Exception as exc:  # noqa: BLE001 - probe must not crash the monitor
+            last_exc = exc
+            if attempt < attempts - 1:
+                await asyncio.sleep(delay)
+    assert last_exc is not None
+    raise last_exc
+
+
 async def check_redis() -> dict[str, Any]:
     """Probe Redis via PING over the configured broker URL."""
     start = time.monotonic()
     # redis_url is db 0; broker is db 1 but a ping works on any db.
     redis_url = settings.redis_url
     try:
-        client = from_url(redis_url, decode_responses=True)
-        try:
-            pong = await asyncio.wait_for(client.ping(), timeout=10)
-            latency = round((time.monotonic() - start) * 1000, 1)
-            return ok(latency_ms=latency) if pong else critical("Redis PING 未返回 PONG")
-        finally:
-            await client.aclose()
+        async def _ping() -> bool:
+            client = from_url(redis_url, decode_responses=True)
+            try:
+                return bool(await asyncio.wait_for(client.ping(), timeout=10))
+            finally:
+                await client.aclose()
+
+        pong = await _redis_probe_with_retry(_ping)
+        latency = round((time.monotonic() - start) * 1000, 1)
+        return ok(latency_ms=latency) if pong else critical("Redis PING 未返回 PONG")
     except Exception as e:
         return critical(f"Redis 不可达: {type(e).__name__}", error=str(e))
 
@@ -127,16 +149,20 @@ async def check_workers() -> dict[str, Any]:
     inference) via the ``unacked_ts`` field.
     """
     try:
-        client = from_url(settings.celery_broker_url, decode_responses=True)
-        try:
-            unacked_count = await client.zcard("unacked_index")
-            latest_ts = None
-            if unacked_count:
-                top = await client.zrange("unacked_index", -1, -1, withscores=True)
-                if top:
-                    latest_ts = float(top[0][1])
-        finally:
-            await client.aclose()
+        async def _probe() -> tuple[int, float | None]:
+            client = from_url(settings.celery_broker_url, decode_responses=True)
+            try:
+                unacked_count = await client.zcard("unacked_index")
+                latest_ts = None
+                if unacked_count:
+                    top = await client.zrange("unacked_index", -1, -1, withscores=True)
+                    if top:
+                        latest_ts = float(top[0][1])
+                return unacked_count, latest_ts
+            finally:
+                await client.aclose()
+
+        unacked_count, latest_ts = await _redis_probe_with_retry(_probe)
     except Exception as e:
         return critical(f"无法查询 worker 活动: {type(e).__name__}", error=str(e))
 
@@ -273,18 +299,20 @@ async def check_queues(recent_dispatch_ts: float | None = None) -> tuple[dict[st
     """
     queues = ["celery", "fetch", "scoring", "discovery"]
     try:
-        client = from_url(settings.celery_broker_url, decode_responses=True)
-        try:
-            lengths: dict[str, int] = {}
-            total = 0
-            for q in queues:
-                n = await client.llen(q)
-                lengths[q] = n
-                total += n
-            # Recent dispatch: use broker 'unacked_index' score if present, else None.
-            recent = recent_dispatch_ts
-        finally:
-            await client.aclose()
+        async def _probe() -> dict[str, int]:
+            client = from_url(settings.celery_broker_url, decode_responses=True)
+            try:
+                lengths: dict[str, int] = {}
+                for q in queues:
+                    lengths[q] = await client.llen(q)
+                return lengths
+            finally:
+                await client.aclose()
+
+        lengths = await _redis_probe_with_retry(_probe)
+        total = sum(lengths.values())
+        # Recent dispatch: use broker 'unacked_index' score if present, else None.
+        recent = recent_dispatch_ts
     except Exception as e:
         return critical(f"无法读取队列: {type(e).__name__}", error=str(e)), recent_dispatch_ts
 
