@@ -1,153 +1,153 @@
 'use client'
 
-import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import Link from 'next/link'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
+import { useQuery } from '@tanstack/react-query'
+import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { DomainCard } from '@/components/domain-card'
-import { ArticleCard } from '@/components/article-card'
+import { ContentFeed } from '@/components/content-feed'
+import { DomainFilter } from '@/components/domain-filter'
 import apiClient from '@/lib/api'
-import { Globe, Newspaper, Activity, Database, ArrowRight } from 'lucide-react'
+import { TrendingUp } from 'lucide-react'
 
-export default function Home() {
-  const { data: overview, isLoading: overviewLoading, error: overviewError } = useQuery({
-    queryKey: ['overview'],
-    queryFn: () => apiClient.analytics.getOverview(),
-  })
-
-  const { data: domains, isLoading: domainsLoading, isError: domainsIsError, error: domainsError } = useQuery({
-    queryKey: ['domains-home'],
-    queryFn: () => apiClient.domains.list({ limit: 6 }),
-  })
-
-  const { data: top20Data, isLoading: top20Loading } = useQuery({
-    queryKey: ['home-top20'],
+function Top20Sidebar({ domainId }: { domainId: number | null }) {
+  const { data: top20 } = useQuery({
+    queryKey: ['home-top20', domainId],
     queryFn: () => {
-      if (domains?.items?.length > 0) {
-        // 使用最近有数据的日期，或者不传日期（后端会返回最近的文章）
-        return apiClient.articles.getTop20(domains.items[0].id)
+      if (domainId) {
+        return apiClient.articles.getTop20(domainId)
       }
-      return null
+      return apiClient.articles.getTop20()
     },
-    enabled: !!domains?.items?.length,
   })
 
-  const statCards = [
-    {
-      title: '领域数',
-      value: overview?.stats?.total_domains ?? '-',
-      icon: Globe,
-      color: 'text-blue-600',
-    },
-    {
-      title: '活跃信源',
-      value: overview?.stats?.total_sources ?? '-',
-      icon: Database,
-      color: 'text-green-600',
-    },
-    {
-      title: '今日文章',
-      value: overview?.stats?.articles_last_24h ?? '-',
-      icon: Newspaper,
-      color: 'text-orange-600',
-    },
-    {
-      title: '系统状态',
-      value: overviewError ? '异常' : '正常',
-      icon: Activity,
-      color: overviewError ? 'text-red-600' : 'text-emerald-600',
-    },
-  ]
+  const items = top20?.items ?? []
 
   return (
-    <div className="space-y-8">
-      {/* 概览统计卡片 */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        {statCards.map((stat) => (
-          <Card key={stat.title}>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">
-                {stat.title}
-              </CardTitle>
-              <stat.icon className={`h-4 w-4 ${stat.color}`} />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">{overviewLoading ? '...' : stat.value}</div>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-
-      {/* 领域快速入口 */}
-      <div>
-        <div className="flex justify-between items-center mb-4">
-          <h2 className="text-xl font-semibold">领域概览</h2>
-          <Link href="/domains">
-            <Button variant="outline" size="sm">
-              查看全部 <ArrowRight className="h-4 w-4 ml-1" />
-            </Button>
+    <Card>
+      <CardContent className="p-5">
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className="font-semibold">今日 Top20</h3>
+          <Link href="/articles/daily" className="text-xs text-primary hover:underline">
+            完整列表 →
           </Link>
         </div>
-        {domainsLoading ? (
-          <div className="text-muted-foreground py-8 text-center">加载中...</div>
-        ) : domainsIsError ? (
-          <Card>
-            <CardContent className="py-8 text-center">
-              <p className="text-red-500 mb-2">加载领域数据失败</p>
-              <p className="text-sm text-muted-foreground">{domainsError.message}</p>
-            </CardContent>
-          </Card>
-        ) : !domains?.items?.length ? (
-          <Card>
-            <CardContent className="py-8 text-center">
-              <p className="text-muted-foreground mb-2">暂无领域</p>
-              <Link href="/domains">
-                <Button size="sm">创建第一个领域</Button>
-              </Link>
-            </CardContent>
-          </Card>
+        {items.length === 0 ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">暂无 Top20 文章</p>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {domains.items.map((domain: any) => (
-              <DomainCard key={domain.id} domain={domain} />
+          <ol className="space-y-3">
+            {items.slice(0, 5).map((article: any, index: number) => (
+              <li key={article.article_id ?? article.id} className="flex gap-2.5">
+                <span
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                    index < 3 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+                  }`}
+                >
+                  {index + 1}
+                </span>
+                <div className="min-w-0">
+                  <a
+                    href={article.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="line-clamp-2 text-sm font-medium hover:text-primary"
+                  >
+                    {article.title}
+                  </a>
+                  <div className="mt-0.5 text-xs text-muted-foreground">
+                    {article.source_name ?? '未知来源'}
+                    {(article.final_score ?? article.final_rank_score) != null && (
+                      <span className="ml-1 text-green-600">
+                        {(article.final_score ?? article.final_rank_score).toFixed(2)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </li>
             ))}
-          </div>
+          </ol>
         )}
-      </div>
+      </CardContent>
+    </Card>
+  )
+}
 
-      {/* 今日Top20 概览 */}
-      <div>
-        <div className="flex justify-between items-center mb-4">
-          <h2 className="text-xl font-semibold">今日 Top20 概览</h2>
-          {domains?.items?.length > 0 && (
-            <Link href={`/articles/daily`}>
-              <Button variant="outline" size="sm">
-                查看完整列表 <ArrowRight className="h-4 w-4 ml-1" />
-              </Button>
-            </Link>
-          )}
+function TrendingSidebar({ domainId }: { domainId: number | null }) {
+  const { data: trending } = useQuery({
+    queryKey: ['home-trending', domainId],
+    queryFn: () =>
+      apiClient.content.getTrending({
+        ...(domainId ? { domain_id: domainId } : {}),
+        hours: 24,
+        limit: 10,
+      }),
+  })
+
+  const items = trending?.items ?? []
+
+  return (
+    <Card>
+      <CardContent className="p-5">
+        <div className="mb-3 flex items-center gap-2 font-semibold">
+          <TrendingUp className="h-4 w-4 text-primary" />
+          24小时趋势
         </div>
-        {top20Loading ? (
-          <div className="text-muted-foreground py-8 text-center">加载中...</div>
-        ) : !top20Data?.items?.length ? (
-          <Card>
-            <CardContent className="py-8 text-center">
-              <p className="text-muted-foreground mb-2">暂无 Top20 文章</p>
-              <p className="text-sm text-muted-foreground">等待文章采集和评分完成</p>
-            </CardContent>
-          </Card>
+        {items.length === 0 ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">暂无趋势数据</p>
         ) : (
-          <div className="space-y-3">
-            {top20Data.items.slice(0, 5).map((article: any, index: number) => (
-              <ArticleCard
-                key={article.article_id || article.id}
-                article={{ ...article, daily_rank: index + 1 }}
-                showRank={true}
-              />
+          <ol className="space-y-2.5">
+            {items.slice(0, 5).map((article: any) => (
+              <li key={article.id ?? article.article_id}>
+                <a
+                  href={article.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="line-clamp-2 text-sm hover:text-primary"
+                >
+                  {article.title}
+                </a>
+                <div className="text-xs text-muted-foreground">
+                  {article.source_name ?? '未知来源'}
+                </div>
+              </li>
             ))}
-          </div>
+          </ol>
         )}
+      </CardContent>
+    </Card>
+  )
+}
+
+export default function Home() {
+  const [domainId, setDomainId] = useState<number | null>(null)
+
+  const { data: domains } = useQuery({
+    queryKey: ['home-domains'],
+    queryFn: () => apiClient.domains.list({ limit: 50 }),
+  })
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-4 md:flex-row">
+        <div className="min-w-0 flex-1">
+          <div className="mb-4">
+            <h1 className="text-2xl font-bold">内容流</h1>
+            <p className="text-sm text-muted-foreground">为你精选的高质量信息，按评分排序</p>
+          </div>
+          <div className="mb-4">
+            <DomainFilter
+              domains={(domains?.items ?? []).map((d: any) => ({ id: d.id, name: d.name }))}
+              value={domainId}
+              onChange={setDomainId}
+            />
+          </div>
+          <ContentFeed domainId={domainId} resetKey={domainId == null ? 'all' : `d${domainId}`} />
+        </div>
+
+        <aside className="w-full shrink-0 space-y-4 md:w-80">
+          <Top20Sidebar domainId={domainId} />
+          <TrendingSidebar domainId={domainId} />
+        </aside>
       </div>
     </div>
   )

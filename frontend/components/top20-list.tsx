@@ -1,9 +1,10 @@
 'use client'
 
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { ArticleCard } from './article-card'
 import { Card, CardContent } from '@/components/ui/card'
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw, MessageSquarePlus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { FeedbackForm } from './feedback-form'
 import { useToast } from '@/components/ui/use-toast'
@@ -75,44 +76,82 @@ export function Top20List({ domainId, date }: Top20ListProps) {
       </div>
 
       {top20.items.map((article: any, index: number) => (
-        <div key={article.article_id || article.id} className="space-y-2">
-          <ArticleCard
-            article={{ ...article, daily_rank: index + 1 }}
-            showRank={true}
-          />
-          <div className="pl-14">
-            <FeedbackForm
-              articleId={article.article_id || article.id}
-              onSubmit={async (feedback) => {
-                const id = article.article_id || article.id
-                try {
-                  const res = await apiClient.feedback.submit({
-                    article_id: id,
-                    relevance_score: feedback.relevance_score,
-                    quality_score: feedback.relevance_score,
-                    notes: feedback.notes,
-                  })
-                  toast({ title: '反馈已提交', description: '感谢您的评分！' })
-
-                  // 负反馈:后端已隐藏该文章 → 失效 Top20 查询触发重排(原 #21 补位)
-                  if (res.hidden_from_top20) {
-                    await queryClient.invalidateQueries({
-                      queryKey: ['top20', domainId, date],
-                    })
-                  }
-                } catch (err: any) {
-                  toast({
-                    title: '提交失败',
-                    description: err?.message || '请稍后重试',
-                    variant: 'destructive',
-                  })
-                  throw err
-                }
-              }}
-            />
-          </div>
-        </div>
+        <Top20Item
+          key={article.article_id || article.id}
+          article={article}
+          index={index}
+          domainId={domainId}
+          date={date}
+          queryClient={queryClient}
+          toast={toast}
+        />
       ))}
+    </div>
+  )
+}
+
+function Top20Item({
+  article,
+  index,
+  domainId,
+  date,
+  queryClient,
+  toast,
+}: {
+  article: any
+  index: number
+  domainId: number
+  date?: string
+  queryClient: QueryClient
+  toast: (opts: any) => void
+}) {
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
+
+  return (
+    <div className="space-y-2">
+      <ArticleCard
+        article={{ ...article, daily_rank: index + 1 }}
+        showRank={true}
+        actions={
+          <Button variant="ghost" size="sm" onClick={() => setFeedbackOpen((v) => !v)}>
+            <MessageSquarePlus className="mr-1 h-3.5 w-3.5" />
+            反馈
+          </Button>
+        }
+      />
+      {feedbackOpen && (
+        <div className="pl-14">
+          <FeedbackForm
+            articleId={article.article_id || article.id}
+            onSubmit={async (feedback) => {
+              const id = article.article_id || article.id
+              try {
+                const res = await apiClient.feedback.submit({
+                  article_id: id,
+                  relevance_score: feedback.relevance_score,
+                  quality_score: feedback.relevance_score,
+                  notes: feedback.notes,
+                })
+                toast({ title: '反馈已提交', description: '感谢您的评分！' })
+
+                // 负反馈:后端已隐藏该文章 → 失效 Top20 查询触发重排(原 #21 补位)
+                if (res.hidden_from_top20) {
+                  await queryClient.invalidateQueries({
+                    queryKey: ['top20', domainId, date],
+                  })
+                }
+              } catch (err: any) {
+                toast({
+                  title: '提交失败',
+                  description: err?.message || '请稍后重试',
+                  variant: 'destructive',
+                })
+                throw err
+              }
+            }}
+          />
+        </div>
+      )}
     </div>
   )
 }

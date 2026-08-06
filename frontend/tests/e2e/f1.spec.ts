@@ -1,132 +1,128 @@
 import { test, expect, type Page } from '@playwright/test'
+import { mockApi, seedAuth } from './helpers'
 
 /**
- * F1 — Home page renders and navigates
- * Route: /
- *
- * The home page (frontend/app/page.tsx) is a pure Server Component that renders
- * an <h1>Info Aggregator</h1> and a subtitle. It performs no API calls and has
- * no data-testid attributes, so assertions target the visible text content and
- * the document metadata set by the root layout (frontend/app/layout.tsx).
- *
- * Navigation is verified by following a programmatic goto into /dashboard
- * (which DOES fetch analytics/overview). That fetch is intercepted via
- * page.route() so the spec runs without a live backend.
+ * F1 — 内容流首页 (/)
+ * 新首页 = 阅读内容流：领域 chips + 文章流 + 右侧 Top20/趋势栏。
  */
 
-const API_BASE = 'http://localhost:8000/api/v1'
-
-/**
- * Intercept the backend API calls that downstream pages issue against the
- * hardcoded http://localhost:8000/api/v1 base. The home page itself issues no
- * requests; this guard exists so any navigation target (e.g. /dashboard) renders
- * deterministically without a live backend or network.
- */
-async function mockBackendApi(page: Page) {
-  await page.route(`${API_BASE}/**`, async (route) => {
-    const url = route.request().url()
-
-    if (url.includes('/analytics/overview')) {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          total_domains: 3,
-          total_sources: 12,
-          today_articles: 7,
-        }),
-      })
-      return
-    }
-
-    // Any other API path: return an empty 200 envelope so pages that read
-    // .items degrade gracefully rather than erroring.
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ items: [], total: 0 }),
-    })
-  })
+const DOMAINS = {
+  items: [
+    { id: 1, name: '房产科技 PropTech' },
+    { id: 2, name: 'AI企业应用' },
+  ],
+  total: 2,
 }
 
-test.describe('F1 — Home page renders and navigates', () => {
-  test('renders the home heading and subtitle', async ({ page }) => {
-    await mockBackendApi(page)
-    await page.goto('/')
+const FEED_ITEMS = {
+  total: 2,
+  skip: 0,
+  limit: 20,
+  items: [
+    {
+      id: 101,
+      title: 'AI 企业应用新趋势',
+      url: 'https://example.com/1',
+      excerpt: '企业级 AI 应用正从单点工具走向端到端流程自动化。',
+      source_name: '量子位',
+      published_at: '2026-08-06T08:30:00+08:00',
+      final_rank_score: 0.92,
+    },
+    {
+      id: 102,
+      title: '智能家居安全漏洞报告',
+      url: 'https://example.com/2',
+      excerpt: '主流智能家居设备固件更新率仍处于较低水平。',
+      source_name: 'TechCrunch AI',
+      published_at: '2026-08-06T07:45:00+08:00',
+      final_rank_score: 0.88,
+    },
+  ],
+}
 
-    // Primary heading and subtitle text from frontend/app/page.tsx.
-    await expect(page.getByRole('heading', { name: 'Info Aggregator', exact: true })).toBeVisible()
-    await expect(page.getByText('Information aggregation platform')).toBeVisible()
+const TOP20 = {
+  domain_id: null,
+  domain_name: 'All Domains',
+  score_date: '2026-08-06',
+  total_articles: 20,
+  generated_at: '2026-08-06T09:00:00+08:00',
+  items: [
+    {
+      rank: 1,
+      article_id: 101,
+      title: 'AI 企业应用新趋势',
+      url: 'https://example.com/1',
+      source_name: '量子位',
+      published_at: '2026-08-06T08:30:00+08:00',
+      final_score: 0.92,
+      percentile: 0.99,
+      excerpt: '',
+    },
+  ],
+}
+
+const TRENDING = {
+  hours: 24,
+  cutoff_time: '2026-08-05T09:00:00+08:00',
+  total_items: 1,
+  items: [
+    {
+      id: 101,
+      title: 'AI 企业应用新趋势',
+      url: 'https://example.com/1',
+      source_name: '量子位',
+      final_rank_score: 0.92,
+    },
+  ],
+}
+
+async function mockHome(page: Page) {
+  await mockApi(page, [
+    { method: 'GET', matcher: '/domains/', response: DOMAINS },
+    { method: 'GET', matcher: '/content/items', response: FEED_ITEMS },
+    { method: 'GET', matcher: '/articles/top20', response: TOP20 },
+    { method: 'GET', matcher: '/content/trending', response: TRENDING },
+  ])
+}
+
+test.describe('F1 — 内容流首页', () => {
+  test.beforeEach(async ({ page }) => {
+    await seedAuth(page)
+    await mockHome(page)
   })
 
-  test('exposes the expected document language and metadata title', async ({ page }) => {
-    await mockBackendApi(page)
+  test('渲染导航与页面标题', async ({ page }) => {
     await page.goto('/')
-
-    // Layout sets <html lang="zh-CN"> and the metadata.title.
-    await expect(page).toHaveURL('/')
-    expect(await page.evaluate(() => document.documentElement.lang)).toBe('zh-CN')
-    await expect(page).toHaveTitle('Info Aggregator - 智能信息聚合平台')
+    await expect(page.getByRole('heading', { name: '内容流' })).toBeVisible()
+    await expect(page.getByRole('link', { name: '每日Top20' })).toBeVisible()
+    await expect(page.getByRole('link', { name: '搜索' })).toBeVisible()
+    await expect(page.getByRole('link', { name: '设置' })).toBeVisible()
   })
 
-  test('does not issue any API requests on initial home render', async ({ page }) => {
-    const apiRequests: string[] = []
-    page.on('request', (request) => {
-      if (request.url().includes(API_BASE)) {
-        apiRequests.push(request.url())
-      }
-    })
-
-    await mockBackendApi(page)
+  test('渲染领域 chips 与文章流卡片', async ({ page }) => {
     await page.goto('/')
-    await expect(page.getByRole('heading', { name: 'Info Aggregator' })).toBeVisible()
-
-    // Home is a server component with no data fetching.
-    expect(apiRequests).toEqual([])
+    await expect(page.getByRole('button', { name: '全部领域' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'AI企业应用' })).toBeVisible()
+    await expect(page.getByText('AI 企业应用新趋势').first()).toBeVisible()
+    await expect(page.getByText('智能家居安全漏洞报告').first()).toBeVisible()
+    await expect(page.getByText('来源: 量子位').first()).toBeVisible()
   })
 
-  test('navigates to /dashboard and renders mocked overview stats', async ({ page }) => {
-    await mockBackendApi(page)
+  test('右侧栏展示今日 Top20 与趋势', async ({ page }) => {
     await page.goto('/')
-
-    // Home is the starting point; from here we navigate to the dashboard.
-    await page.goto('/dashboard')
-
-    // Dashboard heading + subtitle (frontend/app/dashboard/page.tsx).
-    await expect(page.getByRole('heading', { name: '仪表板' })).toBeVisible()
-    await expect(page.getByText('系统概览和运行状态')).toBeVisible()
-
-    // Stats driven by the mocked /analytics/overview payload.
-    await expect(page.getByText('总领域数')).toBeVisible()
-    await expect(page.getByText('活跃信源')).toBeVisible()
-    await expect(page.getByText('今日文章')).toBeVisible()
-    // '运行状态' appears in CardTitle (a heading), subtitle text, and
-    // description — use the heading role to avoid strict-mode violation.
-    await expect(page.getByRole('heading', { name: '运行状态' })).toBeVisible()
-
-    // The mocked total_sources (12) should render as a stat value.
-    await expect(page.locator('text=12')).toBeVisible()
+    await expect(page.getByText('今日 Top20')).toBeVisible()
+    await expect(page.getByText('24小时趋势')).toBeVisible()
+    await expect(page.getByText('AI 企业应用新趋势').nth(1)).toBeVisible()
   })
 
-  test('falls back to default stat values when the overview API errors', async ({ page }) => {
-    // Edge case: overview endpoint fails -> queryFn swallows and returns null,
-    // so the dashboard falls back to total_domains=1 and 0 for the rest.
-    await page.route(`${API_BASE}/analytics/overview`, (route) =>
-      route.fulfill({ status: 500, contentType: 'application/json', body: '{"detail":"boom"}' }),
-    )
-    await page.route(`${API_BASE}/**`, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ items: [], total: 0 }),
-      }),
-    )
-
-    await page.goto('/dashboard')
-    await expect(page.getByRole('heading', { name: '仪表板' })).toBeVisible()
-    // total_domains defaults to 1 when overview is null.
-    await expect(page.locator('text=总领域数')).toBeVisible()
-    // Hardcoded "运行状态" value is always "正常".
-    await expect(page.getByText('正常')).toBeVisible()
+  test('文章流为空时显示空态', async ({ page }) => {
+    await mockApi(page, [
+      { method: 'GET', matcher: '/domains/', response: DOMAINS },
+      { method: 'GET', matcher: '/content/items', response: { total: 0, skip: 0, limit: 20, items: [] } },
+      { method: 'GET', matcher: '/articles/top20', response: { ...TOP20, items: [] } },
+      { method: 'GET', matcher: '/content/trending', response: { ...TRENDING, items: [] } },
+    ])
+    await page.goto('/')
+    await expect(page.getByText('暂无内容')).toBeVisible()
   })
 })

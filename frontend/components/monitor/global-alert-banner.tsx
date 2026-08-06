@@ -22,8 +22,8 @@ export function GlobalAlertBanner() {
     retry: 1,
   })
 
-  // Hide on login/register and on the monitor page itself (it has its own UI).
-  if (pathname === '/login' || pathname === '/register' || pathname === '/monitor') {
+  // Hide on login/register and inside settings (monitor section has its own UI).
+  if (pathname === '/login' || pathname === '/register' || pathname.startsWith('/settings')) {
     return null
   }
 
@@ -36,7 +36,7 @@ export function GlobalAlertBanner() {
 
   return (
     <Link
-      href="/dashboard"
+      href="/settings?tab=monitor"
       className={cn(
         'block w-full text-white text-sm px-4 py-2 flex items-center justify-center gap-2 hover:opacity-90 transition-opacity',
         bg

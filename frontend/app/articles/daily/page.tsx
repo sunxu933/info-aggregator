@@ -1,98 +1,87 @@
 'use client'
 
-import { useQuery } from '@tanstack/react-query'
-import { useSearchParams } from 'next/navigation'
+import { Suspense } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Top20List } from '@/components/top20-list'
+import { DateSwitcher } from '@/components/date-switcher'
+import { DomainFilter } from '@/components/domain-filter'
 import apiClient from '@/lib/api'
 import { ArrowLeft, Calendar } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 
-export default function DailyTop20Page() {
+function DailyTop20Inner() {
+  const router = useRouter()
   const searchParams = useSearchParams()
   const domainIdParam = searchParams.get('domainId')
   const date = searchParams.get('date') || new Date().toISOString().split('T')[0]
 
-  // 先加载领域列表，获取默认 domainId
-  const { data: domains, isLoading: domainsLoading, isError: domainsError, error: domainsErr } = useQuery({
+  const { data: domains } = useQuery({
     queryKey: ['domains-daily'],
-    queryFn: () => apiClient.domains.list({ limit: 10, status: 'active' }),
+    queryFn: () => apiClient.domains.list({ limit: 50, status: 'active' }),
   })
 
-  // 确定当前 domainId：优先使用 URL 参数，否则取第一个活跃领域
-  const domainId = domainIdParam
-    ? parseInt(domainIdParam)
-    : domains?.items?.length > 0
-      ? domains.items[0].id
-      : null
-
+  const domainId = domainIdParam ? parseInt(domainIdParam) : domains?.items?.[0]?.id ?? null
   const currentDomain = domains?.items?.find((d: any) => d.id === domainId)
+
+  function navigate(domainIdValue: number | null, dateValue: string) {
+    const params = new URLSearchParams()
+    if (domainIdValue != null) params.set('domainId', String(domainIdValue))
+    if (dateValue) params.set('date', dateValue)
+    router.push(`/articles/daily${params.toString() ? `?${params.toString()}` : ''}`)
+  }
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
-          <Link href="/domains">
-            <Button variant="ghost" size="icon">
+          <Link href="/">
+            <Button variant="ghost" size="icon" aria-label="返回内容流">
               <ArrowLeft className="h-4 w-4" />
             </Button>
           </Link>
           <div>
-            <h1 className="text-3xl font-bold">每日Top20文章</h1>
-            <div className="flex items-center gap-2 text-muted-foreground">
+            <h1 className="text-2xl font-bold">每日Top20文章</h1>
+            <div className="flex items-center gap-2 text-muted-foreground text-sm">
               <Calendar className="h-4 w-4" />
               <span>{date}</span>
-              {currentDomain && (
-                <span>· {currentDomain.name}</span>
-              )}
+              {currentDomain && <span>· {currentDomain.name}</span>}
             </div>
           </div>
         </div>
+        <DateSwitcher value={date} onChange={(d) => navigate(domainId, d)} />
       </div>
 
-      {/* 领域选择器 */}
       {domains?.items?.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {domains.items.map((domain: any) => (
-            <Link key={domain.id} href={`/articles/daily?domainId=${domain.id}&date=${date}`}>
-              <Button
-                variant={domain.id === domainId ? 'default' : 'outline'}
-                size="sm"
-              >
-                {domain.name}
-              </Button>
-            </Link>
-          ))}
-        </div>
+        <DomainFilter
+          domains={(domains.items as any[]).map((d: any) => ({ id: d.id, name: d.name }))}
+          value={domainId}
+          onChange={(id) => navigate(id, date)}
+        />
       )}
 
-      {/* 加载领域列表失败 */}
-      {domainsError && (
-        <Card className="border-red-200 bg-red-50">
-          <CardContent className="py-4">
-            <p className="text-red-600 font-medium">加载领域数据失败</p>
-            <p className="text-sm text-red-500 mt-1">{domainsErr?.message}</p>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* 没有活跃领域 */}
-      {!domainsLoading && !domainsError && !domains?.items?.length && (
+      {!domains?.items?.length && (
         <Card>
           <CardContent className="py-12 text-center">
             <p className="text-muted-foreground mb-2">暂无活跃领域</p>
-            <Link href="/domains">
+            <Link href="/settings?tab=domains">
               <Button size="sm">创建领域</Button>
             </Link>
           </CardContent>
         </Card>
       )}
 
-      {/* Top20 列表 */}
-      {domainId && (
-        <Top20List domainId={domainId} date={date} />
-      )}
+      {domainId != null && <Top20List domainId={domainId} date={date} />}
     </div>
+  )
+}
+
+export default function DailyTop20Page() {
+  return (
+    <Suspense fallback={<div className="py-20 text-center text-muted-foreground">加载中...</div>}>
+      <DailyTop20Inner />
+    </Suspense>
   )
 }

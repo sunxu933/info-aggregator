@@ -1,181 +1,64 @@
-import { expect, test } from '@playwright/test'
-import { mockApi } from './helpers'
+import { test, expect, type Page } from '@playwright/test'
+import { mockApi, seedAuth } from './helpers'
 
 /**
- * F3 — Daily articles list renders
- *
- * Route: /articles/daily
- * Source: frontend/app/articles/daily/page.tsx
- *
- * The page hardcodes domainId='1' and falls back to today's date
- * (YYYY-MM-DD). It then issues:
- *   GET http://localhost:8000/api/v1/articles/top20/1?date={YYYY-MM-DD}
- * and renders a ranked list of articles from `top20.items`.
- *
- * States under test:
- *   1. Loading state ("加载中...").
- *   2. Happy path — multiple ranked articles with source/score/summary.
- *   3. Empty state — items missing or empty ("暂无Top20文章").
- *   4. Error state — non-ok response (queryFn throws → React Query keeps
- *      top20=undefined, isLoading=false, so `!top20?.items` is true and the
- *      empty-state card "暂无Top20文章" is rendered; header persists).
+ * F3 — 搜索页 (/search)
  */
 
-const TOP20_ENDPOINT = '/articles/top20/1'
-
-function todayDate(): string {
-  return new Date().toISOString().split('T')[0]
+const DOMAINS = {
+  items: [{ id: 1, name: '房产科技 PropTech' }],
+  total: 1,
 }
 
-// Matches backend Top20Item schema (backend/app/schemas/article.py):
-// rank, article_id, title, url, source_name, published_at, final_score,
-// percentile, excerpt. The page also reads depth_score / uniqueness_score /
-// content_summary, but the backend Top20Item schema NEVER includes them, so
-// those badges/summary are dead code against real data and are intentionally
-// omitted from this fixture.
-function sampleItem(overrides: Partial<Record<string, unknown>> = {}) {
-  return {
-    rank: 1,
-    article_id: 1,
-    id: 1,
-    title: 'PropTech 行业深度报告',
-    url: 'https://example.com/article-1',
-    source_name: '示例信源',
-    published_at: '2026-06-17T08:30:00Z',
-    final_score: 0.92,
-    percentile: 99.5,
-    excerpt: '本文深入分析了 PropTech 领域的最新趋势。',
-    ...overrides,
-  }
+const RESULTS = {
+  total: 1,
+  skip: 0,
+  limit: 50,
+  items: [
+    {
+      id: 301,
+      title: '大模型推理成本下降的新路径',
+      url: 'https://example.com/cost',
+      excerpt: '量化与蒸馏成为生产环境最实用的两条路径。',
+      source_name: 'AWS Blog',
+      published_at: '2026-08-04T08:00:00+08:00',
+      final_rank_score: 0.82,
+    },
+  ],
 }
 
-test.describe('F3 — Daily articles list (/articles/daily)', () => {
-  test('renders the ranked article list on a successful fetch', async ({
-    page,
-  }) => {
+test.describe('F3 — 搜索页', () => {
+  test.beforeEach(async ({ page }) => {
+    await seedAuth(page)
     await mockApi(page, [
-      {
-        method: 'GET',
-        matcher: TOP20_ENDPOINT,
-        response: {
-          items: [
-            sampleItem({
-              id: 101,
-              rank: 1,
-              title: '排名第一的文章标题',
-              final_score: 0.95,
-            }),
-            sampleItem({
-              id: 102,
-              rank: 2,
-              title: '排名第二的文章标题',
-              final_score: 0.9,
-              source_name: undefined,
-            }),
-          ],
-        },
-      },
+      { method: 'GET', matcher: '/domains/', response: DOMAINS },
+      { method: 'GET', matcher: '/content/search', response: RESULTS },
     ])
-
-    await page.goto('/articles/daily')
-
-    // Header is always present.
-    await expect(page.getByRole('heading', { name: '每日Top20文章' })).toBeVisible()
-    await expect(page.getByText(todayDate(), { exact: true })).toBeVisible()
-
-    // Loading state should clear.
-    await expect(page.getByText('加载中...')).toHaveCount(0)
-
-    // Back link points to the PropTech domain (domain id 1).
-    const backLink = page.locator('a[href="/domains/1"]')
-    await expect(backLink).toBeVisible()
-
-    // Ranked articles rendered in order with rank circles 1 and 2.
-    await expect(page.getByText('排名第一的文章标题')).toBeVisible()
-    await expect(page.getByText('排名第二的文章标题')).toBeVisible()
-
-    // Source fallback ("未知") when source_name is missing.
-    await expect(page.getByText('来源: 示例信源')).toBeVisible()
-    await expect(page.getByText('来源: 未知')).toBeVisible()
-
-    // Score badges render with toFixed(2) formatting.
-    await expect(page.getByText('评分: 0.95')).toBeVisible()
-    await expect(page.getByText('评分: 0.90')).toBeVisible()
-
-    // Note: page reads article.depth_score / uniqueness_score / content_summary,
-    // but the backend Top20Item schema never includes them, so those badges/
-    // summary are dead code and are intentionally not asserted here.
-
-    // External links open in a new tab.
-    const articleLinks = page.locator('a[target="_blank"]')
-    await expect(articleLinks).toHaveCount(2)
-
-    // Refresh button is present (does a full reload — not clicked here).
-    await expect(page.getByRole('button', { name: '刷新' })).toBeVisible()
   })
 
-  test('shows the empty state when items is an empty array', async ({
-    page,
-  }) => {
-    await mockApi(page, [
-      {
-        method: 'GET',
-        matcher: TOP20_ENDPOINT,
-        response: { items: [] },
-      },
-    ])
-
-    await page.goto('/articles/daily')
-
-    await expect(page.getByRole('heading', { name: '每日Top20文章' })).toBeVisible()
-    await expect(page.getByText('暂无Top20文章')).toBeVisible()
-    await expect(
-      page.getByText('该日期可能还没有完成文章采集和评分'),
-    ).toBeVisible()
-
-    // No ranked article links in the empty state.
-    await expect(page.locator('a[target="_blank"]')).toHaveCount(0)
+  test('输入关键词后展示结果', async ({ page }) => {
+    await page.goto('/search')
+    await expect(page.getByRole('heading', { name: '搜索文章' })).toBeVisible()
+    await page.getByPlaceholder('输入关键词，至少 2 个字符').fill('大模型 成本')
+    await page.getByRole('button', { name: '搜索' }).click()
+    await expect(page.getByText('大模型推理成本下降的新路径')).toBeVisible()
+    await expect(page.getByText('找到 1 条结果')).toBeVisible()
   })
 
-  test('shows the empty state when items is missing', async ({ page }) => {
-    await mockApi(page, [
-      {
-        method: 'GET',
-        matcher: TOP20_ENDPOINT,
-        // Backend returns an object without an `items` field.
-        response: { domain_id: 1 },
-      },
-    ])
-
-    await page.goto('/articles/daily')
-
-    await expect(page.getByText('暂无Top20文章')).toBeVisible()
+  test('不足 2 个字符时显示提示', async ({ page }) => {
+    await page.goto('/search')
+    await page.getByPlaceholder('输入关键词，至少 2 个字符').fill('a')
+    await expect(page.getByText('输入至少 2 个字符开始搜索')).toBeVisible()
   })
 
-  test('keeps the header visible when the API responds with an error', async ({
-    page,
-  }) => {
+  test('空结果显示空态', async ({ page }) => {
     await mockApi(page, [
-      {
-        method: 'GET',
-        matcher: TOP20_ENDPOINT,
-        response: { status: 500, body: { detail: 'Internal server error' } },
-      },
+      { method: 'GET', matcher: '/domains/', response: DOMAINS },
+      { method: 'GET', matcher: '/content/search', response: { total: 0, skip: 0, limit: 50, items: [] } },
     ])
-
-    await page.goto('/articles/daily')
-
-    // Header persists regardless of fetch failure.
-    await expect(page.getByRole('heading', { name: '每日Top20文章' })).toBeVisible()
-    await expect(page.getByRole('button', { name: '刷新' })).toBeVisible()
-
-    // queryFn throws on !ok → React Query keeps top20=undefined, isLoading=false,
-    // so `!top20?.items` is true and the page renders the empty-state card
-    // (NOT the loading spinner and NOT any article cards).
-    await expect(page.getByText('暂无Top20文章')).toBeVisible()
-    await expect(
-      page.getByText('该日期可能还没有完成文章采集和评分'),
-    ).toBeVisible()
-    await expect(page.locator('a[target="_blank"]')).toHaveCount(0)
+    await page.goto('/search')
+    await page.getByPlaceholder('输入关键词，至少 2 个字符').fill('不存在的内容')
+    await page.getByRole('button', { name: '搜索' }).click()
+    await expect(page.getByText('未找到相关内容')).toBeVisible()
   })
 })

@@ -14,6 +14,12 @@ api.interceptors.request.use(
   (config) => {
     // 跳过登录/注册接口本身
     const url = config.url || ''
+    // 管理类接口使用共享 API Key（后端 require_api_key），开发环境默认值
+    if (url.includes('/admin/')) {
+      config.headers = config.headers || {}
+      config.headers['X-API-Key'] =
+        process.env.NEXT_PUBLIC_ADMIN_API_KEY || 'change-this-api-key-in-production'
+    }
     if (!url.includes('/auth/login') && !url.includes('/auth/register')) {
       const token = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null
       if (token) {
@@ -119,11 +125,11 @@ export const apiClient = {
     get: (id: number) => api.get(`/tasks/${id}`).then(r => r.data),
     getStats: () => api.get('/tasks/stats').then(r => r.data),
     triggerDiscovery: (domainId: number) =>
-      api.post('/tasks/trigger/discovery', { domain_id: domainId }).then(r => r.data),
+      api.post('/tasks/trigger/discovery', null, { params: { domain_id: domainId } }).then(r => r.data),
     triggerFetch: (domainId: number) =>
-      api.post('/tasks/trigger/fetch', { domain_id: domainId }).then(r => r.data),
+      api.post('/tasks/trigger/fetch', null, { params: { domain_id: domainId } }).then(r => r.data),
     triggerScoring: (domainId: number) =>
-      api.post('/tasks/trigger/scoring', { domain_id: domainId }).then(r => r.data),
+      api.post('/tasks/trigger/scoring', null, { params: { domain_id: domainId } }).then(r => r.data),
   },
 
   // 管理后台相关
@@ -134,13 +140,13 @@ export const apiClient = {
     getConfig: () => api.get('/admin/config').then(r => r.data),
     getTaskSummary: () => api.get('/admin/tasks/summary').then(r => r.data),
     triggerDiscover: (domainId?: number) =>
-      api.post('/admin/tasks/discover', domainId ? { domain_id: domainId } : {}).then(r => r.data),
+      api.post('/admin/tasks/discover', null, { params: domainId ? { domain_id: domainId } : {} }).then(r => r.data),
     triggerFetch: (domainId?: number) =>
-      api.post('/admin/tasks/fetch', domainId ? { domain_id: domainId } : {}).then(r => r.data),
+      api.post('/admin/tasks/fetch', null, { params: domainId ? { domain_id: domainId } : {} }).then(r => r.data),
     triggerScore: (domainId?: number) =>
-      api.post('/admin/tasks/score', domainId ? { domain_id: domainId } : {}).then(r => r.data),
+      api.post('/admin/tasks/score', null, { params: domainId ? { domain_id: domainId } : {} }).then(r => r.data),
     triggerTop20: (domainId?: number, date?: string) =>
-      api.post('/admin/tasks/top20', { domain_id: domainId, date }).then(r => r.data),
+      api.post('/admin/tasks/top20', null, { params: { domain_id: domainId, date } }).then(r => r.data),
     resetStuckTasks: () => api.post('/admin/maintenance/reset-stuck-tasks').then(r => r.data),
   },
 

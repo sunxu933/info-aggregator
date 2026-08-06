@@ -10,6 +10,25 @@ export const API_BASE_URL =
   process.env.E2E_API_BASE_URL || 'http://localhost:8000/api/v1'
 
 /**
+ * 预置登录态：应用从 localStorage 恢复 token/user（lib/auth-context.tsx），
+ * 路由守卫 RequireAuth 凭此放行。所有需要认证的页面测试先调用本函数。
+ */
+export async function seedAuth(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.localStorage.setItem('access_token', 'e2e-test-token')
+    window.localStorage.setItem(
+      'user',
+      JSON.stringify({
+        id: 'e2e-user',
+        username: 'tester',
+        email: 'tester@example.com',
+        role: 'admin',
+      }),
+    )
+  })
+}
+
+/**
  * A single API stub mapping. `matcher` is the path segment appended to
  * API_BASE_URL (include the leading slash, e.g. '/articles/'). `response` can
  * be a JSON-serializable body, or a fuller shape:
@@ -72,12 +91,11 @@ export async function mockApi(
         const [p, q] = matcherPath.split('?')
         return path === p || path.startsWith(p) ? queryMatches(q, url) : false
       }
-      // exact or prefix match on path (before query string)
-      const requestPath = url.pathname
-      return requestPath === `${basePath(API_BASE_URL)}${m.matcher}`.replace(
-        /\/$/,
-        '',
-      ) || requestPath.endsWith(m.matcher.replace(/\/$/, ''))
+      // exact or suffix match on path (before query string), ignoring
+      // trailing slashes so '/domains/' also matches '/api/v1/domains/'
+      const requestPath = url.pathname.replace(/\/$/, '')
+      const expected = `${basePath(API_BASE_URL)}${m.matcher}`.replace(/\/$/, '')
+      return requestPath === expected || requestPath.endsWith(m.matcher.replace(/\/$/, ''))
     })
 
     if (!match) {
