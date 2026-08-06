@@ -89,6 +89,16 @@ celery_app.conf.update(
     # retries let beat/worker survive transient connection loss.
     broker_connection_retry_on_startup=True,
     broker_connection_max_retries=None,
+    # Publish failures must surface quickly (triggers return 503 fast).
+    # With retry enabled, kombu retries the connect for minutes against an
+    # unreachable broker, hanging API trigger endpoints.
+    task_publish_retry=False,
+    # Fail broker connections fast so task-trigger endpoints return 503
+    # quickly instead of blocking on long OS-level connect timeouts.
+    broker_transport_options={
+        "socket_connect_timeout": 2,
+        "socket_timeout": 5,
+    },
     # Task tracking
     task_track_started=True,
     task_time_limit=30 * 60,  # 30 minutes

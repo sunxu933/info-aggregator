@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
 from app.core.authz import require_domain_owner
+from app.core.task_broker import broker_delay
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
@@ -289,7 +290,7 @@ async def trigger_fetch(
     from app.tasks.scoring_tasks import daily_scoring_workflow
 
     # Step 1: Trigger fetch
-    task_result = trigger_fetch_task.delay(source_id)
+    task_result = broker_delay(trigger_fetch_task, source_id)
 
     from sqlalchemy import select
 
@@ -347,7 +348,7 @@ async def trigger_evaluation(
     from app.tasks.scoring_tasks import score_domain_articles as trigger_evaluation_task
 
     # Trigger async evaluation task for the source's domain
-    task_result = trigger_evaluation_task.delay(source.domain_id)
+    task_result = broker_delay(trigger_evaluation_task, source.domain_id)
 
     # Estimate time based on article count
     articles_result = await session.execute(

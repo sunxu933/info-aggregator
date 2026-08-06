@@ -19,6 +19,7 @@ from sqlalchemy.orm import selectinload
 from app.core.auth import get_current_user
 from app.core.authz import require_article_access, require_domain_owner
 from app.core.rate_limit import limiter
+from app.core.task_broker import broker_delay
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
@@ -78,7 +79,8 @@ async def trigger_scoring(
     score_date = trigger.date or datetime.utcnow().strftime("%Y-%m-%d")
 
     # 调用完整工作流：Stage1 → Stage2 → 聚合 → Top20
-    task = daily_scoring_workflow.delay(
+    task = broker_delay(
+        daily_scoring_workflow,
         domain_id=trigger.domain_id,
         date=score_date,
     )
@@ -155,7 +157,7 @@ async def trigger_batch_scoring(
         }
 
     # Trigger batch workflow
-    task = batch_daily_workflow.delay(date=score_date)
+    task = broker_delay(batch_daily_workflow, date=score_date)
 
     return {
         "success": True,
@@ -195,7 +197,7 @@ async def trigger_top20_generation(
 
     score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
 
-    task = generate_daily_top20.delay(domain_id, score_date)
+    task = broker_delay(generate_daily_top20, domain_id, score_date)
 
     return {
         "success": True,

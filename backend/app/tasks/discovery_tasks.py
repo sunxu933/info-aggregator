@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import and_, select
+from sqlalchemy.exc import IntegrityError
 
 from app.db.base import get_db_context
 from app.models.domain import Domain
@@ -97,6 +98,9 @@ async def _discover_sources_async(
                     domain_id=did,
                     strategies=strategies,
                 )
+                # Persist per-domain so a single duplicate-URL failure (or any
+                # other commit error) does not poison the whole batch.
+                await db.commit()
 
                 aggregated["sources_found"] += stats.total_processed
                 aggregated["new_discoveries"] += stats.new_discoveries
@@ -112,13 +116,20 @@ async def _discover_sources_async(
                 logger.info(
                     f"Discovery for domain {did} completed: {stats.to_dict()}"
                 )
+            except IntegrityError as e:
+                await db.rollback()
+                logger.error(
+                    f"Integrity error discovering for domain {did} "
+                    f"(duplicate URL or constraint violation): {e}",
+                    exc_info=True,
+                )
+                aggregated["errors"] += 1
             except Exception as e:
+                await db.rollback()
                 logger.error(f"Error discovering for domain {did}: {e}", exc_info=True)
                 aggregated["errors"] += 1
             finally:
                 await discoverer.close()
-
-        await db.commit()
 
         logger.info(f"Discovery completed (all domains): {aggregated}")
         return aggregated

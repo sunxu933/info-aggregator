@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
 from app.core.rate_limit import limiter
+from app.core.task_broker import broker_delay
 from app.db.base import get_db
 from app.models.domain import Domain
 from app.models.fetch_task import FetchTask
@@ -237,7 +238,7 @@ async def trigger_discovery_task_endpoint(
         )
 
     # Trigger async discovery task
-    task_result = trigger_discovery_task.delay(domain_id)
+    task_result = broker_delay(trigger_discovery_task, domain_id)
 
     return TaskTriggerResponse(
         task_id=str(task_result.id),
@@ -283,7 +284,7 @@ async def trigger_fetch_task_endpoint(
         )
 
     # Trigger async fetch task
-    task_result = trigger_fetch_task.delay(domain_id=domain_id)
+    task_result = broker_delay(trigger_fetch_task, domain_id=domain_id)
 
     return TaskTriggerResponse(
         task_id=str(task_result.id),
@@ -338,7 +339,7 @@ async def trigger_scoring_task_endpoint(
     article_count = articles_result.scalar() or 0
 
     # Trigger async scoring task
-    task_result = trigger_scoring_task.delay(domain_id)
+    task_result = broker_delay(trigger_scoring_task, domain_id)
 
     # Estimate time based on article count
     estimated_time = max(60, article_count * 3)  # 3 seconds per article minimum
