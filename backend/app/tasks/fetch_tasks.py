@@ -149,7 +149,7 @@ async def _service_fetch_source_async(source_id: int) -> dict[str, Any]:
     """
     redis_client = None
     try:
-        redis_client = from_url(settings.redis_url, decode_responses=True)
+        redis_client = from_url(settings.redis_url, decode_responses=True, protocol=2)
         # Quick health check - if Redis is down, proceed without it
         await asyncio.wait_for(redis_client.ping(), timeout=2.0)
     except Exception as redis_err:

@@ -18,6 +18,12 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from app.core.redis_compat import apply_redis_resp2_compat
+
+# Redis 5 兼容：redis-py 8 默认 RESP3 会向 Redis 5 发送 HELLO 3 被拒，
+# 统一强制 RESP2（同步 + 异步连接池）。
+apply_redis_resp2_compat()
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse

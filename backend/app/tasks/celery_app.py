@@ -10,6 +10,12 @@ import asyncio as _asyncio
 
 import nest_asyncio
 
+from app.core.redis_compat import apply_redis_resp2_compat
+
+# Redis 5 兼容：redis-py 8 默认 RESP3 会向 Redis 5 发送 HELLO 3 被拒，
+# 统一强制 RESP2（同步 + 异步连接池）。
+apply_redis_resp2_compat()
+
 # Allow nested event loops so celery tasks (which use asyncio.run())
 # can run inside FastAPI's existing event loop when task_always_eager=True.
 nest_asyncio.apply()

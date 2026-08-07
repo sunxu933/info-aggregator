@@ -140,7 +140,7 @@ def check_queue_backlog() -> dict[str, Any]:
 
 async def _check_queue_backlog_async() -> dict[str, Any]:
     """Async implementation using Redis LLEN."""
-    redis_client = from_url(settings.redis_url, decode_responses=True)
+    redis_client = from_url(settings.redis_url, decode_responses=True, protocol=2)
     try:
         queue_sizes: dict[str, int] = {}
         alarm = False

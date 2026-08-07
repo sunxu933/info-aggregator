@@ -123,7 +123,7 @@ async def check_redis() -> dict[str, Any]:
     redis_url = settings.redis_url
     try:
         async def _ping() -> bool:
-            client = from_url(redis_url, decode_responses=True)
+            client = from_url(redis_url, decode_responses=True, protocol=2)
             try:
                 return bool(await asyncio.wait_for(client.ping(), timeout=10))
             finally:
@@ -150,7 +150,7 @@ async def check_workers() -> dict[str, Any]:
     """
     try:
         async def _probe() -> tuple[int, float | None]:
-            client = from_url(settings.celery_broker_url, decode_responses=True)
+            client = from_url(settings.celery_broker_url, decode_responses=True, protocol=2)
             try:
                 unacked_count = await client.zcard("unacked_index")
                 latest_ts = None
@@ -300,7 +300,7 @@ async def check_queues(recent_dispatch_ts: float | None = None) -> tuple[dict[st
     queues = ["celery", "fetch", "scoring", "discovery"]
     try:
         async def _probe() -> dict[str, int]:
-            client = from_url(settings.celery_broker_url, decode_responses=True)
+            client = from_url(settings.celery_broker_url, decode_responses=True, protocol=2)
             try:
                 lengths: dict[str, int] = {}
                 for q in queues:
