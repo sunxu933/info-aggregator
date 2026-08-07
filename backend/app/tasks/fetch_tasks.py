@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.db.base import get_db_context
 from app.models.article import Article
+from app.models.fetch_task import FetchTask
 from app.models.source import Source
 from app.services.content_fetcher import ContentFetcher
 from app.services.content_fetcher.models import FetchStatus
@@ -25,6 +26,72 @@ from app.tasks.celery_app import celery_app
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def _create_fetch_task_record(
+    source_id: int,
+    retry_count: int = 0,
+    max_retries: int = 3,
+) -> int | None:
+    """创建 FetchTask 记录（任务统计/管理页面的数据来源）。
+
+    记录创建失败不影响抓取本身；只负责让 /tasks/stats、/admin/stats、
+    /analytics 等任务统计功能有真实数据可读。
+    """
+    try:
+        async def _create() -> int:
+            async with get_db_context() as db:
+                source = await db.get(Source, source_id)
+                row = FetchTask(
+                    source_id=source_id,
+                    domain_id=source.domain_id if source else None,
+                    task_type="incremental",
+                    status="running",
+                    scheduled_at=datetime.now(UTC).replace(tzinfo=None),
+                    started_at=datetime.now(UTC).replace(tzinfo=None),
+                    retry_count=retry_count,
+                    max_retries=max_retries,
+                )
+                db.add(row)
+                await db.flush()
+                return row.id
+
+        return asyncio.run(_create())
+    except Exception as exc:
+        logger.warning(f"Failed to create FetchTask record for source {source_id}: {exc}")
+        return None
+
+
+def _finish_fetch_task_record(
+    task_id: int | None,
+    *,
+    success: bool,
+    articles_fetched: int = 0,
+    articles_failed: int = 0,
+    error_message: str | None = None,
+    summary: dict[str, Any] | None = None,
+) -> None:
+    """将 FetchTask 记录更新为完成/失败状态。"""
+    if task_id is None:
+        return
+    try:
+        async def _update() -> None:
+            async with get_db_context() as db:
+                row = await db.get(FetchTask, task_id)
+                if row is None:
+                    return
+                row.record_completion(
+                    success=success,
+                    articles_fetched=articles_fetched,
+                    articles_failed=articles_failed,
+                    error_message=error_message,
+                )
+                row.result_summary = summary
+                await db.commit()
+
+        asyncio.run(_update())
+    except Exception as exc:
+        logger.warning(f"Failed to update FetchTask record {task_id}: {exc}")
 
 
 def _crawlable_filter():
@@ -98,11 +165,30 @@ def fetch_source_task(self, source_id: int) -> dict[str, Any]:
             - articles_skipped: number of duplicates skipped
             - error: error message if failed
     """
+    task_row_id = _create_fetch_task_record(
+        source_id,
+        retry_count=self.request.retries,
+        max_retries=self.max_retries,
+    )
     try:
         # Run async fetch in sync context
-        return asyncio.run(_fetch_source_async(source_id))
+        result = asyncio.run(_fetch_source_async(source_id))
+        _finish_fetch_task_record(
+            task_row_id,
+            success=bool(result.get("success", True)),
+            articles_fetched=result.get("articles_added", 0),
+            articles_failed=result.get("articles_failed", 0) or 0,
+            summary=result,
+        )
+        return result
     except Exception as e:
         logger.error(f"Error in fetch_source_task for source {source_id}: {e}", exc_info=True)
+        _finish_fetch_task_record(
+            task_row_id,
+            success=False,
+            error_message=str(e),
+            summary={"error": str(e)},
+        )
 
         # Retry on transient errors
         if self.request.retries < self.max_retries:

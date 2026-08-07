@@ -103,60 +103,47 @@ async def get_task_stats(
         Task statistics
     """
     user_domain_ids = select(Domain.id).where(Domain.user_id == current_user.id)
-    query = select(FetchTask).where(FetchTask.domain_id.in_(user_domain_ids))
-    if task_type:
-        query = query.where(FetchTask.task_type == task_type)
 
-    # Get counts by status
-    total_result = await session.execute(
-        select(func.count()).select_from(query.subquery())
-    )
-    total_tasks = total_result.scalar() or 0
+    # 所有计数都在同一查询内应用 领域范围 + 类型 + 状态 过滤，
+    # 避免把 WHERE 加在 subquery 外层导致绕过用户/领域范围。
+    def _count(status: str | None = None):
+        q = select(func.count()).select_from(FetchTask).where(
+            FetchTask.domain_id.in_(user_domain_ids)
+        )
+        if task_type:
+            q = q.where(FetchTask.task_type == task_type)
+        if status:
+            q = q.where(FetchTask.status == status)
+        return q
 
-    pending_result = await session.execute(
-        select(func.count())
-        .select_from(query.subquery())
-        .where(FetchTask.status == "pending")
-    )
-    pending_tasks = pending_result.scalar() or 0
+    total_tasks = (await session.execute(_count())).scalar() or 0
+    pending_tasks = (await session.execute(_count("pending"))).scalar() or 0
+    running_tasks = (await session.execute(_count("running"))).scalar() or 0
+    completed_tasks = (await session.execute(_count("completed"))).scalar() or 0
+    failed_tasks = (await session.execute(_count("failed"))).scalar() or 0
 
-    running_result = await session.execute(
-        select(func.count())
-        .select_from(query.subquery())
-        .where(FetchTask.status == "running")
-    )
-    running_tasks = running_result.scalar() or 0
-
-    completed_result = await session.execute(
-        select(func.count())
-        .select_from(query.subquery())
-        .where(FetchTask.status == "completed")
-    )
-    completed_tasks = completed_result.scalar() or 0
-
-    failed_result = await session.execute(
-        select(func.count())
-        .select_from(query.subquery())
-        .where(FetchTask.status == "failed")
-    )
-    failed_tasks = failed_result.scalar() or 0
-
-    # Calculate average duration for completed tasks
-    avg_duration_result = await session.execute(
+    # 已完成任务的平均时长（同样受领域范围与类型过滤约束）
+    avg_q = (
         select(
             func.avg(
                 func.extract(
                     "epoch", FetchTask.completed_at - FetchTask.started_at
                 )
             )
-        ).where(
+        )
+        .where(
             and_(
+                FetchTask.domain_id.in_(user_domain_ids),
                 FetchTask.status == "completed",
                 FetchTask.started_at.is_not(None),
                 FetchTask.completed_at.is_not(None),
             )
         )
     )
+    if task_type:
+        avg_q = avg_q.where(FetchTask.task_type == task_type)
+
+    avg_duration_result = await session.execute(avg_q)
     avg_duration_seconds = avg_duration_result.scalar()
 
     return TaskStatsResponse(
