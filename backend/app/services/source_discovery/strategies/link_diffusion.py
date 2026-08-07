@@ -4,6 +4,7 @@ Link Diffusion Strategy for source discovery.
 Extracts external links from known source articles to discover new sources.
 Uses link validation and deduplication to find quality sources.
 """
+import asyncio
 import logging
 import re
 from dataclasses import dataclass, field
@@ -139,6 +140,13 @@ class LinkDiffusionStrategy:
     # Protocol for validation timeout (seconds)
     DEFAULT_TIMEOUT = 10
 
+    # 吞吐优化：并发抓取/校验的粒度。源级并发 + 源内链接校验并发，
+    # 配合 httpx.AsyncClient 可把单轮数小时的串行爬取降到十几分钟。
+    SOURCE_CONCURRENCY = 5
+    LINK_CONCURRENCY = 5
+    # 单个源最多校验的链接数，防止超大页面拖垮整轮发现。
+    PER_SOURCE_VALIDATION_CAP = 25
+
     def __init__(
         self,
         session: AsyncSession,
@@ -160,6 +168,7 @@ class LinkDiffusionStrategy:
         self._max_depth = max_depth
         self._discovered_urls: set[str] = set()
         self._processed_urls: set[str] = set()
+        self._db_lock = asyncio.Lock()
 
         # Configure HTTP client with browser-like headers
         headers = browser_headers()
@@ -216,60 +225,104 @@ class LinkDiffusionStrategy:
             sources = await self._get_active_sources()
             source_urls = [s.url for s in sources]
 
+        sem = asyncio.Semaphore(self.SOURCE_CONCURRENCY)
+        # 全局已新增发现计数（在 _db_lock 保护下更新），用于并发下近似执行 limit。
+        total_added: list[int] = [0]
+
+        async def process_source(source_url: str) -> list[dict[str, Any]]:
+            async with sem:
+                return await self._process_source(
+                    source_url,
+                    discovered_by_id,
+                    limit,
+                    total_added,
+                )
+
+        source_list = source_urls[:limit] if limit else source_urls
+        results = await asyncio.gather(
+            *(process_source(url) for url in source_list),
+            return_exceptions=True,
+        )
+
         discoveries: list[dict[str, Any]] = []
-
-        for source_url in source_urls[:limit] if limit else source_urls:
-            # Skip if already processed
-            normalized_url = self._normalize_url(source_url)
-            if normalized_url in self._processed_urls:
-                logger.debug(f"Skipping already processed URL: {normalized_url}")
+        for result in results:
+            if isinstance(result, Exception):
+                logger.error(f"Source processing error: {result}")
                 continue
+            discoveries.extend(result)
 
-            self._processed_urls.add(normalized_url)
+        logger.info(
+            f"Link diffusion finished: {len(source_list)} sources, "
+            f"{len(discoveries)} new discoveries"
+        )
+        return discoveries
 
-            # Fetch and extract links
-            try:
-                links = await self.extract_links(source_url)
-                logger.info(f"Extracted {len(links)} links from {source_url}")
-            except Exception as e:
-                logger.error(f"Failed to extract links from {source_url}: {e}")
-                continue
+    async def _process_source(
+        self,
+        source_url: str,
+        discovered_by_id: int | None,
+        limit: int | None,
+        total_added: list[int],
+    ) -> list[dict[str, Any]]:
+        """处理单个源：并发抓取链接 → 并发校验 → 串行去重/入库。"""
+        normalized_url = self._normalize_url(source_url)
+        if normalized_url in self._processed_urls:
+            return []
+        self._processed_urls.add(normalized_url)
 
-            # Validate each link
-            for link in links:
-                if limit and len(discoveries) >= limit:
-                    break
+        try:
+            links = await self.extract_links(source_url)
+        except Exception as e:
+            logger.error(f"Failed to extract links from {source_url}: {e}")
+            return []
 
+        if not links:
+            return []
+        logger.info(f"Extracted {len(links)} links from {source_url}")
+
+        # 并发校验链接（HTTP 是最大耗时点）
+        validation_sem = asyncio.Semaphore(self.LINK_CONCURRENCY)
+
+        async def validate_link(link):
+            async with validation_sem:
                 try:
-                    validation = await self.validate_source(link.url)
+                    return link, await self.validate_source(link.url)
                 except Exception as e:
                     logger.warning(f"Validation failed for {link.url}: {e}")
-                    continue
+                    return None
 
-                if not validation.is_valid:
-                    logger.debug(f"Invalid source: {link.url} - {validation.errors}")
-                    continue
+        validated: list[tuple[Any, Any]] = []
+        link_tasks = [
+            validate_link(link)
+            for link in links[: self.PER_SOURCE_VALIDATION_CAP]
+        ]
+        for coro in asyncio.as_completed(link_tasks):
+            result = await coro
+            if result is not None:
+                link, validation = result
+                if validation.is_valid:
+                    validated.append((link, validation))
 
-                # Skip if already discovered
+        # 去重 + 数据库检查 + 生成发现记录：共享状态串行化
+        source_discoveries: list[dict[str, Any]] = []
+        async with self._db_lock:
+            for link, validation in validated:
+                if limit and total_added[0] >= limit:
+                    break
                 normalized_link = self._normalize_url(link.url)
                 if normalized_link in self._discovered_urls:
-                    logger.debug(f"Skipping already discovered URL: {normalized_link}")
                     continue
 
-                # Check database for existing discovery
                 existing = await self._session.execute(
                     select(SourceDiscovery).where(
                         SourceDiscovery.url == normalized_link,
                     )
                 )
                 if existing.scalar_one_or_none():
-                    logger.debug(f"Discovery already exists in database: {normalized_link}")
                     self._discovered_urls.add(normalized_link)
                     continue
 
                 self._discovered_urls.add(normalized_link)
-
-                # Create discovery record
                 discovery_data = {
                     "url": normalized_link,
                     "title": validation.title,
@@ -291,11 +344,11 @@ class LinkDiffusionStrategy:
                     "status": DISCOVERY_STATUS[0],  # "pending"
                     "quality_score": None,
                 }
-
-                discoveries.append(discovery_data)
+                source_discoveries.append(discovery_data)
+                total_added[0] += 1
                 logger.info(f"Created discovery for: {normalized_link}")
 
-        return discoveries
+        return source_discoveries
 
     async def extract_links(
         self,
