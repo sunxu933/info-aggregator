@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.http_headers import browser_headers
+from app.models.source import Source
 from app.models.source_discovery import DISCOVERY_METHODS, DISCOVERY_STATUS, SourceDiscovery
 from app.services.source_discovery.strategies.search_supplement import (
     URL_BLACKLIST_HOSTS,
@@ -536,16 +537,21 @@ class LinkDiffusionStrategy:
         await self._client.aclose()
         logger.info("Closed HTTP client")
 
-    async def _get_active_sources(self) -> list[SourceDiscovery]:
+    async def _get_active_sources(self) -> list[Source]:
         """
-        Get active sources from database.
+        Get healthy active sources from the sources table.
+
+        历史实现从 source_discoveries 取全部已提升发现（可能上百条死链），
+        导致每轮发现都要爬大量无效 URL。改为只爬取 sources 表中 status=active
+        且未达熔断阈值的健康源，聚焦高质量源、大幅降低每轮耗时。
 
         Returns:
-            List of active source discoveries
+            List of healthy active sources
         """
         result = await self._session.execute(
-            select(SourceDiscovery).where(
-                SourceDiscovery.is_promoted.is_(True),
+            select(Source).where(
+                Source.status == "active",
+                Source.consecutive_failures < Source.SUSPEND_FAILURE_THRESHOLD,
             )
         )
         return list(result.scalars().all())
