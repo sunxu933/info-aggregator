@@ -1,5 +1,14 @@
-import { redirect } from 'next/navigation'
+'use client'
+
+import { useEffect } from 'react'
+import { useRouter } from 'next/navigation'
 
 export default function DashboardPage() {
-  redirect('/settings?tab=overview')
+  const router = useRouter()
+
+  useEffect(() => {
+    router.replace('/settings?tab=overview')
+  }, [router])
+
+  return null
 }
