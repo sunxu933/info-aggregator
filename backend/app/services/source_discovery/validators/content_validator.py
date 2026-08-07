@@ -30,6 +30,8 @@ class ContentValidationResult:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    error: str | None = None
+    feed_info: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary representation."""
@@ -43,6 +45,8 @@ class ContentValidationResult:
             "errors": self.errors,
             "warnings": self.warnings,
             "metadata": self.metadata,
+            "error": self.error,
+            "feed_info": self.feed_info,
         }
 
 
@@ -209,6 +213,8 @@ class ContentValidator:
                 errors=errors,
                 warnings=warnings,
                 metadata=metadata,
+                error="; ".join(errors) if errors else (None if is_valid else "Validation failed"),
+                feed_info=metadata.get("feed_info"),
             )
 
         except httpx.HTTPStatusError as e:
@@ -224,6 +230,23 @@ class ContentValidator:
             is_valid=False,
             url=url,
             errors=errors,
+        )
+
+    async def validate_feed(self, url: str) -> ContentValidationResult:
+        """验证 RSS/Atom feed 并提取 feed 元数据（任务层调用）。"""
+        result = await self.validate_url(url)
+        return ContentValidationResult(
+            is_valid=result.is_valid,
+            url=result.url,
+            content_type=result.content_type,
+            is_feed=result.is_feed,
+            has_content=result.has_content,
+            content_length=result.content_length,
+            errors=result.errors,
+            warnings=result.warnings,
+            metadata=result.metadata,
+            error=result.error,
+            feed_info=result.metadata.get("feed_info") or result.feed_info,
         )
 
     def validate_content(

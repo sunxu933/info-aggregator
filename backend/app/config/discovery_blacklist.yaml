@@ -29,6 +29,9 @@ hostname_blacklist:
   - www.cnblogs.com            # 博客园 (article view, not source feed)
   - download.csdn.net          # CSDN 下载页 (2026-08-06 审计: download/blog/column 被误提升为源)
   - www.pdf.cn                 # PDF 工具站 (pdf-to-word 等工具页, 非内容源)
+  - link.zhihu.com             # 知乎外链跳转包装 (target= 指向 PDF/文章, 非内容源)
+  - link.csdn.net              # CSDN 外链跳转包装
+  - xinynet.webportal.top      # 后台管理平台页 (2026-08-07 审计: 被误提升后移除)
 
 # URL path pattern blacklist — substring match on path component only
 # Conservative: excludes /blog/ to keep legit blogs (e.g. bair.berkeley.edu/blog)

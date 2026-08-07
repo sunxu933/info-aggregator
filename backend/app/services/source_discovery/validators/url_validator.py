@@ -28,6 +28,13 @@ class ValidationResult:
     warnings: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def reason(self) -> str:
+        """人类可读的失败原因（供任务层 mark_rejected 使用）。"""
+        if self.errors:
+            return "; ".join(self.errors)
+        return "invalid URL" if not self.is_valid else ""
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary representation."""
         return {
@@ -78,6 +85,15 @@ class URLValidator:
     JUNK_PATH_MARKERS = (
         "/privacy", "/terms", "/legal", "/login", "/register", "/signin",
         "/signup", "/account", "/download", "/mailto", "/contact", "/about",
+        # 裸关键词（覆盖 security_privacy.html 等非标准路径）
+        "privacy", "terms-of-service", "terms_and_conditions", "cookie-policy",
+    )
+
+    # 复用统一发现黑名单（search_supplement 从 discovery_blacklist.yaml 加载），
+    # 确保校验阶段同样拦截已知工具站/内容农场（如 www.pdf.cn、download.csdn.net）。
+    from app.services.source_discovery.strategies.search_supplement import (
+        URL_BLACKLIST_HOSTS,
+        URL_BLACKLIST_PATTERNS,
     )
 
     # Domains to exclude (social media, trackers, etc.)
@@ -214,6 +230,20 @@ class URLValidator:
         if self._is_excluded_domain(normalized):
             errors.append("Domain is excluded")
 
+        # 统一黑名单：hostname 精确/子域匹配
+        host_lower = (parsed.hostname or "").lower()
+        if host_lower in self.URL_BLACKLIST_HOSTS or (
+            host_lower
+            and host_lower.endswith(tuple(f".{h}" for h in self.URL_BLACKLIST_HOSTS))
+        ):
+            errors.append("Domain is blacklisted")
+
+        # 统一黑名单：URL 路径模式
+        if parsed.path and any(
+            pat in parsed.path.lower() for pat in self.URL_BLACKLIST_PATTERNS
+        ):
+            errors.append("URL pattern is blacklisted")
+
         # Check for feed-like URL patterns
         is_feed_url = bool(self.FEED_PATTERNS.search(parsed.path))
         metadata["is_feed_url"] = is_feed_url
@@ -230,6 +260,16 @@ class URLValidator:
             warnings=warnings,
             metadata=metadata,
         )
+
+    async def validate(self, url: str, check_feed: bool = True) -> ValidationResult:
+        """Async 入口：格式 + 可达性校验（阻塞 HTTP 放入线程执行）。
+
+        任务层（discovery_tasks._validate_sources_async）以
+        ``await url_validator.validate(url)`` 方式调用。
+        """
+        import asyncio
+
+        return await asyncio.to_thread(self.validate_accessibility, url, check_feed)
 
     def validate_accessibility(
         self,

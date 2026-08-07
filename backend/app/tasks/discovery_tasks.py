@@ -214,6 +214,31 @@ async def _validate_sources_async(
                     failed += 1
                     continue
 
+                # 质量评估：URL 校验通过后，用校验元数据计算置信度/质量分。
+                # 置信度是后续 promote 的硬门槛（>=0.6）；创建时的基础置信度
+                # 通常只有 0.4-0.5，若不在此处提升，永远无法晋升为新信源。
+                from app.services.source_discovery.validators.quality_validator import (
+                    QualityValidator,
+                )
+
+                # 质量评估是增强项：元数据缺失/异常时跳过，不应阻断验证。
+                if isinstance(url_result.metadata, dict):
+                    try:
+                        quality = QualityValidator().assess_from_metadata(
+                            url_result.metadata,
+                            discovery.url,
+                        )
+                        if quality.confidence is not None and quality.confidence > (
+                            discovery.confidence or 0
+                        ):
+                            discovery.confidence = quality.confidence
+                        discovery.quality_estimate = quality.overall_score
+                        discovery.authority_estimate = quality.authority_score
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug(
+                            f"Quality assessment skipped for discovery {discovery.id}: {exc}"
+                        )
+
                 # Validate RSS feed if available
                 if discovery.rss_url:
                     feed_result = await content_validator.validate_feed(discovery.rss_url)
@@ -230,7 +255,8 @@ async def _validate_sources_async(
 
                 # Mark as validated
                 discovery.is_validated = True
-                discovery.last_checked = datetime.now(UTC)
+                # last_checked 列为 TIMESTAMP WITHOUT TIME ZONE，写入 naive UTC
+                discovery.last_checked = datetime.now(UTC).replace(tzinfo=None)
                 validated += 1
 
             except Exception as e:

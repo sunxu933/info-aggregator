@@ -410,7 +410,8 @@ class SourceDiscoverer:
                     or_(
                         SourceDiscovery.rss_url.isnot(None),
                         SourceDiscovery.fetch_strategy.in_(
-                            ["web_scrape", "search", "api"]
+                            # rss：URL 本身即 feed 的发现（rss_url 为空也允许）
+                            ["web_scrape", "search", "api", "rss"]
                         ),
                     ),
                 )
@@ -428,6 +429,22 @@ class SourceDiscoverer:
 
         for discovery in discoveries:
             try:
+                # 兜底：提升前再做一次严格格式校验，拦截任何在验证阶段
+                # 漏网的垃圾 URL（工具站/隐私页/黑名单域名等）。
+                from app.services.source_discovery.validators.url_validator import (
+                    URLValidator,
+                )
+
+                fmt = URLValidator().validate_format(discovery.url)
+                if not fmt.is_valid:
+                    discovery.mark_rejected(
+                        f"Promotion blocked by strict URL check: {fmt.reason}"
+                    )
+                    logger.warning(
+                        f"Blocked promotion of discovery {discovery.id}: {fmt.reason}"
+                    )
+                    continue
+
                 source = await self.promote_to_source(discovery.id)
                 if source:
                     promoted.append(source)
