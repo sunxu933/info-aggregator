@@ -929,12 +929,14 @@ class TestValidateSourcesAsyncEdgeCases:
              patch("app.services.source_discovery.validators.URLValidator") as mock_url_val_cls:
 
             mock_url_validator = AsyncMock()
-            # First call succeeds, second call raises to trigger the loop's
-            # ``except`` branch (lines 215-217).
-            mock_url_validator.validate.side_effect = [
-                MagicMock(is_valid=True),
-                RuntimeError("validator crashed"),
-            ]
+
+            # 并发设计下不能依赖调用顺序；按 URL 区分成功/异常。
+            async def validate_side_effect(url, *args, **kwargs):
+                if "bad" in url:
+                    raise RuntimeError("validator crashed")
+                return MagicMock(is_valid=True)
+
+            mock_url_validator.validate.side_effect = validate_side_effect
             mock_content_validator = AsyncMock()
             mock_url_val_cls.return_value = mock_url_validator
             mock_content_val_cls.return_value = mock_content_validator

@@ -198,19 +198,67 @@ async def _validate_sources_async(
                 "message": "No discoveries to validate",
             }
 
+        # 阶段一：并发 HTTP 校验（URL + feed），DB 写入留到阶段二串行执行。
+        # 大池子（上千条）下这是关键提速点；每个协程用独立 validator 实例，
+        # 避免共享 httpx.Client 线程不安全问题。
+        validation_sem = asyncio.Semaphore(8)
+
+        async def validate_one(
+            discovery: SourceDiscovery,
+        ) -> tuple[SourceDiscovery, Any, Any] | tuple[SourceDiscovery, Exception]:
+            async with validation_sem:
+                uv = URLValidator()
+                try:
+                    url_result = await uv.validate(discovery.url)
+                    feed_result = None
+                    if discovery.rss_url:
+                        cv = ContentValidator()
+                        try:
+                            feed_result = await cv.validate_feed(discovery.rss_url)
+                        finally:
+                            cv.close()
+                    return discovery, url_result, feed_result
+                except Exception as exc:
+                    return discovery, exc
+                finally:
+                    uv.close()
+
+        results = await asyncio.gather(
+            *(validate_one(d) for d in discoveries),
+            return_exceptions=True,
+        )
+
         validated = 0
         failed = 0
 
-        url_validator = URLValidator()
-        content_validator = ContentValidator()
+        # 阶段二：串行应用校验结果到数据库（共享 session，必须串行）
+        for item in results:
+            if isinstance(item, Exception):
+                failed += 1
+                continue
+            if len(item) == 2:
+                # validate_one 在 HTTP 校验抛异常时返回 (discovery, exc)
+                discovery, url_result = item
+                feed_result = None
+            else:
+                discovery, url_result, feed_result = item
+            if isinstance(url_result, Exception):
+                logger.error(
+                    f"Error validating discovery {discovery.id}: {url_result}"
+                )
+                failed += 1
+                continue
+            if feed_result is None and discovery.rss_url:
+                # 理论上不会发生：rss_url 存在时 validate_one 一定会返回 feed_result。
+                discovery.mark_rejected("Feed validation not performed")
+                failed += 1
+                continue
 
-        for discovery in discoveries:
             try:
-                # Validate URL
-                url_result = await url_validator.validate(discovery.url)
-
                 if not url_result.is_valid:
-                    discovery.mark_rejected(f"URL validation failed: {url_result.reason}")
+                    discovery.mark_rejected(
+                        f"URL validation failed: {url_result.reason}"
+                    )
                     failed += 1
                     continue
 
@@ -241,17 +289,21 @@ async def _validate_sources_async(
 
                 # Validate RSS feed if available
                 if discovery.rss_url:
-                    feed_result = await content_validator.validate_feed(discovery.rss_url)
-
                     if not feed_result.is_valid:
-                        discovery.mark_rejected(f"Feed validation failed: {feed_result.error}")
+                        discovery.mark_rejected(
+                            f"Feed validation failed: {feed_result.error}"
+                        )
                         failed += 1
                         continue
 
                     # Update metadata from feed
                     if feed_result.feed_info:
-                        discovery.name = feed_result.feed_info.get("title", discovery.name)
-                        discovery.description = feed_result.feed_info.get("description", discovery.description)
+                        discovery.name = feed_result.feed_info.get(
+                            "title", discovery.name
+                        )
+                        discovery.description = feed_result.feed_info.get(
+                            "description", discovery.description
+                        )
 
                 # Mark as validated
                 discovery.is_validated = True
