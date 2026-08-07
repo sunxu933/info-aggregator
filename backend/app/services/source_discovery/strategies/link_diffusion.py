@@ -5,6 +5,7 @@ Extracts external links from known source articles to discover new sources.
 Uses link validation and deduplication to find quality sources.
 """
 import asyncio
+import html
 import logging
 import re
 from dataclasses import dataclass, field
@@ -559,7 +560,7 @@ class LinkDiffusionStrategy:
         Returns:
             Normalized URL
         """
-        url = url.strip().lower()
+        url = html.unescape(url.strip().lower())
 
         # Add scheme if missing
         if not url.startswith(("http://", "https://")):

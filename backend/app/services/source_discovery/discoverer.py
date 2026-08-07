@@ -12,6 +12,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 from sqlalchemy import and_, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.http_headers import browser_headers
@@ -628,8 +629,18 @@ class SourceDiscoverer:
             return "duplicate"
 
         # Create new discovery
-        await self._create_discovery_from_dict(discovery_dict, strategy_name, domain_id)
-        return "new"
+        try:
+            await self._create_discovery_from_dict(discovery_dict, strategy_name, domain_id)
+            return "new"
+        except IntegrityError:
+            # URL 唯一约束冲突（策略间归一化差异/并发竞争）：回滚本次插入，
+            # 避免把共享 session 留在 failed 事务状态导致整轮发现作废。
+            await self._session.rollback()
+            logger.info(
+                f"Discovery url already exists (unique conflict), treated as duplicate: "
+                f"{discovery_dict.get('url')}"
+            )
+            return "duplicate"
 
     async def _find_existing_discovery(self, url: str) -> SourceDiscovery | None:
         """
