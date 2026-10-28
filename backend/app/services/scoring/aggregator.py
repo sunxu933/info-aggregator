@@ -12,6 +12,20 @@ from app.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def _first_not_none(*values: Any) -> Any:
+    """Return the first value that is not None.
+
+    ``a or b`` cannot be used for score fallbacks: a legitimate score of
+    0.0 is falsy, so ``article.get("p1_relevance_score") or fallback`` silently
+    replaced a real 0.0 with the fallback (and then with the 0.5 default),
+    inflating the aggregate of the weakest articles.
+    """
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
 class ScoreAggregator:
     """
     分数聚合器
@@ -87,9 +101,18 @@ class ScoreAggregator:
         Returns:
             阶段一聚合分数 (0-1)
         """
-        relevance = article.get("p1_relevance_score") or article.get("relevance_score_stage1")
-        timeliness = article.get("p1_timeliness_score") or article.get("timeliness_score")
-        heuristic = article.get("p1_importance_score") or article.get("heuristic_score")
+        relevance = _first_not_none(
+            article.get("p1_relevance_score"),
+            article.get("relevance_score_stage1"),
+        )
+        timeliness = _first_not_none(
+            article.get("p1_timeliness_score"),
+            article.get("timeliness_score"),
+        )
+        heuristic = _first_not_none(
+            article.get("p1_importance_score"),
+            article.get("heuristic_score"),
+        )
 
         # 处理None值
         relevance = relevance if relevance is not None else 0.5
@@ -124,11 +147,20 @@ class ScoreAggregator:
         """
         depth = article.get("depth_score")
         uniqueness = article.get("uniqueness_score")
-        relevance_s2 = article.get("p2_relevance_score") or article.get("relevance_score_stage2")
+        relevance_s2 = _first_not_none(
+            article.get("p2_relevance_score"),
+            article.get("relevance_score_stage2"),
+        )
 
         # 阶段一的时效性和启发式分数 (在阶段二中以 20% + 5% 形式保留)
-        timeliness = article.get("p1_timeliness_score") or article.get("timeliness_score")
-        heuristic = article.get("p1_importance_score") or article.get("heuristic_score")
+        timeliness = _first_not_none(
+            article.get("p1_timeliness_score"),
+            article.get("timeliness_score"),
+        )
+        heuristic = _first_not_none(
+            article.get("p1_importance_score"),
+            article.get("heuristic_score"),
+        )
 
         # 处理None值
         depth = depth if depth is not None else 0.5

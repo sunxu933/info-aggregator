@@ -291,6 +291,7 @@ async def test_filter_by_date(db_session: AsyncSession, client: AsyncClient):
         url="https://biznews.com/today",
         fetched_at=today + timedelta(hours=1),
         processing_status="completed",
+        score_date=today.date(),
     )
     article2 = Article(
         source_id=source.id,
@@ -299,6 +300,7 @@ async def test_filter_by_date(db_session: AsyncSession, client: AsyncClient):
         url="https://biznews.com/yesterday",
         fetched_at=yesterday + timedelta(hours=1),
         processing_status="completed",
+        score_date=yesterday.date(),
     )
     db_session.add_all([article1, article2])
     await db_session.commit()
@@ -427,6 +429,8 @@ async def test_filter_top20(db_session: AsyncSession, client: AsyncClient):
         fetched_at=now,
         processing_status="completed",
         final_rank_percentile=98.5,
+        is_top20=True,
+        score_date=datetime.now(UTC).date(),
     )
     article2 = Article(
         source_id=source.id,
@@ -436,6 +440,8 @@ async def test_filter_top20(db_session: AsyncSession, client: AsyncClient):
         fetched_at=now,
         processing_status="completed",
         final_rank_percentile=75.0,
+        is_top20=False,
+        score_date=datetime.now(UTC).date(),
     )
     db_session.add_all([article1, article2])
     await db_session.commit()
@@ -666,6 +672,8 @@ async def test_get_top20(db_session: AsyncSession, client: AsyncClient):
             processing_status="completed",
             final_rank_score=score,
             final_rank_percentile=score * 100,
+            is_top20=True,
+            score_date=today.date(),
         )
         articles.append(article)
     db_session.add_all(articles)
@@ -729,7 +737,12 @@ async def test_skip_validation(db_session: AsyncSession, client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_filter_top20_false(db_session: AsyncSession, client: AsyncClient):
-    """Test is_top20=False filter returns articles regardless of percentile."""
+    """Test is_top20=False returns exactly the articles not flagged as Top20.
+
+    The router used to translate the filter into a percentile range and
+    ignore the requested value, so is_top20=true and is_top20=false returned
+    the same rows.
+    """
     domain = Domain(name="Space", description="Space news")
     db_session.add(domain)
     await db_session.flush()
@@ -752,6 +765,8 @@ async def test_filter_top20_false(db_session: AsyncSession, client: AsyncClient)
         fetched_at=now,
         processing_status="completed",
         final_rank_percentile=98.0,
+        is_top20=True,
+        daily_rank=1,
     )
     low_article = Article(
         source_id=source.id,
@@ -761,17 +776,22 @@ async def test_filter_top20_false(db_session: AsyncSession, client: AsyncClient)
         fetched_at=now - timedelta(hours=1),
         processing_status="completed",
         final_rank_percentile=50.0,
+        is_top20=False,
     )
     db_session.add_all([top_article, low_article])
     await db_session.commit()
 
-    # is_top20=False applies the same filter (percentile >= 95 and <= 100),
-    # so both True and False values trigger the where clause
     response = await client.get("/api/v1/articles?is_top20=false")
     assert response.status_code == 200
     data = response.json()
 
-    # is_top20=False still applies the percentile filter per the router code
+    # Only the unflagged article comes back.
+    assert data["total"] == 1
+    assert data["items"][0]["title"] == "Low Percentile Article"
+
+    # And the flag itself selects the other one.
+    response = await client.get("/api/v1/articles?is_top20=true")
+    data = response.json()
     assert data["total"] == 1
     assert data["items"][0]["title"] == "High Percentile Article"
 
@@ -844,6 +864,7 @@ async def test_score_date_combined_with_other_filters(
         fetched_at=today + timedelta(hours=2),
         processing_status="completed",
         language="en",
+        score_date=today.date(),
     )
     # Article matching date but pending status
     article2 = Article(
@@ -854,6 +875,7 @@ async def test_score_date_combined_with_other_filters(
         fetched_at=today + timedelta(hours=1),
         processing_status="pending",
         language="en",
+        score_date=today.date(),
     )
     db_session.add_all([article1, article2])
     await db_session.commit()
@@ -972,6 +994,8 @@ async def test_get_top20_excludes_duplicates(
         final_rank_score=0.85,
         final_rank_percentile=90.0,
         is_duplicate=False,
+        is_top20=True,
+        score_date=today.date(),
     )
     # Create a duplicate article with a high score
     duplicate_article = Article(
@@ -984,6 +1008,8 @@ async def test_get_top20_excludes_duplicates(
         final_rank_score=0.95,
         final_rank_percentile=99.0,
         is_duplicate=True,
+        is_top20=True,
+        score_date=today.date(),
     )
     db_session.add_all([regular_article, duplicate_article])
     await db_session.commit()
@@ -1038,6 +1064,8 @@ async def test_get_top20_limits_to_20(
             processing_status="completed",
             final_rank_score=0.99 - (i * 0.01),
             final_rank_percentile=99.0 - (i * 2.0),
+            is_top20=True,
+            score_date=today.date(),
         )
         articles.append(article)
     db_session.add_all(articles)
@@ -1209,6 +1237,8 @@ async def test_top20_without_score_date_defaults_to_today(
         final_rank_score=0.92,
         final_rank_percentile=96.0,
         is_duplicate=False,
+        is_top20=True,
+        score_date=today.date(),
     )
     db_session.add(article)
     await db_session.commit()
@@ -1256,6 +1286,8 @@ async def test_list_articles_all_filters_combined(
         processing_status="completed",
         language="en",
         final_rank_percentile=97.0,
+        is_top20=True,
+        score_date=today.date(),
     )
     # Article with wrong status
     wrong_status = Article(
@@ -1267,6 +1299,8 @@ async def test_list_articles_all_filters_combined(
         processing_status="pending",
         language="en",
         final_rank_percentile=97.0,
+        is_top20=True,
+        score_date=today.date(),
     )
     # Article with wrong language
     wrong_lang = Article(
@@ -1278,6 +1312,8 @@ async def test_list_articles_all_filters_combined(
         processing_status="completed",
         language="zh",
         final_rank_percentile=97.0,
+        is_top20=True,
+        score_date=today.date(),
     )
     db_session.add_all([matching, wrong_status, wrong_lang])
     await db_session.commit()
@@ -1911,6 +1947,8 @@ class TestGetTop20FullEndpoint:
             final_rank_score=0.91,
             final_rank_percentile=97.0,
             published_at=today + timedelta(hours=4),
+            is_top20=True,
+            score_date=today.date(),
         )
         db_session.add(article)
         await db_session.commit()
@@ -1958,6 +1996,8 @@ class TestGetTop20FullEndpoint:
             final_rank_score=0.88,
             final_rank_percentile=94.0,
             is_duplicate=False,
+            is_top20=True,
+            score_date=today.date(),
         )
         db_session.add(article)
         await db_session.commit()
@@ -2001,6 +2041,8 @@ class TestGetTop20FullEndpoint:
             url="https://top20null.com/no-score",
             fetched_at=today + timedelta(hours=1),
             processing_status="fetched",
+            is_top20=True,
+            score_date=today.date(),
         )
         # Article with a score
         article_with_score = Article(
@@ -2012,6 +2054,8 @@ class TestGetTop20FullEndpoint:
             processing_status="completed",
             final_rank_score=0.85,
             final_rank_percentile=90.0,
+            is_top20=True,
+            score_date=today.date(),
         )
         db_session.add_all([article_no_score, article_with_score])
         await db_session.commit()
@@ -2061,6 +2105,8 @@ class TestGetTop20FullEndpoint:
             final_rank_score=0.80,
             final_rank_percentile=85.0,
             is_duplicate=False,
+            is_top20=True,
+            score_date=today.date(),
         )
         duplicate = Article(
             source_id=source.id,
@@ -2072,6 +2118,8 @@ class TestGetTop20FullEndpoint:
             final_rank_score=0.95,
             final_rank_percentile=99.0,
             is_duplicate=True,
+            is_top20=True,
+            score_date=today.date(),
         )
         db_session.add_all([regular, duplicate])
         await db_session.commit()
@@ -2121,6 +2169,8 @@ class TestGetTop20FullEndpoint:
             final_rank_score=0.90,
             final_rank_percentile=99.0,
             hidden_by_feedback=False,
+            is_top20=True,
+            score_date=today.date(),
         )
         hidden = Article(
             source_id=source.id,
@@ -2132,6 +2182,8 @@ class TestGetTop20FullEndpoint:
             final_rank_score=0.85,
             final_rank_percentile=95.0,
             hidden_by_feedback=True,
+            is_top20=True,
+            score_date=today.date(),
         )
         low = Article(
             source_id=source.id,
@@ -2143,6 +2195,8 @@ class TestGetTop20FullEndpoint:
             final_rank_score=0.70,
             final_rank_percentile=80.0,
             hidden_by_feedback=False,
+            is_top20=True,
+            score_date=today.date(),
         )
         db_session.add_all([high, hidden, low])
         await db_session.commit()
@@ -2182,7 +2236,8 @@ class TestGetTop20FullEndpoint:
         today_str = today.strftime("%Y-%m-%d")
 
         # 21 scored articles; article k has score 0.90 - k*0.01 (so k=0 is highest).
-        # Mark article #4 (rank 5 by score) as hidden_by_feedback.
+        # The scoring task flagged the first 20 of them (k=20 was never part
+        # of the Top20 set). Article #4 (rank 5 by score) is hidden by feedback.
         articles = []
         for k in range(21):
             articles.append(
@@ -2196,6 +2251,8 @@ class TestGetTop20FullEndpoint:
                     final_rank_score=0.90 - k * 0.01,
                     final_rank_percentile=99.0 - k,
                     hidden_by_feedback=(k == 4),
+                    is_top20=(k < 20),
+                    score_date=today.date(),
                 )
             )
         db_session.add_all(articles)
@@ -2208,12 +2265,15 @@ class TestGetTop20FullEndpoint:
         data = response.json()
 
         urls = [item["url"] for item in data["items"]]
-        # Still 20 items (former #21 promoted)
-        assert len(urls) == 20, f"expected 20 items, got {len(urls)}"
+        # The endpoint returns the Top20 set the scoring task produced (the
+        # is_top20 flag), not a fresh "top 20 by score" computation. A
+        # flagged article that the user hid is dropped from the list, and no
+        # back-fill happens: the unflagged #21 stays out.
+        assert len(urls) == 19, f"expected 19 items, got {len(urls)}"
         # Hidden article excluded
         assert "https://top20promote.com/a-4" not in urls
-        # Former #21 (k=20) promoted into the slot
-        assert "https://top20promote.com/a-20" in urls
+        # The former #21 was never part of the flagged set
+        assert "https://top20promote.com/a-20" not in urls
 
     @pytest.mark.asyncio
     async def test_top20_item_fields_with_source_name(
@@ -2249,6 +2309,8 @@ class TestGetTop20FullEndpoint:
             final_rank_score=0.9234,
             final_rank_percentile=96.78,
             published_at=today + timedelta(hours=0, minutes=30),
+            is_top20=True,
+            score_date=today.date(),
         )
         db_session.add(article)
         await db_session.commit()
@@ -2302,6 +2364,8 @@ class TestGetTop20FullEndpoint:
             processing_status="completed",
             final_rank_score=0.90,
             final_rank_percentile=95.0,
+            is_top20=True,
+            score_date=today.date(),
         )
         db_session.add(article)
         await db_session.commit()
@@ -2405,6 +2469,8 @@ class TestGetTop20FullEndpoint:
                 final_rank_score=score,
                 final_rank_percentile=score * 100,
                 published_at=today + timedelta(hours=i),
+                is_top20=True,
+                score_date=today.date(),
             )
             db_session.add(article)
         await db_session.commit()
@@ -2458,6 +2524,8 @@ class TestGetTop20FullEndpoint:
             processing_status="completed",
             final_rank_score=0.99,
             final_rank_percentile=99.0,
+            is_top20=True,
+            score_date=yesterday.date(),
         )
         # Article from today
         today_article = Article(
@@ -2469,6 +2537,8 @@ class TestGetTop20FullEndpoint:
             processing_status="completed",
             final_rank_score=0.85,
             final_rank_percentile=90.0,
+            is_top20=True,
+            score_date=today.date(),
         )
         db_session.add_all([yesterday_article, today_article])
         await db_session.commit()
@@ -2516,6 +2586,8 @@ class TestGetTop20FullEndpoint:
             processing_status="completed",
             final_rank_score=0.85,
             final_rank_percentile=None,
+            is_top20=True,
+            score_date=today.date(),
         )
         db_session.add(article)
         await db_session.commit()

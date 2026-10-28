@@ -148,6 +148,39 @@ class TestAggregateStage1:
         # All defaults to 0.5: 0.5*0.4 + 0.5*0.3 + 0.5*0.3 = 0.5
         assert abs(score - 0.5) < 0.01
 
+    def test_aggregate_stage1_keeps_zero_scores(
+        self, aggregator: ScoreAggregator
+    ) -> None:
+        """A real 0.0 score must not be replaced by the 0.5 default.
+
+        The fallback used ``a or b``: 0.0 is falsy, so a genuinely worthless
+        article was silently promoted to the 0.5 neutral score.
+        """
+        article = {
+            "p1_relevance_score": 0.0,
+            "p1_timeliness_score": 0.0,
+            "p1_importance_score": 0.0,
+        }
+
+        score = aggregator.aggregate_stage1(article)
+
+        assert abs(score - 0.0) < 1e-9
+
+    def test_aggregate_stage1_zero_relevance_is_not_upgraded(
+        self, aggregator: ScoreAggregator
+    ) -> None:
+        """Only the zeroed dimension drops; the others keep their value."""
+        article = {
+            "p1_relevance_score": 0.0,
+            "p1_timeliness_score": 0.7,
+            "p1_importance_score": 0.6,
+        }
+
+        score = aggregator.aggregate_stage1(article)
+
+        # 0.0*0.4 + 0.7*0.3 + 0.6*0.3 = 0.39
+        assert abs(score - 0.39) < 0.01
+
     def test_aggregate_stage1_none_scores(
         self, aggregator: ScoreAggregator
     ) -> None:
@@ -180,7 +213,12 @@ class TestAggregateStage1:
     def test_aggregate_stage1_zero_scores(
         self, aggregator: ScoreAggregator
     ) -> None:
-        """Test stage 1 aggregation with all zero scores."""
+        """Test stage 1 aggregation with all zero scores.
+
+        A genuine 0.0 must survive: the old fallback chain used ``or 0.5``,
+        and 0.0 is falsy, so a worthless article was silently promoted to
+        the neutral 0.5 score.
+        """
         article = {
             "p1_relevance_score": 0.0,
             "p1_timeliness_score": 0.0,
@@ -189,8 +227,7 @@ class TestAggregateStage1:
 
         score = aggregator.aggregate_stage1(article)
 
-        # 0.0 is falsy, so `or 0.5` kicks in -> all scores become 0.5
-        assert abs(score - 0.5) < 0.01
+        assert abs(score - 0.0) < 1e-9
 
 
 # ---------------------------------------------------------------------------
@@ -266,10 +303,9 @@ class TestAggregateStage2:
     ) -> None:
         """Test stage 2 aggregation when all scores are 0.0.
 
-        depth/uniqueness use `is not None` so 0.0 stays 0.0,
-        but p2_relevance_score, timeliness, and heuristic use `or` chaining
-        so 0.0 (falsy) falls through to the alternative key, then
-        `is not None` check defaults them to 0.5.
+        Every dimension keeps its 0.0: the fallback picks the first value
+        that is not None, so a falsy 0.0 is no longer mistaken for a
+        missing score and promoted to the 0.5 neutral value.
         """
         article = {
             "depth_score": 0.0,
@@ -281,11 +317,28 @@ class TestAggregateStage2:
 
         score = aggregator.aggregate_stage2(article)
 
-        # Design 6.3 five-dimension direct sum:
-        # depth 0.0*0.25 + uniqueness 0.0*0.25 + relevance_s2 0.5*0.25
-        #   + timeliness 0.5*0.20 + heuristic 0.5*0.05
-        # = 0 + 0 + 0.125 + 0.10 + 0.025 = 0.25
-        assert abs(score - 0.25) < 0.01
+        # Design 6.3 five-dimension direct sum, all zeros:
+        # depth 0.0*0.25 + uniqueness 0.0*0.25 + relevance_s2 0.0*0.25
+        #   + timeliness 0.0*0.20 + heuristic 0.0*0.05 = 0.0
+        assert abs(score - 0.0) < 1e-9
+
+    def test_aggregate_stage2_zero_relevance_is_not_upgraded(
+        self, aggregator: ScoreAggregator
+    ) -> None:
+        """A zero LLM relevance keeps its 25% weight as zero."""
+        article = {
+            "depth_score": 0.9,
+            "uniqueness_score": 0.8,
+            "p2_relevance_score": 0.0,
+            "p1_timeliness_score": 0.7,
+            "p1_importance_score": 0.6,
+        }
+
+        score = aggregator.aggregate_stage2(article)
+
+        # 0.9*0.25 + 0.8*0.25 + 0.0*0.25 + 0.7*0.20 + 0.6*0.05
+        # = 0.225 + 0.2 + 0 + 0.14 + 0.03 = 0.595
+        assert abs(score - 0.595) < 0.01
 
     def test_aggregate_stage2_clamps_to_range(
         self, aggregator: ScoreAggregator

@@ -403,15 +403,22 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
   夹具上提需要按 scope 分叉(b4 要 function 级、b1/b7 要 session 级),留作后续。
 - **LLM 日榜天生不稳定**:`temperature=0` 仍有 3/10 篇波动,排名会随重跑互换。
   若要稳定榜单,需把 LLM 输出固定(录制回放)或改用确定性评分。
-- **「每日 Top20」在数据层没有日期维度**(2026-10-28 影子差分期间发现):
-  `articles` 表无 `score_date` 列,「当日」只能用 `fetched_at` 近似;
-  `generate_top20_task` 清除旧标记的范围也只限于 `fetched_at` 当天
-  (`scoring_tasks.py:1296-1307`)→ **跨天叠加**:实测 domain 9 有 **84 篇**
-  `is_top20`(每个 `daily_rank` 重复 4–5 次,created_at 跨 7-27 → 10-27)。
-  另有三处语义漂移:`daily_rank` 全仓无读取点(只写列);
-  `list_articles(is_top20=True)` 实际过滤的是 `final_rank_percentile 95..100`
-  (`articles.py:158-164`);`/articles/top20/{domain_id}` 完全不读这两列,
-  而是现算 `ORDER BY final_rank_score DESC LIMIT 20`(`articles.py:329-343`)。
-  → **用户看到的 Top20 与任务算出的当日 Top20 不是同一个东西**。详见
-  `docs/CAPABILITY-MATRIX.md` §2.1.1,列为 S8。
+- ~~**「每日 Top20」在数据层没有日期维度**~~ **已修(S8+S7, 2026-10-28)**:
+  新增 `articles.score_date`(Date)+ `articles.p2_relevance_score`(Float),
+  迁移 `c1d2e3f4a5b6`(回填 + 历史去重)。现在:
+  - `score_stage1` 给文章盖 `score_date = target_date.date()`;
+  - `generate_top20_task` **清除该 domain 全部旧标记**(不再只清 fetched_at 当天),
+    评选条件改为 `score_date == 目标日` → **不再跨天叠加**;
+  - `list_articles(is_top20=)` 真读 `is_top20` 列(原来恒套 percentile 95..100、
+    且忽略参数值);`score_date` 过滤改读 `score_date` 列;
+  - `/articles/top20` 与 `/articles/top20/{domain_id}` 都改读 `is_top20` 标记
+    (原来现算 `ORDER BY final_rank_score DESC LIMIT 20`)→ 用户看到的与任务算出的
+    终于是同一个东西;
+  - `daily_rank` 现在有读取点(两个 top20 端点按它排序)。
+  - 真库实测:迁移前 195 篇 `is_top20`(domain 9 占 84 篇、rank 重复 4–5 次)→
+    迁移后 **62 篇**,每 domain 仅 1 个评分日,`(domain, score_date, daily_rank)`
+    重复数 **0**。
+  - 顺带修了 `ScoreAggregator` 的 `or` 假值 bug:`a or b` 让真实的 `0.0` 分数被
+    静默升级成 0.5 默认值(阶段一/阶段二都受影响),改为「取第一个非 None」。
+  详见 `docs/CAPABILITY-MATRIX.md` §2.1.1。
 

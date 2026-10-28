@@ -3,7 +3,7 @@ Article model for content tracking and scoring.
 
 Represents articles collected from information sources with quality metrics.
 """
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from math import ceil
 from typing import Any
 
@@ -18,6 +18,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    Date,
     Float,
     ForeignKey,
     Index,
@@ -211,6 +212,10 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
     p2_cross_link_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     p2_depth_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     p2_uniqueness_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # LLM relevance for stage 2 (25% of the p2_raw aggregate). It was
+    # computed but never persisted, so a quarter of the stage-2 signal could
+    # not be audited after the fact.
+    p2_relevance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     p2_raw_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     p2_raw_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
 
@@ -243,6 +248,11 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
     is_duplicate: Mapped[bool] = mapped_column(Boolean, default=False)
     is_top20: Mapped[bool] = mapped_column(Boolean, default=False)
     daily_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The scoring day the article belongs to. "Daily Top20" needs a real
+    # date dimension: previously the only date on an article was fetched_at,
+    # so the Top20 marker accumulated across days (one domain ended up with
+    # 84 flagged articles whose daily_rank repeated 4-5 times).
+    score_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     # Negative user feedback hides this article from Top20 (score <= 2)
     hidden_by_feedback: Mapped[bool] = mapped_column(
         Boolean,
@@ -281,6 +291,8 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
         Index("ix_articles_fetched_at", "fetched_at"),
         Index("ix_articles_is_duplicate", "is_duplicate"),
         Index("ix_articles_source_published", "source_id", "published_at"),
+        Index("ix_articles_score_date", "score_date"),
+        Index("ix_articles_domain_score_date", "domain_id", "score_date"),
     )
 
     def __repr__(self) -> str:

@@ -92,6 +92,13 @@ class Phase2Scores(BaseModel):
     uniqueness_score: float | None = Field(
         None, ge=0, le=1, description="LLM content-uniqueness score", alias="p2_uniqueness_score"
     )
+    relevance_score: float | None = Field(
+        None,
+        ge=0,
+        le=1,
+        description="LLM relevance score (25% of the stage-2 aggregate)",
+        alias="p2_relevance_score",
+    )
     p2_raw_score: float | None = Field(
         None, ge=0, le=1, description="Raw Phase 2 score", alias="p2_raw_score"
     )
@@ -152,6 +159,9 @@ class ArticleResponse(
     is_top20: bool = Field(default=False, description="Whether article is in domain Top20")
     daily_rank: int | None = Field(
         None, ge=1, description="Rank within the domain Top20 (1-20)"
+    )
+    score_date: date | None = Field(
+        None, description="The scoring day the article was ranked for"
     )
     hidden_by_feedback: bool = Field(
         default=False, description="Whether the article was hidden by negative feedback"

@@ -14,7 +14,7 @@ Journey:
   5. HTTP trigger endpoints return 200 (Celery ``.delay`` mocked) and 404
      for an unknown domain.
   6. Stats endpoint reports the distribution without touching the
-     ``Article.score_date`` column (which the model does not define).
+     ``Article.score_date`` column (the stats route has no date filter).
 
 Architectural notes (verified against backend contract):
 - The quality router declares ``prefix="/quality"`` (quality.py:26) and is
@@ -36,9 +36,9 @@ Architectural notes (verified against backend contract):
   ``app.tasks.scoring_tasks``; the quality router imports them via
   ``from app.tasks.scoring_tasks import score_domain_articles,
   generate_daily_top20`` and invokes ``.delay(...)`` on each.
-- The Article model has NO ``score_date`` column, so any quality route that
-  filters by ``date`` will 500. We exercise the ``stats`` endpoint WITHOUT
-  a ``date`` query to stay on the happy path.
+- The Article model has a ``score_date`` column (added 2026-10-28), so the
+  quality routes that filter by date work again; the stats route is still
+  exercised WITHOUT a ``date`` query to stay on the happy path.
 - The scoring tasks use ``not Article.is_duplicate`` / ``not
   Article.is_deleted`` which Python evaluates to ``False`` on SQLAlchemy
   Boolean columns, producing ``WHERE 0 = 1`` in SQLite. The
@@ -444,6 +444,8 @@ async def test_top20_generation_marks_top_articles(
             published_at=target_date + timedelta(hours=2),
             processing_status="completed",
             final_rank_score=0.95 - i * 0.05,
+            # The Top20 task selects the articles of the scoring day.
+            score_date=target_date.date(),
             is_duplicate=False,
             is_deleted=False,
         )

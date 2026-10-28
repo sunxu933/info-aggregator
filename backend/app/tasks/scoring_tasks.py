@@ -321,6 +321,10 @@ async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[s
             article.p1_importance_confidence = importance_confidence
             article.p1_raw_score = raw_score
             article.p1_raw_confidence = raw_confidence
+            # The scoring day. "Daily Top20" is selected by this column, not
+            # by fetched_at: fetched_at says when the crawler saw the page,
+            # score_date says which day's ranking the article belongs to.
+            article.score_date = target_date.date()
             article.transition_to("stage1_completed")
 
             scored_count += 1
@@ -886,6 +890,12 @@ async def _score_stage2_async(
                 relevance_s2 = score_result.get("relevance_score")
                 article.p2_depth_score = depth if depth is not None else 0.5
                 article.p2_uniqueness_score = uniqueness if uniqueness is not None else 0.5
+                # The LLM relevance carries 25% of the stage-2 aggregate but
+                # was never persisted, so that quarter of the signal could not
+                # be audited after the fact.
+                article.p2_relevance_score = (
+                    relevance_s2 if relevance_s2 is not None else 0.5
+                )
                 # 旧列保留 (观察期 1 周) 以保证既有查询/前端展示不崩
                 article.p2_citation_score = article.p2_depth_score
                 article.p2_cross_link_score = article.p2_uniqueness_score
@@ -1275,9 +1285,6 @@ async def _generate_top20_async(domain_id: int, date: str | None) -> dict[str, A
     else:
         target_date = datetime.now(UTC).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
 
-    date_start = target_date
-    date_end = target_date + timedelta(days=1)
-
     async with get_db_context() as db:
         # 获取领域
         domain_result = await db.execute(
@@ -1293,27 +1300,29 @@ async def _generate_top20_async(domain_id: int, date: str | None) -> dict[str, A
                 "top20_count": 0,
             }
 
-        # 先清除当日的旧Top20标记
+        # Clear the previous Top20 markers for this domain -- ALL of them,
+        # not just the ones fetched within today's window. The old code
+        # cleared by a fetched_at range, so every day added a fresh set of 20
+        # flags on top of the older ones (a domain accumulated 84 flagged
+        # articles whose daily_rank repeated 4-5 times).
         await db.execute(
             update(Article)
             .where(
                 and_(
                     Article.domain_id == domain_id,
-                    Article.fetched_at >= date_start,
-                    Article.fetched_at < date_end,
+                    Article.is_top20 == True,  # noqa: E712
                 )
             )
             .values(is_top20=False, daily_rank=None)
         )
 
-        # 获取合格文章（已完成评分，非重复，未删除）
+        # 合格文章（已完成评分，非重复，未删除，且属于目标评分日）
         qualified_query = (
             select(Article)
             .where(
                 and_(
                     Article.domain_id == domain_id,
-                    Article.fetched_at >= date_start,
-                    Article.fetched_at < date_end,
+                    Article.score_date == target_date.date(),
                     Article.final_rank_score.is_not(None),
                     Article.hidden_by_feedback.is_not(True),
                     Article.is_duplicate == False,  # noqa: E712
@@ -1536,12 +1545,12 @@ async def _cleanup_old_top20_async(days: int) -> dict[str, Any]:
     cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
 
     async with get_db_context() as db:
-        # 清除旧文章的Top20标记
+        # 清除旧文章的Top20标记 (by scoring day, not by fetch time)
         stmt = (
             update(Article)
             .where(
                 and_(
-                    Article.fetched_at < cutoff,
+                    Article.score_date < cutoff.date(),
                     Article.is_top20,
                 )
             )

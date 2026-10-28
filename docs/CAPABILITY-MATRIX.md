@@ -206,7 +206,10 @@ p2_raw = 0.25*depth + 0.25*uniqueness + 0.25*relevance_s2
 
 ### 2.1.1 「每日 Top20」在数据层没有日期维度 —— 三处语义漂移
 
-**实测证据**(活库):
+> **已于 2026-10-28 修复(S8+S7)**。下面保留**修复前**的实测证据作为对照,
+> 修复内容与验证结果见本节末尾的「修复记录」。
+
+**实测证据**(活库,修复前):
 
 ```
 articles.is_top20 = TRUE 的文章:195 篇,分布在 4 个 domain
@@ -237,6 +240,31 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 
 > 这一条正是「按文件组织」掩盖问题的典型:任务、API、统计三处各自正确,
 > 合起来「每日 Top20」这个能力在数据层是破的。ADR-001 的能力层收敛能顺带解决它。
+
+#### 修复记录(S8 + S7,2026-10-28)
+
+| 项 | 修复前 | 修复后 |
+|---|---|---|
+| 日期维度 | 无 `score_date` 列,「当日」= `fetched_at` 近似 | 新增 `articles.score_date`(Date),stage1 打分时盖 `target_date.date()` |
+| 清除范围 | 只清 `fetched_at` 落在当天的 → 跨天叠加 | **清该 domain 全部旧标记**,再按 `score_date == 目标日` 评选 |
+| `daily_rank` | 只写不读 | 两个 top20 端点按它排序(有读取点了) |
+| `list_articles(is_top20=)` | 恒套 `percentile 95..100`,忽略参数值 | 真读 `is_top20` 列,true/false 语义分开 |
+| `score_date` 过滤 | 走 `fetched_at` 区间 | 走 `score_date` 列 |
+| `/articles/top20[/{domain_id}]` | 现算 `ORDER BY final_rank_score DESC LIMIT 20` | 读 `is_top20` 标记(与任务产出同一个集合) |
+| LLM 阶段二相关性 | 算但**不落库**(占 25% 权重) | 落 `p2_relevance_score` 并在 API 暴露 |
+
+**验证**:
+- 单元:新增 `test_generate_top20_does_not_accumulate_across_days`(连续两天跑,
+  断言标记数 = 当日篇数、`daily_rank` 唯一、旧日标记被清);
+- 影子库:造脏数据(同 (domain, daily_rank) 重复 7 次)→ 迁移后只剩 2 篇、
+  `downgrade -1` 干净回滚、`re-upgrade` 成功;
+- 真库:`pg_dump` 备份 40MB → `alembic upgrade head` → **195 篇 → 62 篇**,
+  每 domain 仅 1 个评分日,`(domain_id, score_date, daily_rank)` 重复数 **0**;
+- 生产复跑 Top20 任务后重复数仍为 0。
+
+**顺带修的 bug**:`ScoreAggregator` 用 `a or b` 做分数回退 → 真实的 `0.0` 分数
+(0.0 是 falsy)被静默升级成 0.5 默认值,阶段一/阶段二都受影响。
+改为「取第一个非 None」,并补了 0.0 回归测试。
 
 ### 2.2 git 考古:40/129 个生产模块自 2026-06-23 起从未被提交触碰 **[G]**
 
@@ -323,8 +351,8 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 | S4 | 反馈闭环探针 + 决策:接线 or 废弃 | 端到端探针:提交反馈 → 隐藏 → 聚合重算 → Top20 变化 | 我 + **你** | — |
 | S5 | 语义分组数据化(PropTech → 通用) | 新增第二个非地产领域,对比迁移前后该领域 Top20 | 我 + **你** | 领域配置回滚 |
 | S6 | ~~应用栈守护(现在会自己死)~~ **已完成(2026-10-28)**:`scripts/watchdog.py` + 两个计划任务(每 5 min / 登录)+ WSL boot 保活 | 杀进程 → 30s 内自愈(实测:backend/beat ≤60s in-run;Redis systemctl 冷启 ~15s;WSL 空闲自毁是历史死因根因) | 我 | `schtasks /Delete` + 删 wsl.conf boot 行 |
-| S7(可选) | 补 `p2_relevance_score` 列,让 25% 权重的信号可审计 | 加列后跑一次影子差分,反推值与落库值一致 | 我 | `alembic downgrade -1` |
-| **S8(新,P1)** | **修「每日 Top20」的日期维度**:加 `score_date` 列(或统一用 `fetched_at`),清除范围改为"该 domain 全部",`daily_rank` 要么被读要么删,`is_top20` 参数语义在两个端点对齐 | 影子差分探针:连续两天跑 Top20,断言 domain 内 `is_top20` 篇数恒 = 20 且 `daily_rank` 唯一 | 我 + **你**(控制台看日报) | 加列可 `alembic downgrade -1` |
+| S7(可选) | ~~补 `p2_relevance_score` 列~~ **已完成(2026-10-28)**:与 S8 同一迁移 `c1d2e3f4a5b6`;stage2 落库 + API 暴露 | 列存在 + stage2 写入 + `ArticleResponse.p2_relevance_score` 可读 | 我 | `alembic downgrade -1` |
+| **S8(新,P1)** | ~~修「每日 Top20」的日期维度~~ **已完成(2026-10-28)**:`articles.score_date` 列 + 清除范围改为"该 domain 全部" + 评选按 `score_date` + 两个端点都读 `is_top20` 标记 | 连续两天跑 Top20,断言 domain 内 `is_top20` 篇数 = 当日篇数且 `daily_rank` 唯一(单元测试 `test_generate_top20_does_not_accumulate_across_days`);真库实测 195 篇 → 62 篇、重复 (domain,score_date,daily_rank) = 0 | 我 + **你**(控制台看日报) | `alembic downgrade -1`(已在影子库演练) |
 
 ---
 
@@ -340,10 +368,11 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 5. **`mypy app/` 约 370 个历史报错**(strict 配置)。
 6. **测试可信度未证明**:没有做变异测试,"3484 passed"的证明力未知。
 7. **4 个历史测试账号**残留在库里。
-8. **LLM 输出不可复现**:`temperature=0` 仍有 3/10 篇波动 → 日榜排名天生不稳定,
-   且 `relevance_s2` 不落库 → 连事后归因都做不到。
-9. **「每日 Top20」无日期维度**:`is_top20` 跨天叠加(195 篇 / domain 9 累计 84 篇),
-   `daily_rank` 只写不读,`is_top20` 参数在两个端点含义不同 —— 见 §2.1.1。
+8. **LLM 输出不可复现**:`temperature=0` 仍有 3/10 篇波动 → 日榜排名天生不稳定。
+   ~~且 `relevance_s2` 不落库 → 连事后归因都做不到。~~
+   **已修(S7)**:`p2_relevance_score` 现在落库,事后归因可行。
+9. ~~**「每日 Top20」无日期维度**~~ **已修(S8)**:见 §2.1.1 修复记录 ——
+   真库 195 篇 → 62 篇,`(domain, score_date, daily_rank)` 重复数 0。
 
 ---
 

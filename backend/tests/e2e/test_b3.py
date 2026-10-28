@@ -27,7 +27,7 @@ External surfaces that would otherwise leave the process are mocked:
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -98,7 +98,11 @@ async def _stage_article(
     fetched_at: datetime | None = None,
     is_duplicate: bool = False,
     language: str = "en",
+    is_top20: bool = False,
+    daily_rank: int | None = None,
+    score_date: date | None = None,
 ) -> Article:
+    fetched = fetched_at or datetime.utcnow()
     article = Article(
         source_id=source_id,
         domain_id=domain_id,
@@ -106,13 +110,18 @@ async def _stage_article(
         url=url,
         excerpt=f"{title} — excerpt",
         published_at=datetime.utcnow() - timedelta(hours=1),
-        fetched_at=fetched_at or datetime.utcnow(),
+        fetched_at=fetched,
         processing_status="completed",
         final_rank_score=final_rank_score,
         final_rank_percentile=final_rank_percentile,
         language=language,
         word_count=300,
         is_duplicate=is_duplicate,
+        # The Top20 endpoints read the flag the scoring task writes and
+        # filter by the scoring day.
+        is_top20=is_top20,
+        daily_rank=daily_rank,
+        score_date=score_date if score_date is not None else fetched.date(),
     )
     db_session.add(article)
     await db_session.flush()
@@ -381,6 +390,8 @@ async def test_articles_top20_returns_scored_items_desc(
         final_rank_score=0.95,
         final_rank_percentile=99.0,
         fetched_at=today,
+        is_top20=True,
+        daily_rank=1,
     )
     await _stage_article(
         db_session,
@@ -391,6 +402,8 @@ async def test_articles_top20_returns_scored_items_desc(
         final_rank_score=0.80,
         final_rank_percentile=90.0,
         fetched_at=today,
+        is_top20=True,
+        daily_rank=2,
     )
     # A duplicate must be excluded from the Top20 set.
     await _stage_article(

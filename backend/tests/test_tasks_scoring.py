@@ -629,6 +629,79 @@ class TestGenerateTop20Task:
 class TestGenerateTop20Async:
     """Test async implementation of Top20 generation."""
 
+    async def test_generate_top20_does_not_accumulate_across_days(
+        self, db_session: AsyncSession, sample_domain: Domain
+    ) -> None:
+        """Regression: running Top20 on two consecutive days must not stack.
+
+        The old implementation cleared the flags of the *fetched_at window*
+        only, so every day added another set of 20 flags on top of the
+        previous ones (a production domain reached 84 flagged articles whose
+        daily_rank repeated 4-5 times over 7 different days).
+
+        Invariants after each run:
+          * the number of flagged articles equals the number of articles of
+            that scoring day (never more),
+          * daily_rank is unique inside the domain,
+          * the previous day's flags are gone.
+        """
+        from app.models.source import Source
+        source = Source(
+            name="CrossDay Source",
+            url="https://crossday.example.com",
+            source_type="rss",
+            domain_id=sample_domain.id,
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        today = datetime.now(UTC).replace(tzinfo=None)
+        yesterday = today - timedelta(days=1)
+
+        # 25 articles per day -> each day marks 20 of them.
+        for day_offset, day in ((0, today), (1, yesterday)):
+            for i in range(25):
+                db_session.add(
+                    Article(
+                        title=f"Day{day_offset} Article {i}",
+                        content="Content",
+                        url=f"https://crossday.example.com/d{day_offset}-{i}",
+                        source_id=source.id,
+                        domain_id=sample_domain.id,
+                        final_rank_score=0.99 - i * 0.01,
+                        fetched_at=day,
+                        score_date=day.date(),
+                        is_duplicate=False,
+                        is_deleted=False,
+                    )
+                )
+        await db_session.flush()
+
+        for day in (yesterday, today):
+            with patch(
+                "app.tasks.scoring_tasks.get_db_context",
+                _make_db_context_patch(db_session),
+            ):
+                result = await _generate_top20_async(
+                    domain_id=sample_domain.id, date=day.strftime("%Y-%m-%d")
+                )
+            assert result["success"] is True
+            assert result["top20_count"] == 20
+
+            stmt = select(Article).where(
+                Article.domain_id == sample_domain.id,
+                Article.is_top20.is_(True),
+            )
+            flagged = (await db_session.execute(stmt)).scalars().all()
+
+            # Exactly one day's worth of flags, no accumulation.
+            assert len(flagged) == 20, f"expected 20 flagged, got {len(flagged)}"
+            # All of them belong to the scored day.
+            assert {a.score_date for a in flagged} == {day.date()}
+            # daily_rank is unique inside the domain.
+            ranks = sorted(a.daily_rank for a in flagged)
+            assert ranks == list(range(1, 21))
+
     async def test_generate_top20_clears_old_marks(self, db_session: AsyncSession, sample_domain: Domain) -> None:
         """Test Top20 generation clears previous day's marks and reassigns."""
         from app.models.source import Source
@@ -652,6 +725,7 @@ class TestGenerateTop20Async:
                 domain_id=sample_domain.id,
                 final_rank_score=0.8 - i * 0.05,
                 fetched_at=old_date,
+                score_date=old_date.date(),
                 is_top20=True,  # Previously marked
                 daily_rank=i + 1,
                 is_duplicate=False,
@@ -704,6 +778,7 @@ class TestGenerateTop20Async:
                 domain_id=sample_domain.id,
                 final_rank_score=1.0 - i * 0.03,
                 fetched_at=datetime.now(UTC).replace(tzinfo=None),
+                score_date=datetime.now(UTC).date(),
                 is_duplicate=False,
                 is_deleted=False,
             )
@@ -747,6 +822,7 @@ class TestGenerateTop20Async:
                 domain_id=sample_domain.id,
                 final_rank_score=0.99,  # High score
                 fetched_at=datetime.now(UTC).replace(tzinfo=None),
+                score_date=datetime.now(UTC).date(),
                 is_duplicate=True,
                 is_deleted=False,
             )
@@ -762,6 +838,7 @@ class TestGenerateTop20Async:
                 domain_id=sample_domain.id,
                 final_rank_score=0.7,
                 fetched_at=datetime.now(UTC).replace(tzinfo=None),
+                score_date=datetime.now(UTC).date(),
                 is_duplicate=False,
                 is_deleted=False,
             )
@@ -935,6 +1012,7 @@ class TestCleanupOldTop20Async:
                 source_id=source.id,
                 domain_id=sample_domain.id,
                 fetched_at=old_date - timedelta(days=35),
+                score_date=(old_date - timedelta(days=35)).date(),
                 is_top20=True,
                 daily_rank=i + 1,
                 is_duplicate=False,
@@ -978,6 +1056,7 @@ class TestCleanupOldTop20Async:
             source_id=source.id,
             domain_id=sample_domain.id,
             fetched_at=recent_date,
+            score_date=recent_date.date(),
             is_top20=True,
             daily_rank=1,
             is_duplicate=False,

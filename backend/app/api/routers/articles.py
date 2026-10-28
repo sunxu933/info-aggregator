@@ -156,19 +156,15 @@ async def list_articles(
     if source_id is not None:
         query = query.where(Article.source_id == source_id)
     if is_top20 is not None:
-        query = query.where(
-            and_(
-                Article.final_rank_percentile >= 95,
-                Article.final_rank_percentile <= 100,
-            )
-        )
+        # Read the flag the Top20 task actually writes. The old code
+        # translated the filter into a percentile range and ignored the
+        # requested value, so is_top20=true and is_top20=false returned the
+        # same rows.
+        query = query.where(Article.is_top20 == is_top20)
     if score_date:
-        # Filter by fetched_at date
-        query_date = datetime.combine(score_date, datetime.min.time())
-        next_date = query_date + timedelta(days=1)
-        query = query.where(
-            and_(Article.fetched_at >= query_date, Article.fetched_at < next_date)
-        )
+        # Filter by the scoring day (the day the article was ranked), not by
+        # the fetch time.
+        query = query.where(Article.score_date == score_date)
     if processing_status:
         query = query.where(Article.processing_status == processing_status)
     if language:
@@ -223,19 +219,16 @@ async def get_global_top20(
         # volume). require_domain_owner 404s for domains the caller does not own.
         domain = await require_domain_owner(domain_id, session, current_user)
 
-    # Set date filter (optional)
+    # Set date filter (optional): the scoring day, not the fetch time.
     if score_date:
-        query_date = datetime.combine(score_date, datetime.min.time())
-        next_date = query_date + timedelta(days=1)
-        date_condition = and_(
-            Article.fetched_at >= query_date,
-            Article.fetched_at < next_date,
-        )
+        date_condition = Article.score_date == score_date
     else:
         date_condition = True
 
     # Build base conditions
     base_conditions = [
+        # The Top20 set the scoring task produced (not a fresh recomputation).
+        Article.is_top20.is_(True),
         Article.final_rank_score.is_not(None),
         Article.hidden_by_feedback.is_not(True),
         date_condition,
@@ -249,7 +242,7 @@ async def get_global_top20(
         select(Article)
         .options(selectinload(Article.source))
         .where(and_(*base_conditions))
-        .order_by(desc(Article.final_rank_score))
+        .order_by(func.coalesce(Article.daily_rank, 9999).asc(), desc(Article.final_rank_score))
         .limit(20)
     )
     query = query.where(_user_article_scope(current_user.id))
@@ -313,32 +306,30 @@ async def get_top20(
     # Verify the caller owns this domain before revealing anything about it.
     domain = await require_domain_owner(domain_id, session, current_user)
 
-    # Set date filter (optional)
+    # Set date filter (optional): the scoring day, not the fetch time.
     if score_date:
-        query_date = datetime.combine(score_date, datetime.min.time())
-        next_date = query_date + timedelta(days=1)
-        date_condition = and_(
-            Article.fetched_at >= query_date,
-            Article.fetched_at < next_date,
-        )
+        date_condition = Article.score_date == score_date
     else:
-        # No date filter - return all scored articles
+        # No date filter - the current Top20 set of the domain.
         date_condition = True
 
-    # Get top 20 articles with highest final scores
+    # The Top20 set the scoring task actually produced. The old code
+    # recomputed "top 20 by final_rank_score" here, which is a different
+    # thing than the daily Top20 the user sees elsewhere in the product.
     query = (
         select(Article)
         .options(selectinload(Article.source))
         .where(
             and_(
                 Article.domain_id == domain_id,
+                Article.is_top20.is_(True),
                 Article.final_rank_score.is_not(None),
                 Article.hidden_by_feedback.is_not(True),
                 date_condition,
                 Article.is_duplicate.is_not(True),
             )
         )
-        .order_by(desc(Article.final_rank_score))
+        .order_by(func.coalesce(Article.daily_rank, 9999).asc(), desc(Article.final_rank_score))
         .limit(20)
     )
     query = query.where(_user_article_scope(current_user.id))
