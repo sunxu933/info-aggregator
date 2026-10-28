@@ -1,0 +1,285 @@
+{
+  "version": {
+    "has_dead_scoring_pipeline": true,
+    "llm_client_base_has_post_chat": false,
+    "app_env": "production",
+    "debug": false,
+    "scoring_daily_limit": 200,
+    "database": "info_aggregator_shadow",
+    "redis": "redis://127.0.0.1:6379/10"
+  },
+  "errors": [],
+  "stage1": {
+    "success": true,
+    "domain_id": 9,
+    "domain_name": "PROBE-domain",
+    "date": "2026-10-28",
+    "articles_scored": 10,
+    "embedding_used_count": 0
+  },
+  "stage2": {
+    "success": true,
+    "domain_id": 9,
+    "domain_name": "PROBE-domain",
+    "date": "2026-10-28",
+    "articles_scored": 10,
+    "candidate_count": 10
+  },
+  "snapshot": {
+    "per_article": {
+      "81": {
+        "id": 81,
+        "p1_relevance_score": 0.085,
+        "p1_timeliness_score": 0.9595335077539611,
+        "p1_importance_score": 0.7999999999999999,
+        "p1_raw_score": 0.5618600523261883,
+        "p2_depth_score": 0.65,
+        "p2_uniqueness_score": 0.7,
+        "p2_raw_score": 0.7569067015507923,
+        "final_rank_score": 0.698392706783411,
+        "final_rank_percentile": 90.0,
+        "processing_status": "completed",
+        "is_top20": true,
+        "daily_rank": 2
+      },
+      "82": {
+        "id": 82,
+        "p1_relevance_score": 0.085,
+        "p1_timeliness_score": 0.9597290541561315,
+        "p1_importance_score": 0.7999999999999999,
+        "p1_raw_score": 0.5619187162468394,
+        "p2_depth_score": 0.75,
+        "p2_uniqueness_score": 0.8,
+        "p2_raw_score": 0.8319458108312263,
+        "final_rank_score": 0.7509376824559102,
+        "final_rank_percentile": 100.0,
+        "processing_status": "completed",
+        "is_top20": true,
+        "daily_rank": 1
+      },
+      "83": {
+        "id": 83,
+        "p1_relevance_score": 0.1,
+        "p1_timeliness_score": 0.9604330430243023,
+        "p1_importance_score": 0.7999999999999999,
+        "p1_raw_score": 0.5681299129072906,
+        "p2_depth_score": 0.65,
+        "p2_uniqueness_score": 0.75,
+        "p2_raw_score": 0.7195866086048606,
+        "final_rank_score": 0.6741495998955895,
+        "final_rank_percentile": 80.0,
+        "processing_status": "completed",
+        "is_top20": true,
+        "daily_rank": 3
+      },
+      "84": {
+        "id": 84,
+        "p1_relevance_score": 0.085,
+        "p1_timeliness_score": 0.9662339463399722,
+        "p1_importance_score": 0.7,
+        "p1_raw_score": 0.5338701839019916,
+        "p2_depth_score": 0.25,
+        "p2_uniqueness_score": 0.2,
+        "p2_raw_score": 0.4282467892679944,
+        "final_rank_score": 0.4599338076581935,
+        "final_rank_percentile": 30.0,
+        "processing_status": "completed",
+        "is_top20": true,
+        "daily_rank": 5
+      },
+      "85": {
+        "id": 85,
+        "p1_relevance_score": 0.1,
+        "p1_timeliness_score": 0.5,
+        "p1_importance_score": 0.5,
+        "p1_raw_score": 0.33999999999999997,
+        "p2_depth_score": 0.35,
+        "p2_uniqueness_score": 0.4,
+        "p2_raw_score": 0.5,
+        "final_rank_score": 0.45199999999999996,
+        "final_rank_percentile": 50.0,
+        "processing_status": "completed",
+        "is_top20": true,
+        "daily_rank": 6
+      },
+      "86": {
+        "id": 86,
+        "p1_relevance_score": 0.085,
+        "p1_timeliness_score": 0.5,
+        "p1_importance_score": 0.5,
+        "p1_raw_score": 0.33399999999999996,
+        "p2_depth_score": 0.35,
+        "p2_uniqueness_score": 0.3,
+        "p2_raw_score": 0.42500000000000004,
+        "final_rank_score": 0.39769999999999994,
+        "final_rank_percentile": 20.0,
+        "processing_status": "completed",
+        "is_top20": true,
+        "daily_rank": 9
+      },
+      "87": {
+        "id": 87,
+        "p1_relevance_score": 0.085,
+        "p1_timeliness_score": 0.5,
+        "p1_importance_score": 0.5,
+        "p1_raw_score": 0.33399999999999996,
+        "p2_depth_score": 0.25,
+        "p2_uniqueness_score": 0.2,
+        "p2_raw_score": 0.38750000000000007,
+        "final_rank_score": 0.37145000000000006,
+        "final_rank_percentile": 10.0,
+        "processing_status": "completed",
+        "is_top20": true,
+        "daily_rank": 10
+      },
+      "88": {
+        "id": 88,
+        "p1_relevance_score": 0.085,
+        "p1_timeliness_score": 0.5,
+        "p1_importance_score": 0.5,
+        "p1_raw_score": 0.33399999999999996,
+        "p2_depth_score": 0.45,
+        "p2_uniqueness_score": 0.4,
+        "p2_raw_score": 0.4750000000000001,
+        "final_rank_score": 0.4327,
+        "final_rank_percentile": 40.0,
+        "processing_status": "completed",
+        "is_top20": true,
+        "daily_rank": 8
+      },
+      "89": {
+        "id": 89,
+        "p1_relevance_score": 0.1,
+        "p1_timeliness_score": 0.5,
+        "p1_importance_score": 0.5,
+        "p1_raw_score": 0.33999999999999997,
+        "p2_depth_score": 0.55,
+        "p2_uniqueness_score": 0.5,
+        "p2_raw_score": 0.6,
+        "final_rank_score": 0.522,
+        "final_rank_percentile": 70.0,
+        "processing_status": "completed",
+        "is_top20": true,
+        "daily_rank": 4
+      },
+      "90": {
+        "id": 90,
+        "p1_relevance_score": 0.1,
+        "p1_timeliness_score": 0.5,
+        "p1_importance_score": 0.3,
+        "p1_raw_score": 0.28,
+        "p2_depth_score": 0.35,
+        "p2_uniqueness_score": 0.4,
+        "p2_raw_score": 0.515,
+        "final_rank_score": 0.4445,
+        "final_rank_percentile": 60.0,
+        "processing_status": "completed",
+        "is_top20": true,
+        "daily_rank": 7
+      }
+    },
+    "top20_ids": [
+      82,
+      81,
+      83,
+      89,
+      84,
+      85,
+      90,
+      88,
+      86,
+      87
+    ],
+    "top20": [
+      {
+        "id": 82,
+        "daily_rank": 1,
+        "final_rank_score": 0.7509376824559102
+      },
+      {
+        "id": 81,
+        "daily_rank": 2,
+        "final_rank_score": 0.698392706783411
+      },
+      {
+        "id": 83,
+        "daily_rank": 3,
+        "final_rank_score": 0.6741495998955895
+      },
+      {
+        "id": 89,
+        "daily_rank": 4,
+        "final_rank_score": 0.522
+      },
+      {
+        "id": 84,
+        "daily_rank": 5,
+        "final_rank_score": 0.4599338076581935
+      },
+      {
+        "id": 85,
+        "daily_rank": 6,
+        "final_rank_score": 0.45199999999999996
+      },
+      {
+        "id": 90,
+        "daily_rank": 7,
+        "final_rank_score": 0.4445
+      },
+      {
+        "id": 88,
+        "daily_rank": 8,
+        "final_rank_score": 0.4327
+      },
+      {
+        "id": 86,
+        "daily_rank": 9,
+        "final_rank_score": 0.39769999999999994
+      },
+      {
+        "id": 87,
+        "daily_rank": 10,
+        "final_rank_score": 0.37145000000000006
+      }
+    ],
+    "counts": {
+      "p1": 10,
+      "p2": 10,
+      "final": 10,
+      "top20": 10
+    }
+  },
+  "dedup": {
+    "input": 5,
+    "kept": 0,
+    "kept_titles": []
+  },
+  "seeded": {
+    "domain_id": 9,
+    "source_id": 9,
+    "article_ids": [
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90
+    ],
+    "real_titles": [
+      "Exowatt beats frontier models on accuracy with SageMaker serverless mo",
+      "Fix evaluation bias to unlock better models on Amazon Bedrock",
+      "Announcing SOCI-indexed images for faster SageMaker AI jobs",
+      "AWS named a Leader in the 2026 Gartner Magic Quadrant for Contact Cent",
+      "Eating disorder helpline shuts down AI chatbot that gave bad advice - ",
+      "Microsoft offers buyouts to 60,000 workers as it pours money into AI -",
+      "Artificial Intelligence: The latest news, interviews and videos about ",
+      "Detail - Navigating the AI threat era: Securing your open source suppl",
+      "Detail - Operationalizing AI: Close the Production Gap with GenAIOps P",
+      "Detail - Exploring the capabilities of Red Hat AI Agent Ops"
+    ]
+  }
+}

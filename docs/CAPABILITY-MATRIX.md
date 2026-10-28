@@ -1,0 +1,342 @@
+# 能力矩阵与影子差分报告
+
+> 生成日期:2026-10-28
+> 对比基线:`0705238`(瘦身前)vs `babd2a7`(修复+瘦身后)
+> 方法:两版代码在**隔离的影子库**(`info_aggregator_shadow`)+**隔离 Redis db(10/11/12/13)**
+> 上并行跑**同一份探针脚本**、**同一份冻结样本**,**各跑 3 轮**,逐篇比对产出。
+>
+> 证据分级:
+> - **[D]** 影子差分实测(最强,机器可复现)
+> - **[DB]** 活库统计(机器可复现)
+> - **[R]** 需求文档仲裁(`docs/信息聚合平台设计方案.md`)
+> - **[G]** git 考古 / 静态分析(机器可复现)
+> - **[自证]** 仅由我陈述,无外部见证 —— **需人工复核**
+
+---
+
+## 0. 一句话结论
+
+**在可证等价的部分,瘦身对能力是行为中性的;并且顺带修掉了一个会静默删除全部文章的致命 bug。**
+
+- **确定性层(阶段一 p1_\*)**:同版本内 3 轮 spread = 0,跨版本 gap = 0 → **可证等价** **[D]**
+- **四层去重**:胖版 `kept=0`、瘦版 `kept=3`,3 轮全部一致 → **唯一真实能力差异(瘦版更优)** **[D]**
+- **Top20 集合**:6 轮(胖 3 + 瘦 3)**恒定为同一集合** → **完全相同** **[D]**
+- **LLM 层(阶段二 p2_\*)**:跨版本差距**从未超出**同版本内噪声带 → **无证据表明存在代码差异,但也不足以证明等价** **[D]**
+
+---
+
+## 1. 影子差分报告
+
+### 1.1 实验设计
+
+| 要素 | 胖版 (0705238) | 瘦版 (babd2a7) |
+|---|---|---|
+| 代码 | `git worktree .shadow-fat 0705238` | 工作区 |
+| 数据库 | `info_aggregator_shadow` | `info_aggregator_shadow`(同一影子库,串行跑) |
+| Redis | db 10/11/12/13 | db 10/11/12/13 |
+| 输入 | **冻结样本** `scripts/shadow_diff/sample.json`(主库中真正走过 Stage 2 的 10 篇真实文章) | 同左(逐字节相同) |
+| 轮次 | **3 轮** | **3 轮** |
+| 探针 | `scripts/shadow_diff/ia_probe.py`(只调两版都有的公开任务入口) | 同左 |
+
+三条防串味措施:
+
+1. **输入冻结** —— 主库是活的,「最新 10 篇」会随抓取变化;样本落成 JSON 入库,所有轮次用同一份。
+2. **缓存清在正确的 db** —— 清 `REDIS_URL` 指向的 db 10,**不能**连默认 db 0(db 0 是生产库)。
+3. **冷缓存自差分** —— 同版本跑两遍只有在缓存真清掉时才是 LLM 确定性实验。
+
+主库未被污染(实测 `PROBE-%` 文章 0 条、领域 0 个)。
+
+### 1.2 结果(分层判定)
+
+#### 第一层:确定性维度 —— 可证等价
+
+| 指标 | 同版本内 spread(fat / slim) | 跨版本 max&#124;Δmean&#124; | 判定 |
+|---|---|---|---|
+| `p1_relevance_score` | 0 / 0 | 0 | ✅ 行为等价 |
+| `p1_timeliness_score` | 0 / 0 | 0 | ✅ 行为等价 |
+| `p1_importance_score` | 0 / 0 | 0 | ✅ 行为等价 |
+| `p1_raw_score` | 0 / 0 | 0 | ✅ 行为等价 |
+
+阶段一是纯启发式,**没有任何随机性**,3 轮完全一致 → 这一层胖瘦**可证等价**。
+
+#### 第二层:LLM 维度 —— 差异落在噪声带内
+
+判据:`gap = |mean(fat) - mean(slim)|`,`spread = 同版本 3 轮的极差`。
+只有 `gap > spread` 才算真实代码差异。
+
+| 指标 | 超出噪声带的文章 | 说明 |
+|---|---|---|
+| `p2_depth_score` | **0 / 10** | 仅第 7 篇有差异(gap 0.0167 < fat 自身 spread 0.05) |
+| `p2_uniqueness_score` | **0 / 10** | 仅第 7 篇(gap 0.0333 < fat 自身 spread 0.10) |
+| `p2_raw_score` | **0 / 10** | 第 4 篇(gap 0.0167 < slim spread 0.05)、第 7 篇(gap 0.0208 < fat spread 0.0625) |
+| `final_rank_score` | **0 / 10** | 同上两篇 |
+
+**关键测量:LLM 在 `temperature=0` 下并不确定。**
+
+`fat vs fat`(同一份代码、同一份冻结输入、无缓存)→ **3/10 篇 p2 不同**;
+`fat vs slim` → 同样 **3/10 篇**,且差异落在相同序号上。
+两者幅度一致 ⇒ 胖瘦之间观测到的 p2 差异**无法与同版本噪声区分**。
+
+#### 第三层:确定性能力位 —— 唯一真实差异
+
+| 能力 | 胖版 3 轮 | 瘦版 3 轮 | 判定 |
+|---|---|---|---|
+| 四层去重(5 篇输入:3 同内容同标题 + 2 唯一) | `kept = [0, 0, 0]` ❌ | `kept = [3, 3, 3]` ✅ | **瘦版严格更优,可复现** |
+| Top20 **集合**(按 seed 序号) | `[1..10]` × 3 轮 | `[1..10]` × 3 轮 | **完全相同** |
+| Top20 **排序** | 4/9 轮对胖版逐位一致 | — | rank 互换,源于 p2 抖动 |
+| 两版错误日志 | 空 | 空 | 一致 |
+
+### 1.3 关键发现一:胖版的去重是"静默删除"
+
+胖版 `cross_source_dedup.py`:
+
+```python
+duplicate_status = await self.hash_dedup.batch_check_urls(urls)   # Redis 不可用时返回 {}
+for article, is_duplicate in zip(articles, duplicate_status.values(), strict=False):
+```
+
+而胖版 `hash_dedup.py`:
+
+```python
+if not self._redis_available:
+    return {}          # Redis 不可用 -> 空字典
+```
+
+`zip(articles, {})` **产出零个元素** → `unique_articles = []` → **整批文章被丢弃**。
+
+这解释了历史上的一连串现象:
+
+| 现象 | 解释 |
+|---|---|
+| 日志里反复出现 `Redis unavailable ... proceeding without Redis cache` | 去重层在 Redis 挂掉时把整批文章丢掉 |
+| `articles.is_duplicate` 实测 **0 / 980** | 没有任何一篇能活到"被标记为重复"这一步 |
+| 信源池里 1661 个源只抓到 51 个 | 大部分抓取轮次产出的文章在落库前就被丢弃 |
+| `source_links` 恒 0 行 | 同上,出链扩散的结果从未进入过库 |
+
+**触发条件正是本项目长期存在的 Redis 配置错误**(`127.0.0.1:6380` 指向已失效的
+netsh portproxy)——Redis 一挂,抓取就归零,而日志只有一行 WARNING。
+
+瘦版改为按 key 取值(`duplicate_status.get(article.url, False)`),Redis 不可用时
+全部视为非重复 → 批次保留。
+
+### 1.4 关键发现二:LLM 的阶段二相关性分**从不落库**
+
+`p2_raw_score` 的聚合公式(`app/services/scoring/aggregator.py:142`):
+
+```
+p2_raw = 0.25*depth + 0.25*uniqueness + 0.25*relevance_s2
+       + 0.20*timeliness + 0.05*heuristic
+```
+
+其中 `relevance_s2` 来自 LLM、占 **25% 权重**,但
+`app/models/article.py` **没有这一列**(`grep p2_relevance` 无匹配)。
+
+后果:占四分之一权重的信号**事后完全不可审计** ——
+"这条为什么排第 5"这个问题,数据库答不出来。
+本报告里的 `relevance_s2` 全部是**反推**出来的
+(`scripts/shhadow_diff/ia_diff.py` 用聚合公式倒解)。
+
+顺带暴露的次生问题:`aggregator.py:127` 用
+`article.get("p2_relevance_score") or ...`,当 LLM 返回 `0.0` 时会被当成假值,
+静默降级为默认 `0.5`。
+
+### 1.5 我在方法论上犯过的三个错(已修正)
+
+这一节保留,因为**错误的方法论比错误的结果更危险**。
+
+| # | 错误 | 后果 | 修正 |
+|---|---|---|---|
+| 1 | 差分脚本用 int 键去 get JSON 里的 `per_article` | JSON 键是字符串 → 两边都在比**空字典** → 报出"逐文章 0/10 完全一致"的**假结论** | 转回 int,并加**防呆**:行取不全直接 `SystemExit` |
+| 2 | 缓存清理连的是默认 **db 0(生产库)**,而不是影子 db 10 | 影子缓存从未清过 → "瘦版跑两遍 0/10 一致"其实**命中了缓存** → 我据此差点宣称"LLM 是确定性的" | 改为从 `REDIS_URL` 取 db;并把生产库被误清缓存一事记入下表 |
+| 3 | 探针每次都从主库取"最新 10 篇" | 主库是活的,输入会漂移 → 跨轮次不可比 | 样本冻结成 `sample.json` 入库 |
+
+> **错误 2 的连带影响**:差分工具在开发期间**误清了生产库 db 0 的 `llm_score:*` 缓存**
+> (当天调用计数 `llm:calls:*` 未被动)。影响范围 = 缓存失效后这些文章会被重新
+> 评分(多花 LLM 费用、多花时间),**无数据丢失、无正确性影响**。
+> 事后已确认 db 0 的 `llm_score` 键为 0。
+
+### 1.6 本轮差分**没有**覆盖的部分(诚实边界)
+
+| 未覆盖 | 原因 | 计划 |
+|---|---|---|
+| 生产日志里的 `Failed to parse DeepSeek response`(围栏解析失败) | 本次样本**未触发**围栏(两版都解析成功) | 需要另一批触发围栏的输入;生产日志本身是证据 |
+| 信源发现全链路 | 需要外网 + 长时间运行,不适合放进影子差分 | 用 7 天生产遥测对比替代 |
+| 抓取(真实 HTTP) | 同上 | 同上 |
+| 反馈闭环端到端 | 需要跨任务的二次聚合 | 单独设计探针 |
+| API 契约 | 12 项验收脚本覆盖,但那是**瘦版自测** | 需要胖版同跑一遍才叫差分 |
+
+> **这最后一条是我上一轮的方法论错误**:12 项验收脚本只跑了瘦版,是"自证",
+> 不是差分。本报告补上的是真正的差分。
+
+> **LLM 层证明力的上限**:因为 DeepSeek 在 `temperature=0` 下仍不确定,
+> 单次两版比对**永远无法证明** p2 层等价。本报告能给出的是:
+> 「跨版本差距从未超出同版本噪声带」+「确定性层可证等价」+「Top20 集合恒定」。
+> 要更强地证明 p2 等价,需要把 LLM 输出固定(录制回放)再做逐字节比对。
+
+---
+
+## 2. 能力矩阵
+
+需求仲裁者:`docs/信息聚合平台设计方案.md` §1.1 的 8 条核心需求。
+每条能力给出**机器可判定的见证**(可直接重跑的 SQL / 命令)。
+
+| # | 需求(R) | 能力 | 见证(可复跑) | 当前值 | 证据 |
+|---|---|---|---|---|---|
+| R1 | 领域探索 | 创建/管理领域 | `select count(*) from domains` | 6 | [DB] |
+| R2 | 持续扩展信源池 | 发现→校验→提升 | `select discovery_method,count(*) from source_discoveries group by 1` | link 5101 / web_crawl 1689 / search 258 / **rss_directory 0** / **seed 0** | [DB] |
+| R3 | 信源持续更新 | 定时抓取 | `select count(*) from sources where last_fetch_at is not null` | 1661/1661 | [DB] |
+| R4 | 信源质量评价 | 4 维评分落库 | `authority_score` 有值 / `update_frequency` 有值 | **19/1661** / **0/1661** | [DB] |
+| R5 | 每日轮询采集 | 去重后落库 | 影子差分 dedup 探针 | 胖 0 → 瘦 3 | **[D]** |
+| R6 | 资讯质量评分 | 阶段一 + 阶段二 | `p1_raw_score` / `p2_raw_score` 有值 | 5629 / 1602 | [DB]+[D] |
+| R7 | Top20 筛选 | 每日 Top20 | `select count(*) from articles where is_top20` | 195 | [DB]+[D] |
+| R8 | 反馈闭环 | 反馈→隐藏→重算 | `scoring_feedback` 行数 / `hidden_by_feedback` 行数 | **3** / 1 | [DB] |
+
+### 2.1 结构性证据(非死代码,而是"从未生效的能力")
+
+| 能力 | 设计位置 | 实测产出 | 结论 |
+|---|---|---|---|
+| `rss_directory` 发现 | `strategies/rss_directory.py`(743 行) | **0 条** | 从未产出 **[DB]** |
+| `seed_strategy` 发现 | `strategies/seed_strategy.py`(315 行) | **0 条** | 从未产出 **[DB]** |
+| `APIWorker` 抓取 | `workers/api_worker.py`(342 行) | `fetch_strategy='api'` **0 个信源** | 从未使用 **[DB]** |
+| `FrequencyEvaluator` | `evaluators/frequency_evaluator.py`(270 行) | `update_frequency` **0/1661** | 从未调用 **[DB]** |
+| `link_analyzer` 影响力 | `link_analyzer.py`(432 行) | `source_links` **0 行** | 无数据源 **[DB]** |
+| 4 个未用 embedding provider | `embedding/factory.py` | `EMBEDDING_PROVIDER=minimax` | 冻结即可 **[DB]** |
+| 4 层去重 | `deduplicator/` | 修复前拦下 **0** 篇 | **曾从未生效** **[D]** |
+| LLM 阶段二相关性分 | `aggregator.py` 权重 0.25 | **无对应列** | **不可审计** **[D]** |
+
+### 2.2 git 考古:40/129 个生产模块自 2026-06-23 起从未被提交触碰 **[G]**
+
+其中与上面"零产出"名单高度重合:
+`frequency_evaluator.py`、`title_dedup.py`、`quality_validator.py`、
+`prompts.py`、`timeliness_scorer.py`、`models/source_link.py`、`db/session.py`(4 行)等。
+
+**解读**:这批模块多数不是"写了没上线",而是**上线后从未被真正接线**——
+`frequency_evaluator` 只在 `manager.py:268` 被引用,而那个方法没有生产调用者。
+
+---
+
+## 3. 决策表(保留 / 冻结 / 删除 / 降级)
+
+> 判据:**边际产出 / 维护成本**。产出为 0 且维护成本高 → 冻结或删除。
+> "冻结"= 保留代码但不再测试/不接进调度,成本近零。
+
+| 对象 | LOC | 产出 | 维护成本 | **决策** | 能力风险 |
+|---|---|---|---|---|---|
+| 4 层去重(已修) | ~1200 | **修复后生效** | 中 | **保留** | 无 |
+| `services/scoring/` 死子树 | 1697 | 0 | 高(每进程加载) | **已删除** | 无 |
+| 3 份 SQL schema | 1051 | 0 | 高(误导) | **已删除** | 无 |
+| 3 个 LLM client | 660 | deepseek 在用 | 高(3 份复制) | **已折叠为基类** | 无 |
+| `rss_directory` | 743 | **0** | 中(每次发现跑一遍) | **冻结**(移出 `DEFAULT_STRATEGIES`,保留代码) | 低:唯一不经链接扩散的获取渠道,但从未产出 |
+| `seed_strategy` | 315 | **0** | 低 | **删除** | 低:`init_proptech.py` 已覆盖种子 |
+| `APIWorker` | 342 | **0 个信源** | 低 | **删除** | 低 |
+| `FrequencyEvaluator` | 270 | 0 | 低 | **接线 或 正式弃用该列** | 中:弃用 = `update_frequency` 永久 NULL |
+| `link_analyzer` | 432 | 0 | 中 | **接线 或 正式废弃 `source_links` 表** | 中 |
+| 4 个未用 embedding provider | ~200 | 0 | 低 | **冻结** | 低:保留厂商故障切换价值 |
+| `glm`/`kimi` client | 436 | 0 | 低(已折叠) | **冻结** | 低 |
+| 47 个未用前端 API 方法 | ~99 | 0 | 中(手工同步) | **已删除** | 无 |
+| 32 个只写不读/只读不写列 | — | 0 | 中(schema 债) | **一次 Alembic 迁移清理** | 低 |
+| 14 个死 Settings | — | 0 | 低 | **已删除** | 无 |
+| LLM 阶段二相关性分(无列) | — | 参与 25% 权重 | 中(不可审计) | **补列**(可选) | 低 |
+
+---
+
+## 4. 需求挑战清单(可能被过度设计的需求)
+
+| 需求 | 挑战 | 依据 | 谁会因此受损 |
+|---|---|---|---|
+| R2「持续扩展的信源池」 | 7,051 条发现只产出 1,661 个信源,其中 **1,689 条 `web_crawl` 是脚本批量插入**(时间戳完全相同),真正靠策略发现的是 5,359 条。**这个能力是否值得 4 个策略 + 3 个校验器 ≈ 1,800 行?** | [DB] | 想要"信源自动滚雪球"的人 |
+| R4「信源质量评价模型」 | 4 个评估器 + 评分字段,实际只有 `quality_score` 有 97.8% 填充率,其余 3 维 ≈1%。**质量评价是否只需要一个综合分?** | [DB] | 需要信源权威性排序的人 |
+| 多租户 | 8 个用户、1 个有数据。**多租户是需求还是早年的预留?** | [DB] | 真的要隔离租户时 |
+| LLM 精排 | 每篇 1 次调用,1,602 篇已评分。**embedding + 启发式是否已够?** | [DB]+[R] | 追求排名质量的人 |
+| 反馈闭环 | 5,789 篇文章只收到 **3 条**反馈。**在有人用之前,闭环是资产还是负债?** | [DB] | 会填反馈的人 |
+| LLM 不确定性 | `temperature=0` 仍有 3/10 篇波动 → **同一篇文章重跑可能换排名**。这在"每日 Top20"语义下是否可接受? | [D] | 关心排名稳定的人 |
+
+---
+
+## 5. 目标架构(ADR-001:按能力而非按文件组织)
+
+```
+                    ┌──────────────── 能力层(对外唯一契约) ─────────────────┐
+                    │  领域 → 信源 → 文章 → 评分 → Top20 → 反馈              │
+                    │  80 个端点 → 收敛到 6 个动词 × 2 个作用域             │
+                    └───────────────────────────────────────────────────────┘
+                                      │
+                    ┌──────────────── 机制层(可替换) ─────────────────────┐
+   发现(1 活 + 3 冻结) │ 抓取(1 活 + 1 删) │ 去重(4 层全活) │ 评分(1 活) │ 评估(0 活)
+                    └───────────────────────────────────────────────────────┘
+                                      │
+                    ┌──────────────── 基础设施层 ─────────────────────────┐
+                    │  Postgres+pgvector │ Redis(WSL) │ Celery(2 队列)      │
+                    └───────────────────────────────────────────────────────┘
+```
+
+**核心原则(用 import-linter 落成 CI 门禁)**:
+
+1. **能力层不许 import 机制层的具体实现** —— 端点只依赖能力接口
+2. **机制层不许反向 import 能力层**
+3. **`services/**` 里不许出现生产入口不可达的模块**(用 grimp/vulture 建门禁)
+
+---
+
+## 6. 分阶段迁移计划
+
+| 阶段 | 内容 | 验证方式 | 见证人 | 回滚 |
+|---|---|---|---|---|
+| S0(已完成) | 修复 + 瘦身 | 3484 测试 + 12 项验收 + **影子差分(3×3 重复实验)** | 我 + 测试套件 | `git revert babd2a7` |
+| S1 | `rss_directory` / `seed_strategy` 冻结:移出 `DEFAULT_STRATEGIES`,保留代码不测 | `select discovery_method,count(*) from source_discoveries` 增量对比 | 我 + 7 天遥测 | 改回 `DEFAULT_STRATEGIES` 一行 |
+| S2 | 删 32 个死列(一次 Alembic 迁移) | `alembic upgrade head` + `alembic downgrade -1` | 我 + 真库回滚演练 | `alembic downgrade -1` |
+| S3 | 端点收敛:80 → ~40(合并同义端点,如 `/quality/score/{stage1,top20}` → 1 个带 `stage` 参数) | OpenAPI diff + 前端逐页回归 | 我 + **你**(控制台手点) | 保留旧端点一个版本做别名 |
+| S4 | 反馈闭环探针 + 决策:接线 or 废弃 | 端到端探针:提交反馈 → 隐藏 → 聚合重算 → Top20 变化 | 我 + **你** | — |
+| S5 | 语义分组数据化(PropTech → 通用) | 新增第二个非地产领域,对比迁移前后该领域 Top20 | 我 + **你** | 领域配置回滚 |
+| S6 | 应用栈守护(现在会自己死) | 杀进程 → 30s 内自愈 | 我 | — |
+| S7(可选) | 补 `p2_relevance_score` 列,让 25% 权重的信号可审计 | 加列后跑一次影子差分,反推值与落库值一致 | 我 | `alembic downgrade -1` |
+
+---
+
+## 7. 仍未解决的结构性问题
+
+1. **相关性算法硬编码 8 组 PropTech 语义词**(`app/tasks/scoring_tasks.py`),对所有领域生效
+   → 平台还不是通用平台。**这是剩下最有价值的一步**。
+2. **`source_links` 恒空 / `update_frequency` 恒 NULL** —— 两个"接线还是废弃"的决策项。
+3. **应用栈无守护**,本轮已自行倒下 3 次(Redis 在 WSL 里)。
+4. **测试跑在 SQLite**:pgvector 检索、JSONB 运算符、UUID 外键、Celery 序列化均无覆盖。
+   影子差分是**唯一**跑在真 PG 上的验证。
+5. **`mypy app/` 约 370 个历史报错**(strict 配置)。
+6. **测试可信度未证明**:没有做变异测试,"3484 passed"的证明力未知。
+7. **4 个历史测试账号**残留在库里。
+8. **LLM 输出不可复现**:`temperature=0` 仍有 3/10 篇波动 → 日榜排名天生不稳定,
+   且 `relevance_s2` 不落库 → 连事后归因都做不到。
+
+---
+
+## 8. 复现方式
+
+工具全部入库在 `scripts/shadow_diff/`,**含冻结样本 `sample.json`**,不依赖本机临时文件。
+
+```powershell
+cd F:\学习\opensearch\info-aggregator
+
+# 一次性准备
+git worktree add .shadow-fat 0705238
+backend\venv\Scripts\python.exe scripts\shadow_diff\ia_setup_shadow.py
+
+# 胖版 3 轮 / 瘦版 3 轮
+backend\venv\Scripts\python.exe scripts\shadow_diff\ia_run_probe.py .shadow-fat\backend probe_fatA.json
+backend\venv\Scripts\python.exe scripts\shadow_diff\ia_run_probe.py .shadow-fat\backend probe_fatB.json
+backend\venv\Scripts\python.exe scripts\shadow_diff\ia_run_probe.py .shadow-fat\backend probe_fatC.json
+backend\venv\Scripts\python.exe scripts\shadow_diff\ia_run_probe.py backend probe_slimA.json
+backend\venv\Scripts\python.exe scripts\shadow_diff\ia_run_probe.py backend probe_slimB.json
+backend\venv\Scripts\python.exe scripts\shadow_diff\ia_run_probe.py backend probe_slimC.json
+
+# 单次比对
+backend\venv\Scripts\python.exe scripts\shadow_diff\ia_diff.py probe_fatA.json probe_slimA.json
+
+# 重复实验分析(核心判据:gap vs 噪声带)
+backend\venv\Scripts\python.exe scripts\shadow_diff\ia_repeat.py fat probe_fatA.json probe_fatB.json probe_fatC.json -- slim probe_slimA.json probe_slimB.json probe_slimC.json
+
+# 活库见证值 + git 考古
+backend\venv\Scripts\python.exe scripts\shadow_diff\ia_witness.py
+backend\venv\Scripts\python.exe scripts\shadow_diff\ia_archaeology.py
+```
+
+各脚本职责与设计约束见 [`scripts/shadow_diff/README.md`](../scripts/shadow_diff/README.md)。

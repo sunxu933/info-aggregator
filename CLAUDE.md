@@ -18,6 +18,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 |------|------|
 | `信息聚合平台设计方案.md` | 项目设计文档,含需求、技术选型、数据库设计、API 规范(验证领域:PropTech 地产科技化) |
 | `信息聚合平台验证报告.md` | 多代理验证报告(2026-06-16 初版,总体 80% 通过)。**该报告已严重过期**:它把 content/quality/admin 等路由标为 "0% 纯 TODO",而这些路由早已实现。读它只当历史记录,不要当现状。 |
+| `CAPABILITY-MATRIX.md` | **能力矩阵 + 影子差分报告**(2026-10-28)。按「能力」而非「文件」组织,每条能力给机器可判定的见证方式;含胖版 vs 瘦版的 3×3 重复实验结论、决策表、需求挑战清单、分阶段迁移计划 S0–S7。**改动核心逻辑前先读它。** |
 
 修改业务逻辑前先读 `docs/信息聚合平台设计方案.md`(需求与数据流),再读 `docs/api.md`(接口契约)。
 2026-10-27 的全量代码审计结论与修复清单见本文件末尾「当前状态」一节。
@@ -70,6 +71,7 @@ info-aggregator/
 ├── docs/                     # 项目文档
 │   └── archive/              # 过程性文档(交付/测试报告、早期种子数据快照)
 ├── scripts/                  # 正规工具脚本(start_all.py / stop_all.py / start_redis.py 等)
+│   ├── shadow_diff/          # 影子差分工具(胖版 vs 瘦版 逐字段比对,见 docs/CAPABILITY-MATRIX.md)
 │   └── archive/              # 一次性脚本归档(Phase 0/1 迁移执行、embedding 生成等)
 ├── logs/                     # 运行日志(自动生成,内容已 .gitignore)
 ├── start-all.bat / stop-all.bat / check-services.bat   # 一键启停与状态检查
@@ -338,6 +340,43 @@ alembic downgrade -1                                # 回滚
 - **修 `test_b7.py` 的 `require_admin` 覆盖泄漏**:该覆盖从未在 teardown 里 pop,
   而 `app` 是模块级单例 → 泄漏会影响**整个 pytest 会话**后续所有测试的管理员权限。
 
+### 2026-10-28 影子差分(把「能力没打折扣」变成可复现证据)
+
+**还原点**:`babd2a7`(本轮所有改动的回退锚点)。胖版 = `0705238`(瘦身前)。
+工具与产物全部入库在 `scripts/shadow_diff/`,冻结样本 `sample.json` 也入库。
+
+**实验设计**:两版代码在隔离影子库 + 隔离 Redis db 上跑**同一份探针**、
+**同一份冻结输入**、**各 3 轮**,逐篇逐字段比对。
+
+**结论(分层)**:
+
+| 层 | 判定 |
+|---|---|
+| 阶段一 p1_*(确定性) | 同版本内 3 轮 spread = 0,跨版本 gap = 0 → **可证等价** |
+| Top20 **集合** | 6 轮恒定为同一集合 → **完全相同** |
+| 四层去重(确定性) | 胖 `kept=[0,0,0]` → 瘦 `kept=[3,3,3]` → **唯一真实差异,瘦版更优** |
+| 阶段二 p2_*(LLM) | 跨版本差距**从未超出**同版本内噪声带 → 无证据表明有代码差异,但**也不足以证明等价** |
+
+**关键测量**:`temperature=0` 下 DeepSeek **仍不确定** —— 同一份代码连跑两遍,
+10 篇里有 3 篇 p2 不同。因此 p2 层**不能**用单次两版比对判定等价。
+
+**胖版 kept=0 的根因**:`cross_source_dedup.py` 用 `zip(articles, duplicate_status.values())`,
+Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢弃**。
+这解释了历史上 `is_duplicate` 恒 0/980、1661 个源只抓到 51 个、`source_links` 恒空。
+
+**顺带发现**:`p2_raw` 聚合里占 25% 权重的 `relevance_s2`(LLM 产物)
+**在 `models/article.py` 里没有对应列** → 占四分之一权重的信号事后不可审计。
+
+**我在方法论上犯的三个错(已修正,详见 `docs/CAPABILITY-MATRIX.md` §1.5)**:
+
+1. 差分脚本用 int 键 get JSON 里的 `per_article`(JSON 键是字符串)→ 两边都在比空字典
+   → 报出"0/10 完全一致"的**假结论**。已加防呆:行取不全直接 `SystemExit`。
+2. 缓存清理连的是默认 **db 0(生产库)**而非影子 db 10 → 影子缓存从未清过
+   → "瘦版跑两遍 0/10 一致"其实是**命中缓存**。我据此差点得出"LLM 是确定性的"的错误结论。
+   **连带影响:误清了生产库 db 0 的 `llm_score:*` 缓存**(调用计数未动)——
+   影响仅为这些文章会被重新评分(多花 LLM 费用),无数据丢失、无正确性影响。
+3. 探针每次从主库取"最新 10 篇" → 主库是活的,输入会漂移。已改为样本冻结入库。
+
 ### 已知遗留
 
 - `mypy app/` 仍有约 370 个历史报错(strict 配置),多为缺返回类型注解。
@@ -354,4 +393,6 @@ alembic downgrade -1                                # 回滚
 - `backend/tests/e2e/test_b1.py`、`test_b4.py`、`test_b7.py` 各自抄了一份
   engine/session/client 夹具(~408 行重复),且 b1 与 b4 有 5 个同名同实现的测试。
   夹具上提需要按 scope 分叉(b4 要 function 级、b1/b7 要 session 级),留作后续。
+- **LLM 日榜天生不稳定**:`temperature=0` 仍有 3/10 篇波动,排名会随重跑互换。
+  若要稳定榜单,需把 LLM 输出固定(录制回放)或改用确定性评分。
 
