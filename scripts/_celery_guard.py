@@ -7,7 +7,6 @@ still alive AND still belongs to the expected celery role, the launch is
 skipped. A PID that was reused by an unrelated program (e.g. svchost) is
 detected via its command line and treated as stale.
 """
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -24,14 +23,116 @@ def _pid_file(role: str) -> Path:
     return PID_DIR / f"celery-{role}.pid"
 
 
-def _role_signature(role: str) -> tuple[str, ...]:
-    """ASCII substrings that must appear in the command line of a genuine
-    process for this role. Only ASCII markers are used so command lines that
-    contain non-ASCII paths (e.g. Chinese folders) still match reliably
-    regardless of the OS text encoding reported by PowerShell."""
+def process_snapshot(timeout: float = 20.0) -> list[tuple[int, int, int, str]]:
+    """One-shot snapshot of every running process: (pid, ppid, ticks, cmdline).
+
+    A single PowerShell/WMI call is used instead of one call per role: the
+    WMI provider on this box occasionally hangs, and a hung call froze the
+    whole watchdog pass (observed: a pass stuck for minutes on
+    ``Get-CimInstance``). One call means one risk, and a timeout means the
+    caller degrades to the PID file instead of hanging forever.
+    """
+    ps = (
+        "Get-CimInstance Win32_Process | ForEach-Object { "
+        '"$($_.ProcessId)`t$($_.ParentProcessId)`t'
+        "$([int64]([datetime]$_.CreationDate).Ticks)`t$($_.CommandLine)\" }"
+    )
+    try:
+        result = subprocess.run(
+            [_POWERSHELL_EXE, "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True, text=True, timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    rows: list[tuple[int, int, int, str]] = []
+    for line in (result.stdout or "").splitlines():
+        parts = line.rstrip("\r\n").split("\t", 3)
+        if len(parts) < 3:
+            continue
+        pid_text, ppid_text, ticks_text = parts[0], parts[1], parts[2]
+        cmdline = parts[3] if len(parts) > 3 else ""
+        if pid_text.isdigit() and ppid_text.isdigit() and ticks_text.isdigit():
+            rows.append((int(pid_text), int(ppid_text), int(ticks_text), cmdline))
+    return rows
+
+
+def find_role_pids(role: str, rows: list[tuple[int, int, int, str]] | None = None) -> list[tuple[int, int]]:
+    """Return every live celery *worker group* of this role as (pid, ticks).
+
+    A celery worker is two processes (the pythonw parent plus its billiard
+    child), so a naive scan counts each worker twice and a naive "keep the
+    newest" prune would tear a healthy worker apart. Only top-level
+    processes are returned: a process whose parent is also a celery process
+    of the same role is treated as its child.
+
+    The creation timestamp is returned as UTC ticks (an integer) so callers
+    can order processes reliably -- the localized ``CreationDate`` string is
+    not lexicographically sortable.
+    """
+    if rows is None:
+        rows = process_snapshot()
+    matched = [
+        (pid, ppid, ticks)
+        for pid, ppid, ticks, cmdline in rows
+        if _matches_role(cmdline, role)
+    ]
+    pids = {pid for pid, _, _ in matched}
+    top = [(pid, ticks) for pid, ppid, ticks in matched if ppid not in pids]
+    top.sort(key=lambda item: item[1])
+    return top
+
+
+def _matches_role(cmdline: str, role: str) -> bool:
+    """True when a command line belongs to the given celery role.
+
+    Only ASCII markers are used, so command lines containing non-ASCII
+    paths (the project lives under a Chinese folder) still match.
+    """
+    low = cmdline.lower()
+    if "celery" not in low:
+        return False
     if role == "beat":
-        return ("celery", "beat")
-    return ("celery", f"hostname={role}")
+        # celery beat: contains 'beat' but is not a worker.
+        return "beat" in low and "worker" not in low
+    return f"hostname={role}" in low
+
+
+def kill_pids(pids: list[int]) -> int:
+    """Kill the given PIDs (with their process tree). Returns how many."""
+    killed = 0
+    for pid in pids:
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                capture_output=True, text=True, timeout=30,
+            )
+            killed += 1
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return killed
+
+
+def prune_extra(role: str) -> list[int]:
+    """Keep at most one process per role; kill the older duplicates.
+
+    Returns the list of killed PIDs. The newest process wins (highest
+    creation ticks); the PID file is rewritten to point at it.
+    """
+    found = find_role_pids(role)
+    if len(found) <= 1:
+        return []
+    found.sort(key=lambda item: item[1])  # creation ticks
+    keep = found[-1]
+    victims = [pid for pid, _ in found[:-1]]
+    if victims:
+        print(
+            f"PRUNE: celery {role} has {len(found)} live processes; "
+            f"keeping PID={keep[0]}, killing {victims}",
+            file=sys.stderr,
+        )
+        kill_pids(victims)
+        claim_pid(role, keep[0])
+    return victims
 
 
 def _pid_cmdline(pid: int) -> str | None:
@@ -40,51 +141,13 @@ def _pid_cmdline(pid: int) -> str | None:
     try:
         result = subprocess.run(
             [_POWERSHELL_EXE, "-NoProfile", "-Command",
-             "(Get-CimInstance Win32_Process -Filter 'ProcessId=%d').CommandLine" % pid],
+             f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"],
             capture_output=True, text=True, timeout=8,
         )
     except Exception:
         return None
     out = (result.stdout or "").strip()
     return out or None
-
-
-def _is_pid_alive(pid: int) -> bool:
-    """Back-compat shim: True if a process with the given PID is running."""
-    return _pid_cmdline(pid) is not None
-
-
-def is_already_running(role: str) -> int | None:
-    """
-    If a celery *role* ('fetch', 'discovery', or 'beat') process is already
-    running, return its PID. Otherwise return None and clean up the stale PID
-    file. A PID that is alive but no longer belongs to our celery role
-    (because the OS reused the PID for another program) is treated as stale.
-    """
-    pf = _pid_file(role)
-    PID_DIR.mkdir(parents=True, exist_ok=True)
-
-    if pf.exists():
-        try:
-            pid = int(pf.read_text().strip())
-        except (ValueError, OSError):
-            pid = None
-
-        if pid:
-            cmdline = _pid_cmdline(pid)
-            if cmdline is not None:
-                low = cmdline.lower()
-                if all(sig.lower() in low for sig in _role_signature(role)):
-                    return pid
-                # PID is alive but is not our celery role -> the OS reused the
-                # PID for an unrelated program (e.g. svchost). Reclaim it.
-                print(f"WARN: PID {pid} is alive but is not the expected "
-                      f"'{role}' celery process (PID reused) - reclaiming.",
-                      file=sys.stderr)
-        # PID is dead, invalid, or reused by another program - clean up and proceed
-        pf.unlink(missing_ok=True)
-
-    return None
 
 
 def claim_pid(role: str, pid: int) -> None:

@@ -322,7 +322,7 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 | S3 | 端点收敛:80 → ~40(合并同义端点,如 `/quality/score/{stage1,top20}` → 1 个带 `stage` 参数) | OpenAPI diff + 前端逐页回归 | 我 + **你**(控制台手点) | 保留旧端点一个版本做别名 |
 | S4 | 反馈闭环探针 + 决策:接线 or 废弃 | 端到端探针:提交反馈 → 隐藏 → 聚合重算 → Top20 变化 | 我 + **你** | — |
 | S5 | 语义分组数据化(PropTech → 通用) | 新增第二个非地产领域,对比迁移前后该领域 Top20 | 我 + **你** | 领域配置回滚 |
-| S6 | 应用栈守护(现在会自己死) | 杀进程 → 30s 内自愈 | 我 | — |
+| S6 | ~~应用栈守护(现在会自己死)~~ **已完成(2026-10-28)**:`scripts/watchdog.py` + 两个计划任务(每 5 min / 登录)+ WSL boot 保活 | 杀进程 → 30s 内自愈(实测:backend/beat ≤60s in-run;Redis systemctl 冷启 ~15s;WSL 空闲自毁是历史死因根因) | 我 | `schtasks /Delete` + 删 wsl.conf boot 行 |
 | S7(可选) | 补 `p2_relevance_score` 列,让 25% 权重的信号可审计 | 加列后跑一次影子差分,反推值与落库值一致 | 我 | `alembic downgrade -1` |
 | **S8(新,P1)** | **修「每日 Top20」的日期维度**:加 `score_date` 列(或统一用 `fetched_at`),清除范围改为"该 domain 全部",`daily_rank` 要么被读要么删,`is_top20` 参数语义在两个端点对齐 | 影子差分探针:连续两天跑 Top20,断言 domain 内 `is_top20` 篇数恒 = 20 且 `daily_rank` 唯一 | 我 + **你**(控制台看日报) | 加列可 `alembic downgrade -1` |
 
@@ -333,7 +333,8 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 1. **相关性算法硬编码 8 组 PropTech 语义词**(`app/tasks/scoring_tasks.py`),对所有领域生效
    → 平台还不是通用平台。**这是剩下最有价值的一步**。
 2. **`source_links` 恒空 / `update_frequency` 恒 NULL** —— 两个"接线还是废弃"的决策项。
-3. **应用栈无守护**,本轮已自行倒下 3 次(Redis 在 WSL 里)。
+3. ~~**应用栈无守护**,本轮已自行倒下 3 次(Redis 在 WSL 里)。~~ **已修(S6)**:看门狗 + 计划任务 +
+   WSL boot 保活三层;根因 = WSL 发行版空闲自毁,过去由一个僵尸 redis 进程偶然保活。
 4. **测试跑在 SQLite**:pgvector 检索、JSONB 运算符、UUID 外键、Celery 序列化均无覆盖。
    影子差分是**唯一**跑在真 PG 上的验证。
 5. **`mypy app/` 约 370 个历史报错**(strict 配置)。

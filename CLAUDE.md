@@ -388,8 +388,16 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
   `FrequencyEvaluator` 同样零调用,导致 `sources.update_frequency` 恒为 NULL。
 - 测试跑在 SQLite 上,PostgreSQL 专有行为无覆盖。
 - 数据库里残留 4 个历史测试账号(`tester` / `isolation_test_*` / `test_isolation_user` / `final_*`)。
-- **应用栈没有守护**:本轮观察它已自行倒下两次(Redis 在 WSL 里,WSL 一停 Redis 就没)。
-  `docker_supervisor.py` 只管容器,不管这 5 个进程。
+- ~~**应用栈没有守护**~~ **已修(S6, 2026-10-28)**:历史死因 = WSL 发行版空闲自毁(无活动会话时整机关停,
+  Redis/docker/所有容器陪葬;过去靠一个僵尸 redis 进程偶然保活,2026-10-28 清理后暴露)。
+  现由三层守护:
+  1. `scripts/watchdog.py`(`--once` 给计划任务用):体检 6379/8000/3000 + celery PID,谁死拉谁,
+     日志 `logs/watchdog.log`;只 start 不 kill,冷却 300s,互斥锁防双实例。
+  2. 计划任务 `InfoAggregatorWatchdog`(每 5 分钟)+ `InfoAggregatorWatchdogLogon`(登录时),
+     注册脚本 `scripts/register_watchdog_tasks.py`(幂等,`schtasks /Delete` 卸载)。
+  3. WSL `/etc/wsl.conf` 加了 `[boot] command = /bin/sleep infinity` 常驻保活,阻止发行版空闲自毁。
+  长期停机需先 `schtasks /Change /TN InfoAggregatorWatchdog /DISABLE`(stop_all.py 结尾有同样提示);
+  坏死的旧开机任务 `InfoAgg-All`(VBS 里 WSL 路径乱码 + 指向已删除的 start-all.sh)已禁用。
 - `backend/tests/e2e/test_b1.py`、`test_b4.py`、`test_b7.py` 各自抄了一份
   engine/session/client 夹具(~408 行重复),且 b1 与 b4 有 5 个同名同实现的测试。
   夹具上提需要按 scope 分叉(b4 要 function 级、b1/b7 要 session 级),留作后续。

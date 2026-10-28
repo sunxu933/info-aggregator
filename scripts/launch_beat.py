@@ -6,11 +6,15 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from _celery_guard import is_already_running, claim_pid
+from _celery_guard import claim_pid, find_role_pids, prune_extra
 
-existing = is_already_running("beat")
-if existing:
-    print(f"SKIP: celery beat already running (PID={existing}), not starting a duplicate.")
+alive = find_role_pids("beat")
+if alive:
+    print(f"SKIP: celery beat already running (PID={alive[-1][0]}), not starting a duplicate.")
+    if len(alive) > 1:
+        # Several beat processes would fire the same periodic schedule
+        # repeatedly (repeated fetches, repeated LLM billing).
+        prune_extra("beat")
     sys.exit(0)
 
 PROJECT_DIR = SCRIPT_DIR.parent

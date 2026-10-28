@@ -15,7 +15,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from _celery_guard import is_already_running, claim_pid
+from _celery_guard import claim_pid, find_role_pids, prune_extra
 
 PROJECT_DIR = SCRIPT_DIR.parent
 BACKEND_DIR = PROJECT_DIR / "backend"
@@ -35,9 +35,13 @@ env["PYTHONUTF8"] = "1"  # .env 含中文注释, 避免 GBK 解码崩溃
 
 def _start_worker(role: str, queues: str, logf):
     """Start a single celery worker process for the given queues."""
-    existing = is_already_running(role)
-    if existing:
-        print(f"SKIP: celery {role} already running (PID={existing})")
+    # Count live processes, not just the PID file: an orphan from an earlier
+    # run would otherwise keep consuming the queue next to the new worker.
+    alive = find_role_pids(role)
+    if alive:
+        print(f"SKIP: celery {role} already running (PID={alive[-1][0]})")
+        if len(alive) > 1:
+            prune_extra(role)
         return None
 
     proc = subprocess.Popen(

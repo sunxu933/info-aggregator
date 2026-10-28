@@ -18,7 +18,7 @@ Windows 11 / 新版 Windows 10 上被移除, 结果是"停止"后 celery 进程�
 """
 from __future__ import annotations
 
-import json
+import contextlib
 import re
 import subprocess
 import sys
@@ -81,10 +81,8 @@ def kill_from_pid_files() -> int:
             print(f"  {name} PID={pid}")
             kill_tree(pid)
             killed += 1
-        try:
+        with contextlib.suppress(OSError):
             pf.unlink()
-        except OSError:
-            pass
     return killed
 
 
@@ -144,6 +142,12 @@ def main() -> None:
     kill_celery()
 
     print("完成. Redis(WSL) 与 PostgreSQL(Windows 服务)保留运行.")
+    print("")
+    print("注意: 已注册的看门狗计划任务 (InfoAggregatorWatchdog, 每 5 分钟)")
+    print("会在下一个周期把 backend/celery/frontend/Redis 全部拉回.")
+    print("如需长期停机, 先禁用计划任务:")
+    print("    schtasks /Change /TN InfoAggregatorWatchdog /DISABLE")
+    print("    schtasks /Change /TN InfoAggregatorWatchdogLogon /DISABLE")
 
 
 if __name__ == "__main__":
