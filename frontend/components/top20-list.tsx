@@ -129,7 +129,7 @@ function Top20Item({
                 const res = await apiClient.feedback.submit({
                   article_id: id,
                   relevance_score: feedback.relevance_score,
-                  quality_score: feedback.relevance_score,
+                  quality_score: feedback.quality_score,
                   notes: feedback.notes,
                 })
                 toast({ title: '反馈已提交', description: '感谢您的评分！' })

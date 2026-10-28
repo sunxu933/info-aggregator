@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import require_api_key
+from app.core.task_broker import broker_delay
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
@@ -306,7 +307,7 @@ async def trigger_discovery_task(
         )
 
     # Trigger discovery task
-    task = discover_sources_for_domain.delay(domain_id)
+    task = broker_delay(discover_sources_for_domain, domain_id)
 
     return {
         "success": True,
@@ -349,13 +350,16 @@ async def trigger_fetch_task(
 
     # Trigger fetch task
     if source_id:
-        # Single source fetch
-        from app.tasks.fetch_tasks import fetch_from_source
-        task = fetch_from_source.delay(source_id)
+        # Single source fetch. The task lives in fetch_tasks.fetch_source_task
+        # -- the old `from app.tasks.fetch_tasks import fetch_from_source`
+        # raised ImportError at request time and turned this endpoint into a
+        # 500. broker_delay also fails fast (503) instead of hanging on an
+        # unreachable broker.
+        task = broker_delay(fetch_source_task, source_id)
         estimated_time = 60
     else:
         # Domain-wide batch fetch
-        task = batch_fetch_task.delay(domain_id)
+        task = broker_delay(batch_fetch_task, domain_id)
         estimated_time = 600
 
     return {
@@ -404,7 +408,7 @@ async def trigger_scoring_task(
     score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
 
     # Trigger scoring task
-    task = score_domain_articles.delay(domain_id, score_date, force)
+    task = broker_delay(score_domain_articles, domain_id, score_date, force)
 
     # Estimate completion time
     unscored_result = await db.execute(
@@ -464,7 +468,7 @@ async def trigger_top20_task(
     score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
 
     # Trigger Top20 task
-    task = generate_daily_top20.delay(domain_id, score_date)
+    task = broker_delay(generate_daily_top20, domain_id, score_date)
 
     return {
         "success": True,

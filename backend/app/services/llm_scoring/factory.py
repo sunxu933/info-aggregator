@@ -5,15 +5,9 @@ Factory pattern for creating LLM client instances.
 """
 
 import logging
-import os
 from enum import StrEnum
-from pathlib import Path
 
-# Ensure .env is loaded into os.environ for API key lookup
-_env_path = Path(__file__).parent.parent.parent.parent / ".env"
-if _env_path.exists():
-    import dotenv
-    dotenv.load_dotenv(_env_path)
+from app.core.config import settings
 
 from .base import LLMClient
 from .deepseek_client import DeepSeekClient
@@ -40,6 +34,29 @@ API_KEY_ENV_MAP = {
 
 # 兼容旧配置：SCORING_API_KEY 用于评分模块
 SCORING_API_KEY_ENV = "SCORING_API_KEY"
+
+
+def _provider_api_key(provider: LLMProvider) -> str | None:
+    """
+    Resolve the API key for one provider.
+
+    The provider-specific key wins. ``SCORING_API_KEY`` is the shared key for
+    the provider named by ``settings.scoring_provider`` -- it used to be used
+    for *every* provider, which meant flipping ``SCORING_PROVIDER=glm`` sent
+    the DeepSeek key to the GLM endpoint and failed in an opaque way.
+    """
+    specific = {
+        LLMProvider.DEEPSEEK: settings.deepseek_api_key,
+        LLMProvider.KIMI: settings.kimi_api_key,
+        LLMProvider.GLM: settings.glm_api_key,
+    }.get(provider)
+    if specific:
+        return specific
+
+    configured = settings.scoring_provider.strip().lower()
+    if provider.value == configured and settings.scoring_api_key:
+        return settings.scoring_api_key
+    return None
 
 
 def create_llm_client(
@@ -85,19 +102,14 @@ def create_llm_client(
 
     # 获取API密钥
     if api_key is None:
-        # 优先使用 SCORING_API_KEY（向后兼容 .env 配置）
-        scoring_key = os.getenv(SCORING_API_KEY_ENV)
-        if scoring_key:
-            api_key = scoring_key
-        else:
-            # 回退到 provider 特定的 API Key
-            env_key = API_KEY_ENV_MAP.get(provider)
-            if env_key:
-                api_key = os.getenv(env_key)
+        api_key = _provider_api_key(provider)
         if not api_key:
             raise ValueError(
                 f"API key not found for {provider.value}. "
-                f"Please provide api_key parameter or set {SCORING_API_KEY_ENV} / {env_key} environment variable."
+                f"Please provide api_key parameter, or set "
+                f"{API_KEY_ENV_MAP.get(provider)} / {SCORING_API_KEY_ENV} "
+                f"(the latter only applies to the provider named by "
+                f"SCORING_PROVIDER, currently '{settings.scoring_provider}')."
             )
 
     # 创建客户端实例
@@ -172,4 +184,4 @@ def check_provider_configured(provider: str | LLMProvider) -> bool:
             return False
 
     env_key = API_KEY_ENV_MAP.get(provider)
-    return bool(env_key and os.getenv(env_key))
+    return bool(env_key and _provider_api_key(provider))

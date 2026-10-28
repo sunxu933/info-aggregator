@@ -1,11 +1,24 @@
 """Manually dispatch fetch_source_task for the 8 newly-replaced sources to validate URLs immediately."""
 import asyncio
 import os
+from pathlib import Path
 from dotenv import load_dotenv
-load_dotenv(dotenv_path='F:/学习/opensearch/info-aggregator/backend/.env')
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
+load_dotenv(dotenv_path=str(BACKEND_DIR / ".env"))
 
 import sys
-sys.path.insert(0, 'F:/学习/opensearch/info-aggregator/backend')
+sys.path.insert(0, str(BACKEND_DIR))
+
+# Chinese Windows consoles default to code page 936: a Chinese log line would
+# otherwise raise UnicodeEncodeError and kill the script mid-run.
+try:
+    from app.utils.console import setup_safe_console
+
+    setup_safe_console()
+except Exception:  # noqa: BLE001 - never block on a console tweak
+    pass
+
 from app.tasks.celery_app import celery_app
 
 NEW_SOURCES = [

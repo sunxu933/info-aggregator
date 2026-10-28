@@ -5,7 +5,6 @@ Covers link extraction, URL normalization, article link detection,
 concurrent processing, and error handling.
 """
 
-import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -13,7 +12,6 @@ import pytest
 
 from app.services.content_fetcher.models import ArticleData
 from app.services.content_fetcher.workers.web_worker import WebWorker
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -104,7 +102,7 @@ class TestWebWorkerInit:
 
     @pytest.mark.asyncio
     async def test_init_playwright_handles_exception(self) -> None:
-        worker = WebWorker(article_parser=MagicMock())
+        WebWorker(article_parser=MagicMock())
         with patch(
             "app.services.content_fetcher.workers.web_worker.WebWorker.init",
             side_effect=Exception("browser failed"),
@@ -131,15 +129,14 @@ class TestWebWorkerFetch:
             "extract_article_links",
             new_callable=AsyncMock,
             return_value=["https://www.example.com/article/test"],
+        ), patch.object(
+            worker,
+            "process_article_links",
+            new_callable=AsyncMock,
+            return_value=[SAMPLE_ARTICLE],
         ):
-            with patch.object(
-                worker,
-                "process_article_links",
-                new_callable=AsyncMock,
-                return_value=[SAMPLE_ARTICLE],
-            ):
-                source = _make_source()
-                articles = await worker.fetch(source)
+            source = _make_source()
+            articles = await worker.fetch(source)
 
         assert len(articles) == 1
         assert articles[0].title == "Test Article"
@@ -171,18 +168,17 @@ class TestWebWorkerFetch:
             "extract_article_links",
             new_callable=AsyncMock,
             return_value=many_links,
-        ):
-            with patch.object(
-                worker,
-                "process_article_links",
-                new_callable=AsyncMock,
-                return_value=[SAMPLE_ARTICLE],
-            ) as mock_process:
-                source = _make_source()
-                await worker.fetch(source)
+        ), patch.object(
+            worker,
+            "process_article_links",
+            new_callable=AsyncMock,
+            return_value=[SAMPLE_ARTICLE],
+        ) as mock_process:
+            source = _make_source()
+            await worker.fetch(source)
 
-                called_links = mock_process.call_args[0][0]
-                assert len(called_links) == worker.MAX_ARTICLES
+            called_links = mock_process.call_args[0][0]
+            assert len(called_links) == worker.MAX_ARTICLES
 
     @pytest.mark.asyncio
     async def test_fetch_handles_exception(self) -> None:
@@ -791,13 +787,12 @@ class TestProcessSource:
         with patch.object(
             worker, "extract_article_links", new_callable=AsyncMock,
             return_value=["https://www.example.com/article/1"],
+        ), patch.object(
+            worker, "process_article_links", new_callable=AsyncMock,
+            return_value=[article],
         ):
-            with patch.object(
-                worker, "process_article_links", new_callable=AsyncMock,
-                return_value=[article],
-            ):
-                source = _make_source()
-                results = await worker.process_source(source)
+            source = _make_source()
+            results = await worker.process_source(source)
 
         assert len(results) == 1
 
@@ -815,16 +810,15 @@ class TestProcessSource:
         with patch.object(
             worker, "extract_article_links", new_callable=AsyncMock,
             return_value=many_links,
-        ):
-            with patch.object(
-                worker, "process_article_links", new_callable=AsyncMock,
-                return_value=[article],
-            ) as mock_process:
-                source = _make_source()
-                await worker.process_source(source, max_articles=5)
+        ), patch.object(
+            worker, "process_article_links", new_callable=AsyncMock,
+            return_value=[article],
+        ) as mock_process:
+            source = _make_source()
+            await worker.process_source(source, max_articles=5)
 
-                called_links = mock_process.call_args[0][0]
-                assert len(called_links) == 5
+            called_links = mock_process.call_args[0][0]
+            assert len(called_links) == 5
 
     @pytest.mark.asyncio
     async def test_returns_empty_when_no_links(self) -> None:
@@ -865,16 +859,15 @@ class TestProcessSource:
         with patch.object(
             worker, "extract_article_links", new_callable=AsyncMock,
             return_value=["https://www.example.com/article/1"],
-        ) as mock_extract:
-            with patch.object(
-                worker, "process_article_links", new_callable=AsyncMock,
-                return_value=[article],
-            ):
-                await worker.process_source(source)
+        ) as mock_extract, patch.object(
+            worker, "process_article_links", new_callable=AsyncMock,
+            return_value=[article],
+        ):
+            await worker.process_source(source)
 
-                mock_extract.assert_called_once_with(
-                    source.url, use_playwright=True,
-                )
+            mock_extract.assert_called_once_with(
+                source.url, use_playwright=True,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -1202,17 +1195,16 @@ class TestExtractArticleLinksEdgeCases:
 
         with patch.object(
             worker, "fetch_page_http", new_callable=AsyncMock, return_value=html,
-        ):
-            with patch.object(
-                worker, "fetch_page", new_callable=AsyncMock,
-            ) as mock_pw_fetch:
-                links = await worker.extract_article_links(
-                    "https://www.example.com",
-                    use_playwright=True,  # Even when True, should fall back to HTTP
-                )
+        ), patch.object(
+            worker, "fetch_page", new_callable=AsyncMock,
+        ) as mock_pw_fetch:
+            await worker.extract_article_links(
+                "https://www.example.com",
+                use_playwright=True,  # Even when True, should fall back to HTTP
+            )
 
-                # Playwright fetch should NOT be called since no browser context
-                mock_pw_fetch.assert_not_called()
+            # Playwright fetch should NOT be called since no browser context
+            mock_pw_fetch.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -1333,7 +1325,7 @@ class TestIsArticleLinkStrategy2:
         )
 
     def test_digit_suffix_without_extension(self) -> None:
-        """末段纯数字无斜杠: /posts12345 (Strategy 1 的 posts?\d+ 模式)"""
+        r"""末段纯数字无斜杠: /posts12345 (Strategy 1 的 posts?\d+ 模式)"""
         worker = WebWorker(article_parser=MagicMock())
         assert worker._is_article_link(
             "https://www.example.com/posts12345", "https://www.example.com"
@@ -1639,8 +1631,8 @@ class TestExtractLinksFromHtmlPhase3A:
         """
         links = worker._extract_links_from_html(html, "https://www.example.com")
         assert len(links) == 2
-        assert any("/article/html" in l for l in links)
-        assert any("/article/jsonld" in l for l in links)
+        assert any("/article/html" in link for link in links)
+        assert any("/article/jsonld" in link for link in links)
 
     def test_html_and_jsonld_same_url_deduped(self) -> None:
         """相同 URL 在 HTML <a> 和 JSON-LD 中同时出现时只计一次"""

@@ -7,12 +7,13 @@ keyword management, and status checks.
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.article import Article
 from app.models.domain import Domain
 from app.models.scoring_feedback import ScoringFeedback
 from app.models.source import Source
-from app.models.article import Article
 
 
 @pytest.fixture
@@ -244,7 +245,7 @@ class TestScoringFeedbackIncorporation:
         await db_session.commit()
         await db_session.refresh(feedback)
 
-        before = datetime.now(UTC).replace(tzinfo=None)
+        datetime.now(UTC).replace(tzinfo=None)
         feedback.mark_incorporated()
         await db_session.commit()
         await db_session.refresh(feedback)
@@ -472,5 +473,5 @@ class TestDomainModel:
         domain2 = Domain(name="UniqueDomain", status="inactive")
         db_session.add(domain2)
 
-        with pytest.raises(Exception):  # IntegrityError
+        with pytest.raises(IntegrityError):
             await db_session.commit()

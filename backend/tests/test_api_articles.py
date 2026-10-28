@@ -998,8 +998,9 @@ async def test_get_top20_excludes_duplicates(
     assert len(data["items"]) == 1
     assert data["items"][0]["title"] == "Regular Energy Article"
 
-    # total_articles counts all scored articles (including duplicates)
-    assert data["total_articles"] == 2
+    # total_articles counts the same set as the items: duplicates and
+    # feedback-hidden articles are excluded from both.
+    assert data["total_articles"] == 1
 
 
 @pytest.mark.asyncio
@@ -1281,7 +1282,7 @@ async def test_list_articles_all_filters_combined(
     db_session.add_all([matching, wrong_status, wrong_lang])
     await db_session.commit()
 
-    today_str = today.strftime("%Y-%m-%d")
+    today.strftime("%Y-%m-%d")
 
     # Combine domain_id, source_id, is_top20, processing_status, language
     response = await client.get(
@@ -2084,8 +2085,8 @@ class TestGetTop20FullEndpoint:
         # Only non-duplicate in items
         assert len(data["items"]) == 1
         assert data["items"][0]["title"] == "Regular Article"
-        # total_articles counts all scored (including duplicates)
-        assert data["total_articles"] == 2
+        # total_articles counts the same set as the items
+        assert data["total_articles"] == 1
 
     @pytest.mark.asyncio
     async def test_top20_excludes_hidden_by_feedback(

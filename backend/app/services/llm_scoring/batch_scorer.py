@@ -4,7 +4,6 @@ Batch Scorer
 Manages batch article scoring with caching, progress tracking, and error handling.
 """
 
-import contextlib
 import hashlib
 import json
 import logging
@@ -243,9 +242,19 @@ class BatchScorer:
 
             if count > self.daily_limit:
                 # Roll back the increment so retries tomorrow see the right number
-                # (best-effort; if Redis is down here, the next batch will correct it)
-                async with contextlib.suppress(Exception):
+                # (best-effort; if Redis is down here, the next batch will correct it).
+                #
+                # NOTE: this used to be ``async with contextlib.suppress(...)``.
+                # ``contextlib.suppress`` is a *synchronous* context manager, so
+                # the ``async with`` raised AttributeError, the outer except
+                # turned it into fail-open, and the daily limit was silently
+                # never enforced (the counter ran to 711 against a limit of 200).
+                try:
                     await self.redis.decrby(key, increment)
+                except Exception as rollback_err:  # noqa: BLE001 - best effort
+                    logger.warning(
+                        "Failed to roll back the daily LLM counter: %s", rollback_err
+                    )
                 return False, count
 
             usage_ratio = count / self.daily_limit

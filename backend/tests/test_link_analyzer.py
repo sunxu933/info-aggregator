@@ -13,7 +13,6 @@ import pytest
 from app.models.source import Source
 from app.services.source_management.link_analyzer import LinkAnalyzer
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -1497,8 +1496,8 @@ class TestUpdateAllPageRankScores:
         mock_s1 = _make_source_mock(1, "A", metadata={})
         # Make metadata assignment raise an error for source 1
         type(mock_s1).metadata = property(
-            lambda self: {},
-            lambda self, val: (_ for _ in ()).throw(RuntimeError("DB error")),
+            lambda _self: {},
+            lambda _self, _val: (_ for _ in ()).throw(RuntimeError("DB error")),
         )
 
         mock_s2 = _make_source_mock(2, "B", metadata={})

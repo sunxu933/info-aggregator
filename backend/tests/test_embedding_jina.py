@@ -17,13 +17,13 @@ from app.services.embedding.factory import EmbeddingConfig, JinaEmbeddingService
 
 def _make_config(**overrides) -> EmbeddingConfig:
     """Build a Jina config with a fake key, optional overrides."""
-    base = dict(
-        provider="jina",
-        model="jina-embeddings-v2-base-zh",
-        api_key="test-jina-key",
-        api_base="https://api.jina.ai/v1",
-        proxy="",
-    )
+    base = {
+        "provider": "jina",
+        "model": "jina-embeddings-v2-base-zh",
+        "api_key": "test-jina-key",
+        "api_base": "https://api.jina.ai/v1",
+        "proxy": "",
+    }
     base.update(overrides)
     return EmbeddingConfig(**base)
 

@@ -10,6 +10,15 @@ backend_dir = Path(__file__).parent.parent / "backend"
 sys.path.insert(0, str(backend_dir))
 os.chdir(str(backend_dir))
 
+# Chinese Windows consoles default to code page 936: a Chinese log line would
+# otherwise raise UnicodeEncodeError and kill the script mid-run.
+try:
+    from app.utils.console import setup_safe_console
+
+    setup_safe_console()
+except Exception:  # noqa: BLE001 - never block on a console tweak
+    pass
+
 # Load .env into process env for os.getenv() to work in EmbeddingConfig
 import dotenv
 dotenv.load_dotenv(backend_dir / ".env")

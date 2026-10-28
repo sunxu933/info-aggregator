@@ -754,7 +754,7 @@ class TestExtractLinksAdditional:
         </body></html>
         """
 
-        links = await strategy.extract_links(url="https://source.com", content=html)
+        await strategy.extract_links(url="https://source.com", content=html)
 
         # The relative URL /path/to/page resolves to https://source.com/path/to/page
         # which is same domain, so it should be skipped.
@@ -982,7 +982,7 @@ class TestLinkDiffusionCoverageGaps:
         links = await strategy.extract_links(
             "https://source.example.com", content=html_content
         )
-        urls = [l.url for l in links]
+        urls = [link.url for link in links]
         # mailto/javascript must be filtered out; only the real https link remains
         assert all(not u.startswith(("mailto:", "javascript:")) for u in urls)
         assert "https://example.com/real" in urls

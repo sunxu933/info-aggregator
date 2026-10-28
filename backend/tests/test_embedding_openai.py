@@ -16,13 +16,13 @@ from app.services.embedding.factory import EmbeddingConfig, OpenAIEmbeddingServi
 
 
 def _make_config(**overrides) -> EmbeddingConfig:
-    base = dict(
-        provider="openai",
-        model="text-embedding-3-small",
-        api_key="test-openai-key",
-        api_base="https://api.openai.com/v1",
-        proxy="",
-    )
+    base = {
+        "provider": "openai",
+        "model": "text-embedding-3-small",
+        "api_key": "test-openai-key",
+        "api_base": "https://api.openai.com/v1",
+        "proxy": "",
+    }
     base.update(overrides)
     return EmbeddingConfig(**base)
 

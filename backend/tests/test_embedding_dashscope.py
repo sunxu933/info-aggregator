@@ -19,13 +19,13 @@ from app.services.embedding.factory import DashScopeEmbeddingService, EmbeddingC
 
 
 def _make_config(**overrides) -> EmbeddingConfig:
-    base = dict(
-        provider="dashscope",
-        model="text-embedding-v2",
-        api_key="test-dashscope-key",
-        api_base="https://dashscope.aliyuncs.com/api/v1",
-        proxy="",
-    )
+    base = {
+        "provider": "dashscope",
+        "model": "text-embedding-v2",
+        "api_key": "test-dashscope-key",
+        "api_base": "https://dashscope.aliyuncs.com/api/v1",
+        "proxy": "",
+    }
     base.update(overrides)
     return EmbeddingConfig(**base)
 

@@ -1,33 +1,22 @@
 @echo off
-chcp 65001 >nul
-echo Setting up Redis port forwarding for WSL2 Docker...
+REM ============================================================
+REM  Start (or verify) Redis.
+REM
+REM  Redis runs inside WSL Ubuntu on 127.0.0.1:6379. The old
+REM  6380 socat/portproxy forwarding pointed at a Docker IP that
+REM  no longer existed, so every Redis call hung until timeout.
+REM ============================================================
 
-:: Kill any existing processes on port 6380
-for /f "tokens=5" %%a in ('netstat -ano ^| findstr :6380 ^| findstr LISTENING') do (
-    echo Killing process %%a on port 6380...
-    taskkill /F /PID %%a 2>nul
+setlocal
+set "ROOT=%~dp0"
+set "PY=%ROOT%backend\venv\Scripts\python.exe"
+
+if not exist "%PY%" (
+    echo [ERROR] Python venv not found at %PY%
+    pause
+    exit /b 1
 )
 
-:: Wait a moment
-timeout /t 2 >nul
-
-:: The WSL socat should be running in WSL to forward 6380 -> Docker Redis
-echo Starting socat in WSL...
-wsl -d Ubuntu -e bash -c "pkill -f 'socat.*6380' 2>/dev/null; socat TCP-LISTEN:6380,bind=127.0.0.1,fork,reuseaddr TCP:172.17.0.2:6379 &"
-
-timeout /t 2 >nul
-
-:: Test the connection
-echo Testing Redis connection...
-cd /d "%~dp0backend"
-call venv\Scripts\python.exe -c "import redis; r = redis.Redis(host='127.0.0.1', port=6380, db=0, socket_timeout=5); print(f'Redis ping: {r.ping()}')"
-
-if %errorlevel% equ 0 (
-    echo.
-    echo Redis connection successful!
-) else (
-    echo.
-    echo Redis connection failed! Please check WSL Docker status.
-)
-
+"%PY%" "%ROOT%scripts\start_redis.py" %*
+echo.
 pause

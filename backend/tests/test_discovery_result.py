@@ -1,64 +1,20 @@
 """
-Tests for app.services.source_discovery.models package.
+Tests for the source-discovery result models and the SourceDiscoverer.
 
-Covers the __init__.py module exports and imports.
+The former ``app.services.source_discovery.models`` package (a second,
+shadowing ``DiscoveryResult`` / ``SourceProfile`` pair) was removed on
+2026-10-28 -- it was never loaded at runtime. What remains here covers the
+live ``app.services.source_discovery.discoverer`` module.
 """
-
-import dataclasses
-
-import pytest
-
-from app.services.source_discovery.models import DiscoveryResult, SourceProfile
-
-
-@pytest.mark.unit
-class TestModelsInit:
-    """Tests for the models __init__ module."""
-
-    def test_discovery_result_importable(self) -> None:
-        """Test DiscoveryResult is importable from models package."""
-        from app.services.source_discovery.models import DiscoveryResult
-
-        assert DiscoveryResult is not None
-
-    def test_source_profile_importable(self) -> None:
-        """Test SourceProfile is importable from models package."""
-        from app.services.source_discovery.models import SourceProfile
-
-        assert SourceProfile is not None
-
-    def test_all_exports(self) -> None:
-        """Test __all__ lists expected exports."""
-        from app.services.source_discovery import models
-
-        assert "DiscoveryResult" in models.__all__
-        assert "SourceProfile" in models.__all__
-        assert len(models.__all__) == 2
-
-    def test_imported_classes_are_correct_types(self) -> None:
-        """Test that imported classes are the actual dataclass types."""
-        import dataclasses
-
-        assert dataclasses.is_dataclass(DiscoveryResult)
-        assert dataclasses.is_dataclass(SourceProfile)
-
-    def test_discovery_result_is_frozen(self) -> None:
-        """Test DiscoveryResult is a frozen dataclass."""
-        with pytest.raises(dataclasses.FrozenInstanceError):
-            DiscoveryResult(url="https://example.com").url = "https://other.com"
-
-    def test_source_profile_is_frozen(self) -> None:
-        """Test SourceProfile is a frozen dataclass."""
-        with pytest.raises(dataclasses.FrozenInstanceError):
-            SourceProfile(url="https://example.com").url = "https://other.com"
-
 
 # ---------------------------------------------------------------------------
 # Tests for SourceDiscoverer (from discoverer.py)
 # ---------------------------------------------------------------------------
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 _SENTINEL = object()
 
@@ -173,7 +129,7 @@ def _make_discoverer_with_mock_strategies(
 ) -> SourceDiscoverer:
     """Create a SourceDiscoverer with mocked strategy objects."""
     session = session or _make_mock_session()
-    with patch.object(SourceDiscoverer, "__init__", lambda self, *a, **kw: None):
+    with patch.object(SourceDiscoverer, "__init__", lambda _self, *_a, **_kw: None):
         discoverer = SourceDiscoverer.__new__(SourceDiscoverer)
     discoverer._session = session
     discoverer._config = config or {}
@@ -399,7 +355,7 @@ class TestSourceDiscovererInit:
             "search_daily_limit": 50,
             "search_results_per_query": 5,
         }
-        discoverer = SourceDiscoverer(session=session, config=config)
+        SourceDiscoverer(session=session, config=config)
         mock_search_cls.assert_called_once_with(
             session=session,
             daily_limit=50,
@@ -455,7 +411,7 @@ class TestSourceDiscovererInit:
     ) -> None:
         """Test init uses default daily_limit (100) and results_per_query (10)."""
         session = _make_mock_session()
-        discoverer = SourceDiscoverer(session=session, config={})
+        SourceDiscoverer(session=session, config={})
         mock_search_cls.assert_called_once_with(
             session=session,
             daily_limit=100,
@@ -477,7 +433,7 @@ class TestSourceDiscovererDiscover:
         discoverer._link_strategy.discover = AsyncMock(return_value=[])
         discoverer._rss_strategy.discover = AsyncMock(return_value=[])
 
-        stats = await discoverer.discover()
+        await discoverer.discover()
         discoverer._seed_strategy.discover.assert_called_once()
         discoverer._link_strategy.discover.assert_called_once()
         discoverer._rss_strategy.discover.assert_called_once()
@@ -487,7 +443,7 @@ class TestSourceDiscovererDiscover:
         discoverer = _make_discoverer_with_mock_strategies()
         discoverer._seed_strategy.discover = AsyncMock(return_value=[])
 
-        stats = await discoverer.discover(strategies=["seed"])
+        await discoverer.discover(strategies=["seed"])
         discoverer._seed_strategy.discover.assert_called_once()
         discoverer._link_strategy.discover.assert_not_called()
         discoverer._rss_strategy.discover.assert_not_called()
@@ -1182,7 +1138,7 @@ class TestSourceDiscovererCreateDiscovery:
         ) as mock_cls:
             mock_discovery = MagicMock()
             mock_cls.return_value = mock_discovery
-            discovery = await discoverer._create_discovery(result, domain_id=1)
+            await discoverer._create_discovery(result, domain_id=1)
 
             mock_cls.assert_called_once()
             call_kwargs = mock_cls.call_args
@@ -1224,7 +1180,7 @@ class TestSourceDiscovererCreateDiscoveryFromDict:
             mock_discovery = MagicMock()
             mock_discovery.url = "https://new.com"
             mock_cls.return_value = mock_discovery
-            result = await discoverer._create_discovery_from_dict(
+            await discoverer._create_discovery_from_dict(
                 discovery_dict, "seed", None
             )
 
@@ -1255,7 +1211,7 @@ class TestSourceDiscovererCreateDiscoveryFromDict:
             mock_discovery = MagicMock()
             mock_discovery.url = "https://full.com"
             mock_cls.return_value = mock_discovery
-            result = await discoverer._create_discovery_from_dict(
+            await discoverer._create_discovery_from_dict(
                 discovery_dict, "rss_directory", domain_id=2
             )
 
@@ -1535,31 +1491,45 @@ class TestSourceDiscovererUpdateDiscoveryFromDict:
 
 
 class TestDiscoveryResultPromotion:
-    """Cover DiscoveryResult.is_ready_for_promotion and serialization methods."""
+    """Cover promotion readiness and serialization.
+
+    ``is_ready_for_promotion`` lives on the ORM model
+    (``app/models/source_discovery.py``) -- that is the version production
+    calls. The former dataclass copy in the removed
+    ``app.services.source_discovery.models`` package had a second,
+    never-loaded implementation.
+    """
 
     def test_is_ready_for_promotion_high_confidence(self) -> None:
-        """Ready for promotion when confidence >= threshold."""
-        result = DiscoveryResult(
+        """Ready for promotion when validated and confidence >= 0.6."""
+        from app.models.source_discovery import SourceDiscovery
+
+        discovery = SourceDiscovery(
             url="https://example.com",
-            title="Example",
+            name="Example",
             discovery_method="seed",
             confidence=0.8,
-            rss_url="https://example.com/feed",
+            is_validated=True,
         )
-        assert result.is_ready_for_promotion(min_confidence=0.6) is True
+        assert discovery.is_ready_for_promotion() is True
 
     def test_is_ready_for_promotion_low_confidence(self) -> None:
         """Not ready when confidence < threshold."""
-        result = DiscoveryResult(
+        from app.models.source_discovery import SourceDiscovery
+
+        discovery = SourceDiscovery(
             url="https://example.com",
-            title="Example",
+            name="Example",
             discovery_method="seed",
             confidence=0.3,
+            is_validated=True,
         )
-        assert result.is_ready_for_promotion(min_confidence=0.6) is False
+        assert discovery.is_ready_for_promotion() is False
 
     def test_to_dict_serializes_all_fields(self) -> None:
         """to_dict returns all configured fields."""
+        from app.services.source_discovery.discoverer import DiscoveryResult
+
         result = DiscoveryResult(
             url="https://example.com",
             title="Example",
@@ -1577,6 +1547,8 @@ class TestDiscoveryResultPromotion:
 
     def test_to_source_discovery_fields_full(self) -> None:
         """to_source_discovery_fields builds ORM fields."""
+        from app.services.source_discovery.discoverer import DiscoveryResult
+
         result = DiscoveryResult(
             url="https://example.com",
             title="Example",

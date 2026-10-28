@@ -17,6 +17,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import require_api_key
+from app.core.task_broker import broker_delay
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.source import Source
@@ -127,7 +128,7 @@ async def batch_operation(
                     from app.tasks.scoring_tasks import score_stage1_task
                     try:
                         # Trigger stage 1 scoring for this source's articles
-                        score_stage1_task.delay(source.domain_id)
+                        broker_delay(score_stage1_task, source.domain_id)
                         successful += 1
                     except Exception as eval_error:
                         errors.append({

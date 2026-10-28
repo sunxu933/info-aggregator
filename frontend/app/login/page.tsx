@@ -72,9 +72,8 @@ export default function LoginPage() {
             </Button>
 
             <div className="rounded-md border border-dashed bg-muted/40 p-3 text-xs text-muted-foreground">
-              <p className="font-medium text-foreground">默认账号</p>
-              <p className="mt-1">用户名：<code className="rounded bg-background px-1">sunxu933</code></p>
-              <p>密码：<code className="rounded bg-background px-1">sunxu933123</code></p>
+              <p className="font-medium text-foreground">登录说明</p>
+              <p className="mt-1">首次使用请先注册账号；管理员账号由后端管理员创建。</p>
             </div>
 
             <p className="text-center text-sm text-muted-foreground">

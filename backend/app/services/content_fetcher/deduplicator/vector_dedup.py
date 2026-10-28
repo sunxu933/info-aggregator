@@ -204,9 +204,12 @@ class VectorDeduplicator:
         except Exception as e:
             self._logger.error(f"Error generating embeddings: {e}")
 
-            # Return zero vectors as fallback
-            dim = self._get_embedding_dimension()
-            return np.zeros((len(valid_contents), dim))
+            # Returning zero vectors made every cosine similarity 0.0, so the
+            # vector layer silently degraded into a no-op while still claiming
+            # to have run. Return an empty result instead: every caller
+            # treats "no embeddings" as "this layer is unavailable" and skips
+            # it, which is the honest outcome.
+            return np.array([])
 
     def _get_embedding_dimension(self) -> int:
         """

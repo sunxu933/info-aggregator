@@ -1703,7 +1703,7 @@ class TestGetDiscoveryNullableFields:
         db_session: AsyncSession,
     ) -> None:
         """When last_checked is set, the .isoformat() branch is covered."""
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         domain = _seed_domain(db_session, "WithLastCheckedDomain")
         db_session.add(domain)

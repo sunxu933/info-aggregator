@@ -63,7 +63,16 @@ class Phase1Scores(BaseModel):
 
 
 class Phase2Scores(BaseModel):
-    """Schema for Phase 2 reference analysis scores."""
+    """
+    Schema for Phase 2 (LLM) content analysis scores.
+
+    Field names are prefixed with ``p2_`` on purpose: ``Phase1Scores`` and
+    ``Phase2Scores`` used to both declare ``raw_score``/``raw_confidence``,
+    and Pydantic keeps only the first definition it sees. The Phase 2 values
+    therefore never reached the API response at all. Naming the fields
+    ``p2_raw_score``/``p2_raw_confidence`` keeps both sets intact while the
+    aliases (and thus the wire format) stay unchanged.
+    """
 
     reference_count: int | None = Field(
         None, ge=0, description="Number of references", alias="p2_reference_count"
@@ -77,10 +86,16 @@ class Phase2Scores(BaseModel):
     cross_link_score: float | None = Field(
         None, ge=0, le=1, description="Cross-linking diversity score", alias="p2_cross_link_score"
     )
-    raw_score: float | None = Field(
+    depth_score: float | None = Field(
+        None, ge=0, le=1, description="LLM content-depth score", alias="p2_depth_score"
+    )
+    uniqueness_score: float | None = Field(
+        None, ge=0, le=1, description="LLM content-uniqueness score", alias="p2_uniqueness_score"
+    )
+    p2_raw_score: float | None = Field(
         None, ge=0, le=1, description="Raw Phase 2 score", alias="p2_raw_score"
     )
-    raw_confidence: float | None = Field(
+    p2_raw_confidence: float | None = Field(
         None, ge=0, le=1, description="Phase 2 confidence", alias="p2_raw_confidence"
     )
 
@@ -100,16 +115,27 @@ class FinalRank(BaseModel):
 
 
 class HumanFeedback(BaseModel):
-    """Schema for human feedback on article."""
+    """
+    Schema for human feedback on an article.
 
-    relevance_score: int | None = Field(
-        None, ge=1, le=5, description="Human-rated relevance (1-5)"
+    The field names match the ORM columns (``human_*``). They previously
+    collided with :class:`Phase1Scores` (``relevance_score``) and with the
+    router's payload keys (``human_quality_score`` vs ``quality_score``), so
+    every human-feedback value was silently dropped from the response.
+    """
+
+    human_relevance_score: int | None = Field(
+        None, ge=1, le=5, description="Human-rated relevance (1-5)", alias="human_relevance_score"
     )
-    quality_score: int | None = Field(
-        None, ge=1, le=5, description="Human-rated quality (1-5)"
+    human_quality_score: int | None = Field(
+        None, ge=1, le=5, description="Human-rated quality (1-5)", alias="human_quality_score"
     )
-    feedback_notes: str | None = Field(None, description="Feedback notes")
-    reviewed_at: datetime | None = Field(None, description="Review timestamp")
+    human_feedback_notes: str | None = Field(
+        None, description="Feedback notes", alias="human_feedback_notes"
+    )
+    human_reviewed_at: datetime | None = Field(
+        None, description="Review timestamp", alias="human_reviewed_at"
+    )
 
 
 class ArticleResponse(
@@ -124,6 +150,12 @@ class ArticleResponse(
     error_message: str | None = Field(None, description="Error message if any")
     duplicate_of: int | None = Field(None, description="Original article ID if duplicate")
     is_top20: bool = Field(default=False, description="Whether article is in domain Top20")
+    daily_rank: int | None = Field(
+        None, ge=1, description="Rank within the domain Top20 (1-20)"
+    )
+    hidden_by_feedback: bool = Field(
+        default=False, description="Whether the article was hidden by negative feedback"
+    )
     model_config = ConfigDict(from_attributes=True, populate_by_name=True, by_alias=False)
 
     # source_name is added at serialization time via model_serializer

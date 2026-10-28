@@ -67,8 +67,8 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         description="AI-powered information aggregation platform with LLM quality scoring",
         version="0.1.0",
-        docs_url="/docs" if settings.debug else None,
-        redoc_url="/redoc" if settings.debug else None,
+        docs_url="/docs" if settings.enable_docs else None,
+        redoc_url="/redoc" if settings.enable_docs else None,
         lifespan=lifespan,
     )
 
@@ -111,7 +111,7 @@ def create_app() -> FastAPI:
             content={
                 "app": settings.app_name,
                 "version": "0.1.0",
-                "docs": "/docs" if settings.debug else None,
+                "docs": "/docs" if settings.enable_docs else None,
             }
         )
 

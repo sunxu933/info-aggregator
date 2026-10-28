@@ -1012,7 +1012,6 @@ class TestArticleTimestamps:
         await db_session.commit()
         await db_session.refresh(article)
 
-        first_updated = article.updated_at
 
         # Wait a bit to ensure timestamp difference
         import asyncio

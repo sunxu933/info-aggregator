@@ -140,25 +140,27 @@ class TestLLMClientFactory:
 
     def test_create_client_missing_api_key(self) -> None:
         """Test creating client without API key raises error."""
-        # Ensure no API keys are set in the environment
-        import os
-        saved_keys = {}
-        for key in [
-            "SCORING_API_KEY",
-            "DEEPSEEK_API_KEY",
-            "KIMI_API_KEY",
-            "GLM_API_KEY",
-        ]:
-            if key in os.environ:
-                saved_keys[key] = os.environ.pop(key)
+        # Ensure no API keys are configured.
+        from app.core.config import settings
+
+        saved = {
+            name: getattr(settings, name)
+            for name in (
+                "scoring_api_key",
+                "deepseek_api_key",
+                "kimi_api_key",
+                "glm_api_key",
+            )
+        }
+        for name in saved:
+            setattr(settings, name, "")
 
         try:
             with pytest.raises(ValueError, match="API key not found"):
                 create_llm_client("deepseek")
         finally:
-            # Restore any saved keys
-            for key, value in saved_keys.items():
-                os.environ[key] = value
+            for name, value in saved.items():
+                setattr(settings, name, value)
 
     def test_create_client_constructor_failure_logs_and_reraises(self) -> None:
         """When the underlying client constructor raises, factory logs and re-raises."""
@@ -211,8 +213,20 @@ class TestLLMClientFactory:
     @patch.dict("os.environ", {"DEEPSEEK_API_KEY": "test-key"}, clear=True)
     def test_check_provider_configured(self) -> None:
         """Test checking if provider is configured."""
-        assert check_provider_configured("deepseek") is True
-        assert check_provider_configured("kimi") is False
+        from app.core.config import settings
+
+        saved = {
+            name: getattr(settings, name)
+            for name in ("deepseek_api_key", "kimi_api_key", "glm_api_key")
+        }
+        settings.deepseek_api_key = "configured"
+        settings.kimi_api_key = ""
+        try:
+            assert check_provider_configured("deepseek") is True
+            assert check_provider_configured("kimi") is False
+        finally:
+            for name, value in saved.items():
+                setattr(settings, name, value)
 
     @patch.dict("os.environ", {}, clear=True)
     def test_check_provider_configured_invalid(self) -> None:
@@ -314,7 +328,11 @@ class TestDeepSeekClient:
             result = await client.score_article(mock_article, mock_domain)
 
             assert result["depth_score"] == 0.5
-            assert result["error"] is True
+            # An unparsable response is scored with the documented defaults
+            # instead of being dropped: a skipped article never receives a p2
+            # score and is re-billed on every scoring tick.
+            assert result["parse_failed"] is True
+            assert "error" not in result
 
     async def test_batch_score(
         self, mock_article: dict[str, Any], mock_domain: dict[str, Any], mock_llm_response: dict[str, Any]
@@ -449,7 +467,9 @@ class TestDeepSeekClient:
             result = await client.score_article(mock_article, mock_domain)
 
             assert result["depth_score"] == 0.5
-            assert result["error"] is True
+            # Unparsable content -> default score, flagged, but not retried.
+            assert result["parse_failed"] is True
+            assert "error" not in result
 
     async def test_score_article_key_error(
         self, mock_article: dict[str, Any], mock_domain: dict[str, Any]
@@ -597,7 +617,9 @@ class TestKimiClient:
             result = await client.score_article(mock_article, mock_domain)
 
             assert result["depth_score"] == 0.5
-            assert result["error"] is True
+            # Unparsable content -> default score, flagged, but not retried.
+            assert result["parse_failed"] is True
+            assert "error" not in result
 
     async def test_score_article_key_error(
         self, mock_article: dict[str, Any], mock_domain: dict[str, Any]
@@ -982,7 +1004,9 @@ class TestScoreParsing:
             result = await client.score_article({}, {})
 
             assert result["depth_score"] == 0.5
-            assert result["error"] is True
+            # Unparsable content -> default score, flagged, but not retried.
+            assert result["parse_failed"] is True
+            assert "error" not in result
 
     async def test_parse_response_with_extra_whitespace(self) -> None:
         """Test parsing response with extra whitespace."""
@@ -1041,33 +1065,31 @@ class TestLLMClientInterface:
 
             mock_client.aclose.assert_called_once()
 
-    async def test_all_health_check_default_implementation(self) -> None:
-        """Test default health_check returns True."""
-        # Can't instantiate abstract class, test via a concrete client
-        # The base class default health_check returns True
-        # DeepSeekClient overrides this, so we test the base method directly
+    async def test_health_check_is_inherited_from_base(self) -> None:
+        """The concrete clients inherit the base health check.
+
+        The base used to answer ``True`` unconditionally, which made the
+        check useless. It now performs a real request and reports the
+        provider's answer.
+        """
         from app.services.llm_scoring.base import LLMClient
 
-        # Create a minimal concrete subclass to test the default implementation
         class TestableLLMClient(LLMClient):
-            @property
-            def model(self) -> str:
-                return "test"
+            API_URL = "https://example.invalid/v1/chat/completions"
+            DEFAULT_MODEL = "test"
 
             @property
             def provider_name(self) -> str:
                 return "test"
 
-            async def score_article(self, article: dict, domain: dict) -> dict:
-                return {}
-
-            async def batch_score(self, articles: list, domain: dict, batch_size: int = 5) -> list:
-                return []
-
-        test_client = TestableLLMClient()
-        result = await test_client.health_check()
+        test_client = TestableLLMClient(api_key="test-key")
+        mock_response = Mock()
+        mock_response.status_code = 200
+        with patch.object(test_client._client, "post", return_value=mock_response):
+            result = await test_client.health_check()
 
         assert result is True
+        await test_client.close()
 
 
 # Content Truncation Tests
@@ -1144,7 +1166,7 @@ class TestBatchProcessing:
         mock_response.raise_for_status = Mock()
 
         with patch.object(client._client, "post", return_value=mock_response), patch(
-            "app.services.llm_scoring.deepseek_client.asyncio.sleep"
+            "app.services.llm_scoring.base.asyncio.sleep"
         ) as mock_sleep:
             await client.batch_score(articles, {}, batch_size=5)
 

@@ -29,9 +29,14 @@ def _upsert_statement(
     quality_score: int,
     notes: str | None,
     dialect: str,
+    auto_scores: dict[str, float | None] | None = None,
 ):
     """Build INSERT ... ON CONFLICT (article_id, user_id) DO UPDATE."""
     base = pg_insert if dialect == "postgresql" else sqlite_insert
+    # Snapshot the automatic scores the human was reacting to. Without them
+    # `auto_final_score` stayed NULL, so the model-accuracy metric computed
+    # `1 - NULL` and was pinned at 1.0 for every domain.
+    auto = auto_scores or {}
     stmt = base(ScoringFeedback).values(
         article_id=article_id,
         user_id=user_id,
@@ -39,6 +44,11 @@ def _upsert_statement(
         phase="final",
         corrected_relevance_score=relevance_score / 5.0,
         corrected_final_score=quality_score / 5.0,
+        auto_relevance_score=auto.get("auto_relevance_score"),
+        auto_timeliness_score=auto.get("auto_timeliness_score"),
+        auto_importance_score=auto.get("auto_importance_score"),
+        auto_citation_score=auto.get("auto_citation_score"),
+        auto_final_score=auto.get("auto_final_score"),
         notes=notes,
     )
     return stmt.on_conflict_do_update(
@@ -46,6 +56,11 @@ def _upsert_statement(
         set_={
             "corrected_relevance_score": relevance_score / 5.0,
             "corrected_final_score": quality_score / 5.0,
+            "auto_relevance_score": auto.get("auto_relevance_score"),
+            "auto_timeliness_score": auto.get("auto_timeliness_score"),
+            "auto_importance_score": auto.get("auto_importance_score"),
+            "auto_citation_score": auto.get("auto_citation_score"),
+            "auto_final_score": auto.get("auto_final_score"),
             "notes": notes,
             "updated_at": func.now(),
         },
@@ -76,6 +91,13 @@ async def submit_feedback(
         quality_score=quality_score,
         notes=notes,
         dialect=dialect,
+        auto_scores={
+            "auto_relevance_score": article.p1_relevance_score,
+            "auto_timeliness_score": article.p1_timeliness_score,
+            "auto_importance_score": article.p1_importance_score,
+            "auto_citation_score": article.p2_raw_score,
+            "auto_final_score": article.final_rank_score,
+        },
     )
     await session.execute(stmt)
 

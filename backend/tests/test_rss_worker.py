@@ -6,7 +6,6 @@ error handling, date parsing, and feed update tracking.
 """
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -18,7 +17,6 @@ from app.services.content_fetcher.workers.rss_worker import (
     FeedUpdate,
     RSSWorker,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -227,15 +225,21 @@ class TestFetchFeed:
         mock_client = AsyncMock()
         mock_client.get = AsyncMock(return_value=mock_response)
 
-        with patch.object(worker, "_get_client", return_value=mock_client):
-            with patch("app.services.content_fetcher.workers.rss_worker.feedparser") as mock_fp:
-                mock_feed = FeedDict(title="Test")
-                mock_fp.parse.return_value = FeedDict(
-                    feed=mock_feed,
-                    entries=[],
-                    bozo=False,
-                )
-                result, error = await worker.fetch_feed("https://example.com/feed.xml")
+        with patch.object(worker, "_get_client", return_value=mock_client), patch("app.services.content_fetcher.workers.rss_worker.feedparser") as mock_fp:
+            mock_feed = FeedDict(title="Test")
+
+            mock_fp.parse.return_value = FeedDict(
+
+                feed=mock_feed,
+
+                entries=[],
+
+                bozo=False,
+
+            )
+
+            result, error = await worker.fetch_feed("https://example.com/feed.xml")
+
 
         assert error is None
         assert result is not None
@@ -268,16 +272,23 @@ class TestFetchFeed:
         mock_client = AsyncMock()
         mock_client.get = AsyncMock(return_value=mock_response)
 
-        with patch.object(worker, "_get_client", return_value=mock_client):
-            with patch("app.services.content_fetcher.workers.rss_worker.feedparser") as mock_fp:
-                mock_fp.parse.return_value = FeedDict(
-                    feed=FeedDict(title="Test"), entries=[], bozo=False,
-                )
-                await worker.fetch_feed(
-                    "https://example.com/feed.xml",
-                    etag="etag-value",
-                    last_modified="Mon, 15 Jan 2024 12:00:00 GMT",
-                )
+        with patch.object(worker, "_get_client", return_value=mock_client), patch("app.services.content_fetcher.workers.rss_worker.feedparser") as mock_fp:
+            mock_fp.parse.return_value = FeedDict(
+
+                feed=FeedDict(title="Test"), entries=[], bozo=False,
+
+            )
+
+            await worker.fetch_feed(
+
+                "https://example.com/feed.xml",
+
+                etag="etag-value",
+
+                last_modified="Mon, 15 Jan 2024 12:00:00 GMT",
+
+            )
+
 
         call_kwargs = mock_client.get.call_args
         headers = call_kwargs.kwargs.get("headers") or call_kwargs[1].get("headers", {})
@@ -290,9 +301,9 @@ class TestFetchFeed:
         mock_client = AsyncMock()
         mock_client.get = AsyncMock(side_effect=httpx.TimeoutException("timeout"))
 
-        with patch.object(worker, "_get_client", return_value=mock_client):
-            with patch("app.services.content_fetcher.workers.rss_worker.asyncio.sleep", new_callable=AsyncMock):
-                result, error = await worker.fetch_feed("https://example.com/feed.xml")
+        with patch.object(worker, "_get_client", return_value=mock_client), patch("app.services.content_fetcher.workers.rss_worker.asyncio.sleep", new_callable=AsyncMock):
+            result, error = await worker.fetch_feed("https://example.com/feed.xml")
+
 
         assert result is None
         assert error is not None
@@ -333,9 +344,9 @@ class TestFetchFeed:
             )
         )
 
-        with patch.object(worker, "_get_client", return_value=mock_client):
-            with patch("app.services.content_fetcher.workers.rss_worker.asyncio.sleep", new_callable=AsyncMock):
-                result, error = await worker.fetch_feed("https://example.com/feed.xml")
+        with patch.object(worker, "_get_client", return_value=mock_client), patch("app.services.content_fetcher.workers.rss_worker.asyncio.sleep", new_callable=AsyncMock):
+            result, error = await worker.fetch_feed("https://example.com/feed.xml")
+
 
         assert result is None
         assert error is not None
@@ -348,9 +359,9 @@ class TestFetchFeed:
         mock_client = AsyncMock()
         mock_client.get = AsyncMock(side_effect=httpx.HTTPError("connection error"))
 
-        with patch.object(worker, "_get_client", return_value=mock_client):
-            with patch("app.services.content_fetcher.workers.rss_worker.asyncio.sleep", new_callable=AsyncMock):
-                result, error = await worker.fetch_feed("https://example.com/feed.xml")
+        with patch.object(worker, "_get_client", return_value=mock_client), patch("app.services.content_fetcher.workers.rss_worker.asyncio.sleep", new_callable=AsyncMock):
+            result, error = await worker.fetch_feed("https://example.com/feed.xml")
+
 
         assert result is None
         assert error is not None
@@ -383,15 +394,21 @@ class TestFetchFeed:
         mock_client = AsyncMock()
         mock_client.get = AsyncMock(return_value=mock_response)
 
-        with patch.object(worker, "_get_client", return_value=mock_client):
-            with patch("app.services.content_fetcher.workers.rss_worker.feedparser") as mock_fp:
-                mock_fp.parse.return_value = FeedDict(
-                    feed=FeedDict(title="Partial Feed"),
-                    entries=[],
-                    bozo=True,
-                    bozo_exception="XML parse error",
-                )
-                result, error = await worker.fetch_feed("https://example.com/feed.xml")
+        with patch.object(worker, "_get_client", return_value=mock_client), patch("app.services.content_fetcher.workers.rss_worker.feedparser") as mock_fp:
+            mock_fp.parse.return_value = FeedDict(
+
+                feed=FeedDict(title="Partial Feed"),
+
+                entries=[],
+
+                bozo=True,
+
+                bozo_exception="XML parse error",
+
+            )
+
+            result, error = await worker.fetch_feed("https://example.com/feed.xml")
+
 
         # Should still return results despite bozo warning
         assert result is not None
@@ -839,11 +856,10 @@ class TestProcessFeed:
 
         with patch.object(
             worker, "fetch_feed", new_callable=AsyncMock, return_value=(feed_data, None)
+        ), patch.object(
+            worker, "parse_feed", side_effect=ValueError("bad feed"),
         ):
-            with patch.object(
-                worker, "parse_feed", side_effect=ValueError("bad feed"),
-            ):
-                articles, update, error = await worker.process_feed(source)
+            articles, update, error = await worker.process_feed(source)
 
         assert articles == []
         assert update is None
@@ -1272,15 +1288,21 @@ class TestFetchFeedAdditional:
         mock_client = AsyncMock()
         mock_client.get = AsyncMock(return_value=mock_response)
 
-        with patch.object(worker, "_get_client", return_value=mock_client):
-            with patch("app.services.content_fetcher.workers.rss_worker.feedparser") as mock_fp:
-                mock_fp.parse.return_value = FeedDict(
-                    feed=FeedDict(title="Bozo Feed"),
-                    entries=[],
-                    bozo=True,
-                    bozo_exception=None,
-                )
-                result, error = await worker.fetch_feed("https://example.com/feed.xml")
+        with patch.object(worker, "_get_client", return_value=mock_client), patch("app.services.content_fetcher.workers.rss_worker.feedparser") as mock_fp:
+            mock_fp.parse.return_value = FeedDict(
+
+                feed=FeedDict(title="Bozo Feed"),
+
+                entries=[],
+
+                bozo=True,
+
+                bozo_exception=None,
+
+            )
+
+            result, error = await worker.fetch_feed("https://example.com/feed.xml")
+
 
         assert result is not None
         assert error is None

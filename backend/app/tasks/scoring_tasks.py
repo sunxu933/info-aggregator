@@ -8,35 +8,35 @@ These tasks handle:
 - Score aggregation and final ranking
 - Top 20 daily selection
 
-⚠ Known tech debt — parallel scoring implementations (intentional, pending refactor):
-    This module is the **active production scoring path**. A separate, fully-
-    implemented ``app/services/scoring/pipeline.py`` (ScoringPipeline + Ranker +
-    HeuristicScorer + RelevanceScorer + Stage2Scorer + ScoreCache, ~2350 lines,
-    325 passing tests) exists but is NOT wired into these tasks.
+⚠ Known tech debt — domain-specific rules baked into the generic scorer:
+    This module is the **active production scoring path**. The parallel
+    service-layer package (``app/services/scoring/``) was removed on
+    2026-10-28: its pipeline / Ranker / cache / heuristic / relevance /
+    stage2 implementations were never reachable from the production entry
+    points, and the package barrel imported all of them, so every API and
+    worker process loaded ~1,700 lines of dead code at boot.
 
-    Wiring it is non-trivial for two reasons (decided to defer on 2026-08-04):
-      1. Data model mismatch — pipeline consumes plain ``dict`` articles/domains;
-         these tasks operate on SQLAlchemy ORM objects with state-machine
-         transitions (``transition_to``) and ``db.commit()``.
-      2. Algorithm divergence — the inline ``_calculate_relevance`` below encodes
-         PropTech-specific business rules (8 semantic groups + off-topic penalty,
-         ~150 lines) that pipeline's ``RelevanceScorer`` (pure cosine sim) does
-         NOT have. Naive re-wiring would silently change PropTech scoring.
+    What the service layer used to have that this module does NOT:
+      1. ``HeuristicScorer`` — the only implementation of a content-quality /
+         readability signal (length bands, heading/list density, title quality).
+         It never influenced a stored score. The production importance score
+         below uses word count + author + source quality instead.
+      2. ``RelevanceScorer`` — pure cosine similarity, without the
+         PropTech-specific rules that ``_calculate_relevance`` below encodes
+         (8 semantic groups + off-topic penalty, ~150 lines).
 
-    Resolution path (when picked up): migrate the inline relevance/importance
-    logic INTO the service-layer scorers first (preserving behavior), then
-    re-wire the tasks to call them. Do NOT bypass by having tasks call the
-    dict-based pipeline directly without bridging the ORM+algorithm gap.
-
-    Currently-wired service-layer dependencies: ``ScoreAggregator``,
-    ``TimelinessScorer`` (both module-level singletons below).
+    Known issue (not yet fixed): those PropTech semantic groups are hardcoded
+    here, so they are applied to EVERY domain (AI 企业应用, AI 热点资讯,
+    智能家居, ...). Making the platform genuinely multi-domain means moving
+    the semantic groups into per-domain data (``domain.keywords`` or a new
+    ``domain.semantic_groups``) before this scorer is reused.
 """
 import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from celery import chain
-from sqlalchemy import and_, desc, func, select, update
+from sqlalchemy import and_, desc, func, or_, select, update
 
 from app.core.config import settings
 from app.db.base import get_db_context
@@ -844,7 +844,20 @@ async def _score_stage2_async(
         try:
             # TODO: 从配置或领域设置获取LLM提供商
             llm_client = create_llm_client(settings.scoring_provider)
-            batch_scorer = BatchScorer(llm_client)
+            # 必须传入 Redis 客户端：否则 BatchScorer 的分数缓存与
+            # scoring_daily_limit 全部退化为空操作（每日 LLM 调用上限从未生效，
+            # 同一批文章每轮被重复计费）。
+            redis_client = None
+            try:
+                from app.db.redis import get_redis
+
+                redis_client = await get_redis()
+                await redis_client.ping()
+            except Exception as redis_exc:
+                logger.warning(f"Redis unavailable for scoring cache/limit: {redis_exc}")
+                redis_client = None
+
+            batch_scorer = BatchScorer(llm_client, redis_client=redis_client)
 
             # 执行批量评分
             scores = await batch_scorer.batch_score(
@@ -856,10 +869,16 @@ async def _score_stage2_async(
 
             # 更新文章分数
             scored_count = 0
+            parse_failed_count = 0
             for article, score_result in zip(candidates, scores, strict=False):
                 if score_result.get("error"):
                     logger.warning(f"LLM scoring failed for article {article.id}: {score_result.get('reasoning', 'Unknown error')}")
                     continue
+                if score_result.get("parse_failed"):
+                    # The response arrived but was not recognisable JSON: the
+                    # article keeps the default score. Counted separately so a
+                    # systemic parsing problem is visible in the logs.
+                    parse_failed_count += 1
 
                 # 映射LLM评分到数据库字段 (真语义列: depth / uniqueness)
                 depth = score_result.get("depth_score")
@@ -886,7 +905,11 @@ async def _score_stage2_async(
 
             await db.commit()
 
-            logger.info(f"Stage 2 LLM scoring completed: {scored_count} articles scored")
+            logger.info(
+                f"Stage 2 LLM scoring completed: {scored_count} articles scored"
+                + (f" ({parse_failed_count} unparsable responses scored with defaults)"
+                   if parse_failed_count else "")
+            )
 
             return {
                 "success": True,
@@ -895,6 +918,7 @@ async def _score_stage2_async(
                 "date": date,
                 "articles_scored": scored_count,
                 "candidate_count": len(candidates),
+                "parse_failed": parse_failed_count,
             }
 
         except Exception as e:
@@ -1071,13 +1095,22 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
         # 关键: processing_status 必须是 stage2_completed
         # 否则 aggregate 推到 completed 后, 下一次 tick 会再次选中, 触发
         # Illegal transition 'completed' → 'completed' (completed 是终态)
+        #
+        # 例外: 已经聚合过 (completed) 但之后才收到人工反馈的文章必须能被
+        # 重新聚合, 否则反馈闭环是死的 —— 反馈永远改不了 final_rank_score。
         articles_query = (
             select(Article)
             .where(
                 and_(
                     Article.domain_id == domain_id,
                     Article.p2_raw_score.is_not(None),
-                    Article.processing_status == ProcessingStatus.STAGE2_COMPLETED,
+                    or_(
+                        Article.processing_status == ProcessingStatus.STAGE2_COMPLETED,
+                        and_(
+                            Article.processing_status == ProcessingStatus.COMPLETED,
+                            Article.human_reviewed_at.is_not(None),
+                        ),
+                    ),
                     Article.is_duplicate == False,  # noqa: E712
                     Article.is_deleted == False,  # noqa: E712
                 )
@@ -1120,7 +1153,10 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
             article.final_rank_score = final_score
             article.final_rank_confidence = 0.8  # 综合置信度
             article.final_rank_percentile = percentile
-            article.transition_to("completed")
+            # 'completed' 是终态: 这里只重算分数, 不改变状态, 否则会触发
+            # Illegal transition。'stage2_completed' 才推进到 'completed'。
+            if article.processing_status == ProcessingStatus.STAGE2_COMPLETED:
+                article.transition_to(ProcessingStatus.COMPLETED)
 
         await db.commit()
 

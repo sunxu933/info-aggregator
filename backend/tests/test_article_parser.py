@@ -6,12 +6,11 @@ title extraction, excerpt creation, HTML cleaning, and hash generation.
 """
 
 from datetime import datetime
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from app.services.content_fetcher.parsers.article_parser import ArticleParser
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -118,9 +117,9 @@ class TestArticleParserParse:
         with patch("app.services.content_fetcher.parsers.article_parser.trafilatura") as mock_tf:
             mock_tf.extract.return_value = "Some content here."
 
-            with patch.object(parser, "extract_metadata", return_value={}):
-                with patch.object(parser, "_extract_title_from_html", return_value=None):
-                    result = await parser.parse("https://www.example.com/article", html=SAMPLE_HTML)
+            with patch.object(parser, "extract_metadata", return_value={}), patch.object(parser, "_extract_title_from_html", return_value=None):
+                result = await parser.parse("https://www.example.com/article", html=SAMPLE_HTML)
+
 
         assert result is None
 
@@ -130,10 +129,10 @@ class TestArticleParserParse:
         with patch("app.services.content_fetcher.parsers.article_parser.trafilatura") as mock_tf:
             mock_tf.extract.return_value = "Content here."
 
-            with patch.object(parser, "extract_metadata", return_value={"title": "Test"}):
-                with patch.object(
-                    parser, "detect_canonical", return_value="https://www.example.com/canonical"
-                ):
+            with patch.object(parser, "extract_metadata", return_value={"title": "Test"}), \
+                 patch.object(
+                     parser, "detect_canonical", return_value="https://www.example.com/canonical"
+                 ):
                     result = await parser.parse(
                         "https://www.example.com/article?utm_source=rss",
                         html=SAMPLE_HTML,
@@ -168,12 +167,15 @@ class TestArticleParserParse:
         with patch("app.services.content_fetcher.parsers.article_parser.trafilatura") as mock_tf:
             mock_tf.extract.return_value = "Content here."
 
-            with patch.object(parser, "extract_metadata", return_value={"title": "Test"}):
-                with patch.object(parser, "detect_canonical", return_value=None):
-                    result = await parser.parse(
-                        "https://www.example.com/article",
-                        html=SAMPLE_HTML,
-                    )
+            with patch.object(parser, "extract_metadata", return_value={"title": "Test"}), patch.object(parser, "detect_canonical", return_value=None):
+                result = await parser.parse(
+
+                    "https://www.example.com/article",
+
+                    html=SAMPLE_HTML,
+
+                )
+
 
         assert result is not None
         assert result.url == "https://www.example.com/article"

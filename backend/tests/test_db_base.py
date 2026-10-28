@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.base import close_db, engine, get_db, get_db_context, init_db
+from app.db.base import close_db, get_db, get_db_context, init_db
 
 
 class TestGetDb:
@@ -66,7 +66,7 @@ class TestGetDbContext:
             mock_maker.return_value = mock_cm
 
             with pytest.raises(ValueError, match="test error"):
-                async with get_db_context() as session:
+                async with get_db_context():
                     raise ValueError("test error")
 
             mock_session.rollback.assert_awaited_once()
@@ -84,7 +84,7 @@ class TestGetDbContext:
             mock_maker.return_value = mock_cm
 
             with pytest.raises(RuntimeError):
-                async with get_db_context() as session:
+                async with get_db_context():
                     raise RuntimeError("db error")
 
             mock_session.close.assert_awaited_once()

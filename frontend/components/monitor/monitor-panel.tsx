@@ -66,7 +66,7 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
   const qc = useQueryClient()
   const { data: status, isLoading, isError } = useQuery<MonitorStatus>({
     queryKey: ['monitor-status'],
-    queryFn: () => apiClient.monitor.getStatus(),
+    queryFn: () => apiClient.monitor.getMetrics(),
     refetchInterval: 30000,
     retry: 1,
   })

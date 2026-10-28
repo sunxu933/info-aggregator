@@ -46,6 +46,10 @@ ENV/
 .env.local
 .env.*.local
 *.env
+# ...but ratelimit.env IS tracked: slowapi must not read the shared .env
+# (starlette opens it with the platform default encoding and a UTF-8 .env
+# with non-ASCII comments crashes the app on Chinese Windows).
+!backend/ratelimit.env
 
 # Database
 *.db
@@ -135,18 +139,19 @@ playwright/.cache/
 _start_backend.bat
 _start_backend.py
 _start_frontend.py
-check-services.bat
 check_articles.py
 direct_test.py
 manual_score.py
 setup_db.sql
-start.bat
-start-stable.bat
-stop.bat
 start_services.sh
 backend/nul
 docker-compose.override.yml.disabled
 e2e_screenshots/
+
+# NOTE: check-services.bat is NOT ignored -- it is the documented status-check
+# entry point and belongs in the repo next to start-all.bat / stop-all.bat.
+# The former start.bat / start-stable.bat / stop.bat aliases were removed on
+# 2026-10-28; use start-all.bat / stop-all.bat.
 
 # 2026-07-04: 防止 pip install shell-glob 漏出 `=2.2.0` 类垃圾文件
 *=

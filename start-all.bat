@@ -1,57 +1,59 @@
 @echo off
-chcp 936 >nul
-title Info Aggregator 一键启动
-echo ==========================================
-echo   Info Aggregator 一键启动
-echo ==========================================
-echo.
+REM ============================================================
+REM  Info Aggregator - start all services (no console windows)
+REM
+REM  This file is intentionally ASCII-only and CRLF-terminated:
+REM  cmd.exe mis-decodes non-ASCII batch files on a Chinese
+REM  Windows console (codepage 936), which used to corrupt the
+REM  WSL path and silently break the WSL startup step.
+REM
+REM  The WSL path is resolved at runtime with wslpath, so the
+REM  project can live in any folder.
+REM ============================================================
 
-:: ============================================
-:: 1. 确保 WSL 已启动
-:: ============================================
-echo [1/4] 检查 WSL...
-wsl -d Ubuntu -e echo "WSL OK" >nul 2>&1
-if %errorlevel%==0 (
-    echo       WSL 运行正常
-) else (
-    echo       WSL 未启动，正在启动...
-    wsl -d Ubuntu -e echo "WSL started"
-    timeout /t 5 /nobreak >nul
+setlocal
+set "ROOT=%~dp0"
+set "PY=%ROOT%backend\venv\Scripts\python.exe"
+
+if not exist "%PY%" (
+    echo [ERROR] Python venv not found at:
+    echo         %PY%
+    echo         Run: python -m venv backend\venv
+    echo         Then: backend\venv\Scripts\pip install -r backend\requirements\requirements.txt
+    pause
+    exit /b 1
 )
+
+echo ============================================================
+echo   Info Aggregator - starting all services
+echo ============================================================
 echo.
 
-:: ============================================
-:: 2. 启动 WSL 后端服务 (Backend + Celery)
-:: ============================================
-echo [2/4] 启动 WSL 后端服务 (Backend + Celery)...
-wsl -d Ubuntu -e bash /mnt/f/学习/opensearch/info-aggregator/scripts/start-all.sh
-echo.
-
-:: ============================================
-:: 3. 启动 Frontend
-:: ============================================
-echo [3/4] 检查前端服务...
-netstat -ano | findstr ":3000" | findstr "LISTENING" >nul
-if %errorlevel%==0 (
-    echo       前端已在运行 (端口 3000)
-) else (
-    echo       启动前端 (Next.js)...
-    start "InfoAgg-Frontend" cmd /k "cd /d %~dp0frontend && npm run dev"
+echo [1/3] Redis (WSL) ...
+"%PY%" "%ROOT%scripts\start_redis.py"
+if errorlevel 1 (
+    echo   [WARN] Redis is not available. Queue and cache features will fail.
+    echo.
 )
-echo.
 
-:: ============================================
-:: 4. 完成
-:: ============================================
-echo [4/4] 启动完成!
+echo [2/3] Backend + Celery worker/beat + Frontend ...
+"%PY%" "%ROOT%scripts\start_all.py"
+if errorlevel 1 (
+    echo   [ERROR] start_all.py failed.
+    pause
+    exit /b 1
+)
+
 echo.
-echo   ==========================================
-echo   访问地址:
-echo     前端:   http://localhost:3000
-echo     API:    http://localhost:8000
-echo     Swagger: http://localhost:8000/docs
-echo   ==========================================
+echo ============================================================
+echo   Services are starting in the background.
+echo   Frontend : http://localhost:3000
+echo   API      : http://localhost:8000
+echo   Swagger  : http://localhost:8000/docs
+echo   Health   : http://localhost:8000/health
 echo.
-echo 提示: 停止服务请运行 stop-all.bat
+echo   Logs     : %ROOT%logs
+echo   Stop     : stop-all.bat
+echo ============================================================
 echo.
 pause

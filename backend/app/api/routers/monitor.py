@@ -20,11 +20,14 @@ router = APIRouter(prefix="/monitor", tags=["monitor"])
 
 @router.get("/status")
 async def get_monitor_status(session: AsyncSession = Depends(get_db)):
-    """Return the latest snapshot plus a summary of active alerts.
+    """Return a public health summary plus the active alerts.
 
-    This is the primary endpoint for the dashboard. It does not require auth so
-    the global banner can render without a session, but only public health
-    fields are exposed.
+    This endpoint intentionally stays unauthenticated so the global alert
+    banner can render without a session. It therefore returns **only** the
+    summary: the raw ``metrics`` blob (queue depths, LLM provider latencies,
+    freshness counters) is internal operational data and used to be served
+    to anonymous callers. Use ``GET /monitor/metrics`` for the details --
+    that one requires authentication.
     """
     snap = await session.scalar(
         select(MonitoringSnapshot).order_by(desc(MonitoringSnapshot.checked_at)).limit(1)
@@ -39,7 +42,6 @@ async def get_monitor_status(session: AsyncSession = Depends(get_db)):
         return {
             "overall_status": "unknown",
             "checked_at": None,
-            "metrics": {},
             "active_alerts": alerts,
             "alert_count": len(alerts),
             "next_check_in_s": None,
@@ -47,9 +49,30 @@ async def get_monitor_status(session: AsyncSession = Depends(get_db)):
     return {
         "overall_status": snap.overall_status,
         "checked_at": snap.checked_at.isoformat() if snap.checked_at else None,
-        "metrics": snap.metrics,
         "active_alerts": alerts,
         "alert_count": len(alerts),
+    }
+
+
+@router.get("/metrics")
+async def get_monitor_metrics(
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the latest snapshot including the full internal metrics blob."""
+    snap = await session.scalar(
+        select(MonitoringSnapshot).order_by(desc(MonitoringSnapshot.checked_at)).limit(1)
+    )
+    if snap is None:
+        return {
+            "overall_status": "unknown",
+            "checked_at": None,
+            "metrics": {},
+        }
+    return {
+        "overall_status": snap.overall_status,
+        "checked_at": snap.checked_at.isoformat() if snap.checked_at else None,
+        "metrics": snap.metrics,
     }
 
 
@@ -102,7 +125,16 @@ async def acknowledge_alert(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Acknowledge (silence) an active alert. Requires authentication."""
+    """Acknowledge (silence) an active alert. Requires an administrator.
+
+    Monitoring alerts are platform-global (they are not owned by a tenant),
+    so any logged-in user must not be able to silence them.
+    """
+    if current_user.role != "admin":
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="Administrator role required to acknowledge alerts.",
+        )
     alert = await session.get(MonitoringAlert, alert_id)
     if alert is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Alert not found")

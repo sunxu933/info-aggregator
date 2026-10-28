@@ -1,18 +1,14 @@
 """
-Stage 1 scoring module - Fast heuristic-based scoring.
+Stage 1 scoring module - fast heuristic-based scoring.
 
-Provides fast, compute-efficient scoring methods:
-- RelevanceScorer: Embedding-based semantic similarity
-- TimelinessScorer: Time-based exponential decay
-- HeuristicScorer: Content structure and quality heuristics
+Only :class:`TimelinessScorer` is used by production (via
+``app/tasks/scoring_tasks.py``). The former ``HeuristicScorer`` and
+``RelevanceScorer`` were never reachable from the production entry points and
+have been removed.
 """
 
-from .heuristic_scorer import HeuristicScorer
-from .relevance_scorer import RelevanceScorer
 from .timeliness_scorer import TimelinessScorer
 
 __all__ = [
-    "RelevanceScorer",
     "TimelinessScorer",
-    "HeuristicScorer",
 ]

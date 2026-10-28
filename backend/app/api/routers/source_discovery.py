@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import require_api_key
+from app.core.task_broker import broker_delay
 from app.db.base import get_db
 from app.models.source_discovery import (
     DISCOVERY_METHODS,
@@ -65,7 +66,7 @@ async def trigger_discovery(
         )
 
     # Trigger async discovery task
-    task = discover_sources_for_domain.delay(domain_id)
+    task = broker_delay(discover_sources_for_domain, domain_id)
 
     return {
         "success": True,

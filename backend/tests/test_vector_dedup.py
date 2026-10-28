@@ -231,7 +231,7 @@ class TestBatchEncode:
         """Test batch encoding with empty content list."""
         mock_embedding_service.batch_encode.return_value = np.array([])
 
-        result = await deduplicator.batch_encode(["", "  ", "text"])
+        await deduplicator.batch_encode(["", "  ", "text"])
 
         # Should filter out empty/whitespace content
         mock_embedding_service.batch_encode.assert_called_once_with(["text"])
@@ -257,21 +257,25 @@ class TestBatchEncode:
         mock_embedding_service.batch_encode.return_value = np.random.rand(100, 384)
 
         with patch.object(deduplicator, 'MAX_BATCH_SIZE', 100):
-            result = await deduplicator.batch_encode(texts)
+            await deduplicator.batch_encode(texts)
 
             # Should be called twice (100 + 50)
             assert mock_embedding_service.batch_encode.call_count == 2
 
     @pytest.mark.asyncio
     async def test_batch_encode_error_fallback(self, deduplicator, mock_embedding_service):
-        """Test batch encoding error returns zero vectors."""
+        """A failed embedding call yields an empty result, not zero vectors.
+
+        Zero vectors made every cosine similarity 0.0, so the vector layer
+        silently degraded into a no-op while still claiming to have run.
+        An empty array makes every caller treat the layer as unavailable.
+        """
         mock_embedding_service.batch_encode.side_effect = Exception("API error")
 
         result = await deduplicator.batch_encode(["text1", "text2"])
 
-        # Should return zero vectors as fallback
-        assert result.shape == (2, 384)
-        assert np.all(result == 0)
+        assert result.shape == (0,)
+        assert len(result) == 0
 
     @pytest.mark.asyncio
     async def test_batch_encode_list_to_array(self, deduplicator, mock_embedding_service):

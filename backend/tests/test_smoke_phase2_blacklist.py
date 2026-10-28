@@ -23,10 +23,10 @@ NOT <a href> tags, so the fake HTML must use the data-url container format.
 from unittest.mock import MagicMock, patch
 
 from app.services.source_discovery.strategies.search_supplement import (
-    SearchSupplementStrategy,
     URL_BLACKLIST_HOSTS,
     URL_BLACKLIST_PATTERNS,
     URL_WHITELIST_HOSTS,
+    SearchSupplementStrategy,
 )
 
 # Fake Baidu HTML response — uses real result container structure (data-url attr).

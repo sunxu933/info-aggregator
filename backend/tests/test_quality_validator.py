@@ -13,7 +13,6 @@ from app.services.source_discovery.validators.quality_validator import (
     QualityValidator,
 )
 
-
 # ---------------------------------------------------------------------------
 # QualityScore dataclass
 # ---------------------------------------------------------------------------
@@ -606,7 +605,7 @@ class TestAssessAuthorityEdgeCases:
         validator = QualityValidator()
         factors: dict = {}
         warnings: list = []
-        score = validator._assess_authority(
+        validator._assess_authority(
             metadata={"subscriber_count": 0},
             url=None,
             factors=factors,
@@ -685,7 +684,7 @@ class TestAssessOriginalityEdgeCases:
         validator = QualityValidator()
         factors: dict = {}
         warnings: list = []
-        score = validator._assess_originality(
+        validator._assess_originality(
             metadata={"categories": []},
             factors=factors,
             warnings=warnings,
@@ -702,7 +701,7 @@ class TestAssessOriginalityEdgeCases:
         validator = QualityValidator()
         factors: dict = {}
         warnings: list = []
-        score = validator._assess_originality(
+        validator._assess_originality(
             metadata={"generator": ""},
             factors=factors,
             warnings=warnings,
@@ -723,7 +722,7 @@ class TestAssessImpactEdgeCases:
         validator = QualityValidator()
         factors: dict = {}
         warnings: list = []
-        score = validator._assess_impact(
+        validator._assess_impact(
             metadata={"language": "zh-CN"},
             factors=factors,
             warnings=warnings,
@@ -735,7 +734,7 @@ class TestAssessImpactEdgeCases:
         validator = QualityValidator()
         factors: dict = {}
         warnings: list = []
-        score = validator._assess_impact(
+        validator._assess_impact(
             metadata={"velocity": 0},
             factors=factors,
             warnings=warnings,
@@ -747,7 +746,7 @@ class TestAssessImpactEdgeCases:
         validator = QualityValidator()
         factors: dict = {}
         warnings: list = []
-        score = validator._assess_impact(
+        validator._assess_impact(
             metadata={"velocity": None},
             factors=factors,
             warnings=warnings,

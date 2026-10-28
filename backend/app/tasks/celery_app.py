@@ -144,10 +144,12 @@ if settings.celery_beat_schedule_enabled:
     from celery.schedules import crontab
 
     celery_app.conf.beat_schedule = {
-        # Source discovery - every 6 hours
+        # Source discovery - every N hours (settings.source_discovery_interval_hours)
         "discover-sources-daily": {
             "task": "app.tasks.discovery_tasks.discover_sources_task",
-            "schedule": crontab(hour="*/6", minute=0),
+            "schedule": crontab(
+                hour=f"*/{settings.source_discovery_interval_hours}", minute=0
+            ),
             "options": {"queue": "discovery"},
         },
         # Validate discoveries - every 2 hours
@@ -156,16 +158,16 @@ if settings.celery_beat_schedule_enabled:
             "schedule": crontab(hour="*/2", minute=15),
             "options": {"queue": "discovery"},
         },
-        # Content fetching - every 15 minutes
+        # Content fetching - every N minutes (settings.content_fetch_interval_minutes)
         "fetch-content-hourly": {
             "task": "app.tasks.fetch_tasks.schedule_fetch_task",
-            "schedule": crontab(minute="*/15"),
+            "schedule": crontab(minute=f"*/{settings.content_fetch_interval_minutes}"),
             "options": {"queue": "fetch"},
         },
-        # Quality scoring - every 30 minutes
+        # Quality scoring - every N minutes (settings.quality_score_interval_minutes)
         "score-quality-items": {
             "task": "app.tasks.scoring_tasks.score_stage1_task",
-            "schedule": crontab(minute="*/30"),
+            "schedule": crontab(minute=f"*/{settings.quality_score_interval_minutes}"),
             "options": {"queue": "scoring"},
         },
         # Source evaluation - daily at 2 AM

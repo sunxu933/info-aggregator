@@ -72,6 +72,27 @@ async def test_status_returns_latest_snapshot(client: AsyncClient, db_session: A
     data = resp.json()
     assert data["overall_status"] == "healthy"
     assert data["alert_count"] == 0
+    # /status is the public summary: the internal metrics blob (queue depths,
+    # LLM latencies, freshness counters) is served by /monitor/metrics,
+    # which requires authentication.
+    assert "metrics" not in data
+
+
+@pytest.mark.asyncio
+async def test_status_metrics_endpoint_returns_metrics(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """The authenticated /monitor/metrics endpoint returns the detail."""
+    now = datetime.now(UTC)
+    db_session.add(MonitoringSnapshot(
+        checked_at=now, overall_status="healthy", alarm_count=0, metrics=_metrics_ok()
+    ))
+    await db_session.commit()
+
+    resp = await client.get("/api/v1/monitor/metrics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["overall_status"] == "healthy"
     assert "infrastructure" in data["metrics"]
 
 

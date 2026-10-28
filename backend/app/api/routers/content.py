@@ -66,6 +66,7 @@ async def list_items(
     """
     query = select(Article).order_by(Article.final_rank_score.desc())
     query = query.where(Article.source_id.in_(user_source_ids(current_user.id)))
+    query = query.where(Article.hidden_by_feedback.is_not(True))
 
     # Apply filters
     if domain_id is not None:
@@ -245,6 +246,7 @@ async def get_feed(
             Article.published_at >= cutoff_date,
             Article.final_rank_score >= min_score,
             Article.is_duplicate.is_not(True),
+            Article.hidden_by_feedback.is_not(True),
         )
         .order_by(Article.final_rank_score.desc())
         .limit(limit)
@@ -312,6 +314,7 @@ async def get_trending(
         .where(
             Article.published_at >= cutoff_time,
             Article.is_duplicate.is_not(True),
+            Article.hidden_by_feedback.is_not(True),
             Article.source_id.in_(user_source_ids(current_user.id)),
         )
         .order_by(
@@ -386,6 +389,7 @@ async def search_content(
                 Article.content.ilike(f"%{q}%"),
             ),
             Article.is_duplicate.is_not(True),
+            Article.hidden_by_feedback.is_not(True),
             Article.source_id.in_(user_source_ids(current_user.id)),
         )
         .order_by(Article.final_rank_score.desc())

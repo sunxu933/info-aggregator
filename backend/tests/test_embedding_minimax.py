@@ -20,13 +20,13 @@ from app.services.embedding.factory import EmbeddingConfig, MiniMaxEmbeddingServ
 
 
 def _make_config(**overrides) -> EmbeddingConfig:
-    base = dict(
-        provider="minimax",
-        model="embo-01",
-        api_key="test-minimax-key",
-        api_base="https://api.minimax.chat/v1",
-        proxy="",
-    )
+    base = {
+        "provider": "minimax",
+        "model": "embo-01",
+        "api_key": "test-minimax-key",
+        "api_base": "https://api.minimax.chat/v1",
+        "proxy": "",
+    }
     base.update(overrides)
     return EmbeddingConfig(**base)
 
@@ -114,9 +114,9 @@ class TestMiniMaxEmbed:
         """A non-zero base_resp.status_code raises RuntimeError."""
         svc = MiniMaxEmbeddingService(_make_config())
 
-        with patch("app.services.embedding.factory.requests.post", return_value=_fake_minimax_response([], status=1001)):
-            with pytest.raises(RuntimeError, match="MiniMax API error"):
-                await svc.embed(["hello"])
+        with patch("app.services.embedding.factory.requests.post", return_value=_fake_minimax_response([], status=1001)), pytest.raises(RuntimeError, match="MiniMax API error"):
+            await svc.embed(["hello"])
+
 
     @pytest.mark.asyncio
     async def test_embed_truncates_1536_to_768(self) -> None:

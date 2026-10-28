@@ -17,10 +17,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | 文件 | 用途 |
 |------|------|
 | `信息聚合平台设计方案.md` | 项目设计文档,含需求、技术选型、数据库设计、API 规范(验证领域:PropTech 地产科技化) |
-| `信息聚合平台验证报告.md` | 多代理验证报告(2026-06-16 总体 80% 通过);P0 问题已在 Sprint 4-5 全部修复,详见 `.workbuddy/todos/p0-tracker.md` |
+| `信息聚合平台验证报告.md` | 多代理验证报告(2026-06-16 初版,总体 80% 通过)。**该报告已严重过期**:它把 content/quality/admin 等路由标为 "0% 纯 TODO",而这些路由早已实现。读它只当历史记录,不要当现状。 |
 
-修改任何业务逻辑前**先读 `.workbuddy/todos/p0-tracker.md`** (旭哥 P0 进度跟踪),再读顶层两个设计文档。
-2026-06-16 验证报告里的 P0 问题(`seed_strategy.py` 字段错位、`authority_evaluator.py` 假实现等)**已全部修复**(详见 `p0-tracker.md` Sprint 5 commit 部分)。
+修改业务逻辑前先读 `docs/信息聚合平台设计方案.md`(需求与数据流),再读 `docs/api.md`(接口契约)。
+2026-10-27 的全量代码审计结论与修复清单见本文件末尾「当前状态」一节。
 
 ---
 
@@ -42,11 +42,11 @@ info-aggregator/
 │   │   ├── services/         # 业务服务
 │   │   │   ├── source_discovery/   # 信源发现(种子+出链扩散+RSS目录+搜索)
 │   │   │   ├── content_fetcher/    # 内容采集(RSS/网页,四层去重)
-│   │   │   ├── quality_scorer/     # 两阶段评分(启发式+LLM)
-│   │   │   ├── llm_scoring/        # LLM 评分实现
-│   │   │   ├── embedding/          # Jina 向量化
-│   │   │   ├── scoring/            # 评分通用逻辑
-│   │   │   └── source_management/  # 信源 CRUD
+│   │   │   ├── scoring/            # 评分通用逻辑(stage1/stage2/ranker/aggregator)
+│   │   │   ├── llm_scoring/        # LLM 评分实现(3 个客户端 + 批量评分器 + 解析器)
+│   │   │   ├── embedding/          # 向量化(jina/zhipu/minimax/dashscope/openai)
+│   │   │   ├── monitoring/         # 监控检查与告警
+│   │   │   └── source_management/  # 信源 CRUD 与质量评估器
 │   │   ├── tasks/            # Celery 异步任务
 │   │   │   ├── celery_app.py
 │   │   │   ├── discovery_tasks.py
@@ -54,34 +54,49 @@ info-aggregator/
 │   │   │   ├── scoring_tasks.py
 │   │   │   └── embedding_tasks.py
 │   │   └── main.py           # 应用入口
-│   ├── alembic/              # 数据库迁移
+│   ├── alembic/              # 数据库迁移(**schema 唯一真源**)
+│   ├── ratelimit.env         # slowapi 专用 ASCII 配置(见下方「编码陷阱」)
 │   ├── tests/                # pytest 测试
-│   ├── requirements/         # 依赖(requirements.txt + init.sql)
+│   ├── requirements/         # 依赖(requirements.txt)
 │   └── .env.example          # 环境变量模板
 ├── frontend/                 # Next.js 14 前端(App Router)
 │   ├── app/                  # 路由页面(domains/, page.tsx)
 │   ├── components/           # React 组件
-│   ├── hooks/                # 自定义 hooks
-│   ├── lib/                  # 工具函数
-│   ├── tests/                # 前端测试(playwright 配置存在)
+│   ├── lib/                  # 工具函数(api.ts / auth-context.tsx)
+│   ├── tests/e2e/            # Playwright 用例
 │   └── package.json
-├── shared/                   # 前后端共享类型
-├── docker/                   # docker-compose.yml、postgres 配置
+├── shared/                   # 前后端共享类型(**当前为空**,类型定义散在 frontend/lib)
+├── docker/                   # docker-compose.yml(数据层;应用进程跑在 Windows 原生)
 ├── docs/                     # 项目文档
 │   └── archive/              # 过程性文档(交付/测试报告、早期种子数据快照)
-├── scripts/                  # 正规工具脚本(init_proptech.py、deploy.sh 等)
+├── scripts/                  # 正规工具脚本(start_all.py / stop_all.py / start_redis.py 等)
 │   └── archive/              # 一次性脚本归档(Phase 0/1 迁移执行、embedding 生成等)
 ├── logs/                     # 运行日志(自动生成,内容已 .gitignore)
-├── Makefile                  # 顶层命令封装(主要面向 Docker)
+├── start-all.bat / stop-all.bat / check-services.bat   # 一键启停与状态检查
 └── README.md                 # 项目说明(中文)
 ```
+
+> `frontend/hooks/`、`Makefile`、`backend/app/services/quality_scorer/` **不存在**,旧版 CLAUDE.md 里的这些条目已删除。
 
 ### 技术栈
 
 - **后端**: Python 3.11+ / FastAPI / SQLAlchemy 2.0(async)/ PostgreSQL + pgvector / Redis / Alembic / Celery
 - **前端**: Next.js 14 / TypeScript / Tailwind CSS / shadcn/ui
-- **AI**: Jina Embedding(向量化)、DeepSeek/Kimi API(LLM 评分)
-- **测试**: pytest(后端)、playwright(前端)
+- **AI**: MiniMax / Jina Embedding(向量化)、DeepSeek / GLM / Kimi API(LLM 评分)
+- **测试**: pytest(后端,4022 个用例)、playwright(前端 e2e)
+
+### 运行拓扑(重要,已变更)
+
+当前生产拓扑 **不是 Docker**:
+
+| 组件 | 位置 | 端口 |
+|------|------|------|
+| PostgreSQL 16 + pgvector | **Windows 原生服务** | 5433 |
+| Redis | **WSL Ubuntu 内的 `redis-server`**(WSL2 localhost 转发到 Windows) | 6379 |
+| Backend / Celery worker / beat | Windows 原生 Python(`backend/venv`) | 8000 |
+| Frontend | Windows 原生 Node | 3000 |
+
+`docker/docker-compose.yml` 只剩数据层定义,**本机没有 docker 命令**,应用进程不要走容器。
 
 ### 后端开发
 
@@ -95,17 +110,30 @@ source venv/bin/activate   # Windows: venv\Scripts\activate
 # 安装依赖(注意: requirements/ 目录下,不是根 requirements.txt)
 pip install -r requirements/requirements.txt
 
-# 启动数据库(从项目根)
-cd ..
-docker-compose -f docker/docker-compose.yml up -d postgres redis
-
-# 数据库迁移
-cd backend
+# 数据库迁移(schema 唯一真源)
 alembic upgrade head
 
 # 启动开发服务器
 uvicorn app.main:app --reload --port 8000
 ```
+
+### 一键启停(推荐)
+
+```bash
+# Windows
+info-aggregator\start-all.bat        # Redis(WSL) + backend + celery(worker+beat) + frontend
+info-aggregator\stop-all.bat         # 按 PID 文件 + 端口兜底停止
+info-aggregator\check-services.bat   # 端口 + Redis PING 状态检查
+
+# 等价的 Python 入口
+backend\venv\Scripts\python.exe scripts\start_all.py
+backend\venv\Scripts\python.exe scripts\stop_all.py
+backend\venv\Scripts\python.exe scripts\start_redis.py [--check]
+```
+
+`start-all.bat` / `stop-all.bat` / `check-services.bat` 是唯一的一键入口;
+`setup-redis.bat` 是 `scripts/start_redis.py` 的别名。旧的
+`start.bat` / `stop.bat` / `start-stable.bat` 别名已于 2026-10-28 删除。
 
 ### 前端开发
 
@@ -120,14 +148,18 @@ npm run dev          # 默认 http://localhost:3000
 ```bash
 # 后端
 cd info-aggregator/backend
-pytest
-pytest --cov=app --cov-report=html    # 覆盖率
+pytest                          # 约 4000 个用例
+pytest --cov=app --cov-report=html
 
-# 前端
+# 前端(只有 playwright e2e;没有单元测试脚本)
 cd info-aggregator/frontend
-npm test
-npm run test:coverage
+npm run test:e2e
 ```
+
+> 后端测试跑在 **SQLite 内存库** 上(`tests/conftest.py`),PostgreSQL 专有类型
+> (VECTOR / JSONB / UUID / GIN)在 import 时被替换掉 —— 因此 pgvector 检索、
+> JSONB 运算符、UUID 外键、Celery 序列化**都不在测试覆盖范围内**。
+> 需要验证真实 PG 行为时用 `backend/scripts/reset_articles.py` 之类脚本打真库。
 
 ### 代码质量
 
@@ -135,11 +167,11 @@ npm run test:coverage
 # 后端(在 info-aggregator/backend/ 下)
 black app/ tests/
 ruff check app/ tests/
-mypy app/
+mypy app/           # strict 配置;当前仍有约 371 个历史遗留报错
 
 # 前端(在 info-aggregator/frontend/ 下)
-npm run lint
-npm run format
+npm run lint        # 没有 format 脚本
+npx tsc --noEmit
 ```
 
 ### 数据库迁移
@@ -151,63 +183,175 @@ alembic upgrade head                                # 应用
 alembic downgrade -1                                # 回滚
 ```
 
-### 一键启动(Windows 脚本)
-
-```bash
-# Windows
-info-aggregator\start.bat          # 启动后端+Celery(worker+beat)+前端(4 进程)
-info-aggregator\stop.bat           # 停止
-info-aggregator\start-stable.bat   # 稳定版启动
-info-aggregator\check-services.bat # 检查服务状态
-
-# 也可用 Makefile(在 info-aggregator/ 下,主要面向 Docker)
-make help
-```
+**schema 唯一真源 = Alembic**。三份 v0 遗留的手写 SQL schema
+(`backend/requirements/init.sql`、`docker/postgres/init.sql`、
+`backend/init_tables.sql`)已于 2026-10-28 删除 —— 它们与 ORM 完全对不上
+(没有 domains/articles 表),挂进容器会得到一个 Alembic 无法迁移的库。
 
 ### 关键环境变量
 
-参考 `info-aggregator/backend/.env.example`:
+参考 `info-aggregator/backend/.env.example` 与实际 `backend/.env`:
 
 | 变量 | 用途 |
 |------|------|
-| `DATABASE_URL` | PostgreSQL 连接(含 pgvector) |
-| `REDIS_URL` | Redis 连接 |
-| `CELERY_BROKER_URL` | Celery broker |
-| `LLM_API_KEY` | LLM(DeepSeek/Kimi)评分密钥 |
-| `JINA_API_KEY` | Jina Embedding 密钥 |
-| `SECRET_KEY` | JWT 签名密钥 |
+| `DATABASE_URL` | PostgreSQL 连接(含 pgvector),当前 `localhost:5433` |
+| `REDIS_URL` | Redis 连接,当前 `127.0.0.1:6379` |
+| `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` | Celery broker / result 后端 |
+| `SCORING_PROVIDER` / `SCORING_API_KEY` | LLM 评分提供商与密钥 |
+| `EMBEDDING_PROVIDER` / `EMBEDDING_API_KEY` | 向量化提供商与密钥 |
+| `SECRET_KEY` / `API_KEY` | JWT 签名密钥 / 管理接口共享密钥 |
+| `APP_ENV` | `production` 时才校验默认密钥、才启用完整安全策略 |
+| `DEBUG` | `true` 会**关闭限流**并放宽响应,生产必须 `false` |
+| `ENABLE_DOCS` | 是否暴露 `/docs`、`/redoc`(与 `debug` 解耦) |
+| `CELERY_ALWAYS_EAGER` | `false` = 走 broker;`true` = 进程内同步,beat 不再触发 |
+
+> **管理接口鉴权**:`/admin/*`、`/source-discovery/*`、`/sources/manage/*` 由
+> `require_admin` 保护 —— 接受**管理员角色的 JWT**或共享 `API_KEY`。
+> 前端只发 JWT,**不要再把 API Key 放进前端 bundle**(`NEXT_PUBLIC_*` 会被构建期内联)。
+
+---
+
+## 编码陷阱(Windows 中文环境,踩过两次)
+
+1. **`open()` 的默认编码是 cp936**。任何库用 `open(path)` 读 UTF-8 文件都会炸。
+   本项目已修:slowapi 不再读 `.env`(`backend/app/core/rate_limit.py` 指向专用的
+   ASCII 文件 `backend/ratelimit.env`);`backend/app/utils/console.py` 提供
+   `setup_safe_console()` 兜底所有脚本的中文输出。
+2. **`.bat` 文件必须是纯 ASCII + CRLF**。cmd.exe 按代码页解码批处理文件,
+   UTF-8 的中文内容 + `chcp 936` 会把路径解码成乱码(`ѧϰ`),导致 WSL 启动静默失败。
+   所有 `.bat` 已重写为 ASCII + CRLF,路径用 `%~dp0` 动态拼接。
+3. **`wmic` 在新版 Windows 已移除**。查进程用 PowerShell
+   `Get-CimInstance Win32_Process`(见 `scripts/_celery_guard.py`、`scripts/stop_all.py`)。
+4. **启动器统一设 `PYTHONUTF8=1`**,避免任何 `.env`/源码编码问题。
 
 ---
 
 ## 业务核心要点(来自设计文档)
 
 1. **信源发现四策略**:种子 / 出链扩散 / RSS 目录 / 搜索补充 → `source_discovery/` 服务
-2. **采集四层去重**:精确 URL / 标题指纹 / 内容哈希 / 向量相似度 → `content_fetcher/`
-3. **两阶段评分**:廉价启发式筛选(相关性+时效性)→ LLM 深度分析(深度+独特性)→ 输出每日 Top 20
+2. **采集四层去重**:精确 URL / 内容哈希 / 标题相似度 / 向量相似度 → `content_fetcher/`
+3. **两阶段评分**:廉价启发式筛选(相关性+时效性+重要性)→ LLM 深度分析(深度+独特性)→ 输出每日 Top 20
 4. **验证领域**:PropTech(地产科技化),通过 `scripts/init_proptech.py` 初始化种子数据
-5. **当前状态(2026-07-14,断档 10 天后实盘回归)**:
-   - ✅ P0 #1-#11 + 自加 4 项 (Celery eager / N+1 / 状态机 / 空安全) **全部 done**
-   - ✅ 状态机 bug 修复 + 6 回归测试
-   - ✅ Phase 0 hostname 黑名单 (软删 160 source, PropTech active 172→12)
-   - ✅ Phase 1 AuthorityEvaluator 填字段 (12 保留 source)
-   - ✅ Phase 2 Baidu HTML scraping 替代 Google CSE (search_supplement.py +508 行)
-   - ✅ Sprint 5 commit `79bf721` 落地 (87 files / +8066 / -1134 行), **已 push**
-   - ✅ Frontend API timeout 30s → 90s, Docker supervisor 自动拉起 info-postgres/info-redis
-   - ✅ **目录结构优化 (2026-07-04)**:v0 散落布局整体移除,运行产物清理,过程性文档与一次性脚本归档(`docs/archive/`、`scripts/archive/`),`info-aggregator/` 顶层 35→13 项;移除项备份在 `F:\学习\opensearch_cleanup_backup_20260704\`(项目外,可恢复)
-   - ✅ **3 个增量 commit 已 push (7-06~7-07)**:`3ea8e0e` (feedback 隐藏)、`3570359` (目录优化+启动器)、`d8f449b` (称呼清理)
-   - ✅ **新增 feedback 隐藏功能 (`hidden_by_feedback`)**:Article 字段 + alembic 迁移 `a3b4c5d6e7f8` + Top20 双处过滤 + 3 ghost button FeedbackForm
-   - ✅ **新增启动器 (`scripts/launch_*.py` + `start_all.py` / `stop_all.py`)**:5 个无窗口 Python 启动器 + 一键启停 + celery_beat_patch 模块化
-   - ✅ **新增 `docs/superpowers/` 设计系统**:`specs/2026-07-06-feedback-redesign-design.md` + `plans/2026-07-06-feedback-redesign.md`
-   - ✅ **断档恢复 (7-14)**:docker_supervisor.py 因 ⚠ emoji 触发 GBK `UnicodeEncodeError` 7-04 17:52 崩溃 → 10 天无人重启 → 修复(`90bd7f1` `try/except UnicodeEncodeError` 兜底 `print()`) → 重启 4 应用栈 + supervisor detached (PID 13268)
-   - ⏳ **待 push**: `90bd7f1` (环境代理 7892 不可达,需手动 push)
-   - ⏳ P1/P2 backlog: ADR / PR review / Runbook / 171 router 直连 / Source 56 字段 / SIGTERM 根因 / fetch endpoint 重构 / **外置 watchdog 防 supervisor 二次静默**
+5. **反馈闭环**:人工反馈 → 写入 `article.human_*` → 聚合任务重算 `final_rank_score`
 
 ---
 
-## 工作约定
+## 当前状态(2026-10-27 全量审计 + 修复后)
 
-- **绝对路径工作**:本仓库处于 WSL2 `/mnt/f/学习/opensearch/`,会话语境中请使用绝对路径
-- **跨 Windows/WSL 路径**:源码在 Windows (`F:\学习\opensearch\`),Shell 在 WSL2 (`/mnt/f/学习/opensearch/`),Python 启动脚本中常见两者混用
-- **运行命令目录**:所有 `cd` 都在同一条 Bash 命令内完成(`Bash` 工具的 CWD 在命令结束后会被环境重置回 `/root`)
-- **不要执行**:`./gradlew`、`./gradlew test` 等 OpenSearch Gradle 命令 —— 此项目无 Java/Gradle 构建
-- **历史备份**:2026-07-04 目录优化前的 v0 全套与冗余脚本备份在 `F:\学习\opensearch_cleanup_backup_20260704\`(项目外,可随时恢复)
+### 运行环境
+
+| 项 | 状态 |
+|---|---|
+| Redis | ✅ WSL 内 `redis-server`,`127.0.0.1:6379`(**旧的 6380 是失效的 netsh portproxy,已删除**) |
+| PostgreSQL | ✅ Windows 原生 16,`localhost:5433`,Alembic head `a7b8c9d0e1f2` |
+| Backend / Celery / Frontend | ✅ 一键启动后全部在线,PID 写入 `logs/*.pid` |
+| 测试 | 3396 用例全绿(7m46s → **3m05s**),`ruff check app/ tests/` 全绿,`tsc --noEmit` 全绿 |
+
+### 本轮修复(2026-10-27)
+
+- **P0 启动崩溃**:`import app.main` 在中文 Windows 上必然 `UnicodeDecodeError`
+  (slowapi → starlette 读 `.env` 用 cp936)。已从源头修掉,并新增 `backend/ratelimit.env`。
+- **P0 安全护栏全部失效**:`APP_ENV=development` + `DEBUG=true` 让 admin 鉴权与限流
+  全部空转。已改为 `production` + `DEBUG=false` + 轮换密钥 + `ENABLE_DOCS`。
+  管理接口改用 `require_admin`(管理员 JWT 或 API Key),前端不再携带 API Key。
+- **P0 登录页硬编码管理员账密** → 已移除。
+- **P0 跨租户泄露**:`/articles/top20/{domain_id}` 曾对任意登录用户泄露他人领域名
+  与文章总数 → 已加 `require_domain_owner` + 用户作用域。
+- **P1 ArticleResponse 字段丢失**:`Phase1Scores`/`Phase2Scores`/`HumanFeedback`
+  字段名冲突,导致 `p2_raw_score`、`p2_depth_score`、全部 `human_*`、`daily_rank`
+  被 Pydantic 静默丢弃 → 已拆分字段名,响应补全。
+- **P1 LLM 精排整体失效**:`json.loads` 裸解析遇 ```` ```json ```` 围栏即失败,
+  文章被标记 error 后**永久跳过并重复计费** → 已加围栏剥离、类型钳制、
+  指数退避重试;解析失败改为落库默认分并打 `parse_failed` 标记(不再无限重试)。
+- **P1 成本上限从未生效**:`BatchScorer` 没接 Redis → `scoring_daily_limit` 与
+  分数缓存都是空操作。已接入 Redis(独立 db3)。
+  **注**:2026-10-28 复查时发现"限流回滚"路径本身还有第二个 bug ——
+  `async with contextlib.suppress(...)` 用错了(`contextlib.suppress` 是同步
+  上下文管理器),异常被外层 `except` 变成 fail-open,**限额依然从未真正拦下过**
+  (计数器在限额 200 时涨到了 711)。已改为普通 try/except,并补了回归测试
+  (`tests/test_batch_scorer.py::TestDailyLimit`)。
+- **P1 去重三层失效**:URL 层 `zip(values())` 错位、内容哈希层从不读 Redis、
+  标题层不移除簇内首条 → 已修;向量层失败时不再返回零向量(会静默变成 no-op)。
+- **P1 反馈闭环为空转**:聚合任务只取 `stage2_completed` 并立即置终态,
+  事后反馈永远改不了分数;`auto_final_score` 从未写入导致 `model_accuracy` 恒为 1.0
+  → 已在提交反馈时快照 `auto_*`,聚合任务允许重算带人工反馈的已完成文章。
+- **P1 `hidden_by_feedback` 只过滤了 2 个端点** → 已补进全部列表/日报/搜索/content/quality 查询。
+- **P1 前后端契约漂移**:`date` vs `score_date` 导致日期切换器完全失效;
+  `/quality/score/stage1/{id}` 实际触发的是 Top20;反馈表单把相关性复制成质量分
+  → 已全部对齐。
+- **P2 运维脚本**:`start-all.bat` 的 WSL 路径是乱码;`stop_all.py` 用已被移除的 `wmic`;
+  supervisor 监控的容器名与 compose 产生的名字对不上;三份互相矛盾的 SQL schema
+  → 已重写脚本、统一 CRLF/ASCII、加 `container_name`、给遗留 SQL 加 OBSOLETE 头。
+- **P2 `/monitor/status` 匿名泄露内部指标** → 改为只返回公开摘要,
+  完整指标移到需登录的 `/monitor/metrics`;告警 ack 改为仅管理员。
+
+### 2026-10-28 瘦身(在上一节修复之上)
+
+**目标**:能力不打折的前提下砍掉重复实现、死代码与死接口面。
+
+| 维度 | 前 | 后 |
+|---|---|---|
+| 后端生产代码 `backend/app` | 26,916 行 / 140 文件 | **24,428 行 / 129 文件** |
+| 后端测试代码 `backend/tests` | 65,547 行 / 92 文件 | **58,746 行 / 85 文件** |
+| 前端 `frontend` | 5,407 行 | **5,294 行** |
+| 运维脚本 | 2,123 行 | **1,289 行**(另归档 15 个 Docker 拓扑脚本到 `scripts/archive/`) |
+| **生产不可达的死代码** | 2,151 行(8.0%) | **29 行**(2 处误报) |
+| `ruff check app/ tests/` | app 全绿 / tests 165 错 | **全绿** |
+| 测试耗时 | 466s | **186s** |
+
+具体动作:
+
+- **删除 `services/scoring/` 死子树**(pipeline / ranker / cache / heuristic_scorer /
+  relevance_scorer / stage2_scorer,1,697 行)。该包的 barrel 会把整棵死树 import 进来,
+  **每个 API 与 worker 进程启动时都加载约 1,700 行死代码** —— 已把 barrel 收口到
+  `ScoreAggregator` + `TimelinessScorer`。生产评分路径始终是 `app/tasks/scoring_tasks.py`。
+- **3 个 LLM 客户端折叠进基类**:deepseek/glm/kimi 原本 87–91% 逐行重复
+  (difflib 0.867/0.867/0.908),差异只有 4 个常量 → 现在共用
+  `LLMClient` 的请求/解析/降级/重试实现,子类只剩常量。
+- **删 3 份互相矛盾的 SQL schema**(`requirements/init.sql`、`docker/postgres/init.sql`、
+  `backend/init_tables.sql`),并从 compose 里摘掉 `init.sql` 挂载 —— 那份 v0 schema
+  没有 domains/articles 表,挂进容器会得到一个 Alembic 无法迁移的库。
+- **配置单一真源**:`.env` 改为**相对 backend 目录的绝对路径**(此前是 CWD 相对,
+  Celery worker 与脚本用不同 CWD 时会静默拿到默认值);embedding 与 LLM 两个 factory
+  从 `os.getenv` 改为读 `Settings`;**顺带修掉一个真 bug**:此前
+  `SCORING_API_KEY` 对**任何** provider 生效,把 `SCORING_PROVIDER=glm` 切过去会把
+  DeepSeek 的 key 发给 GLM 端点 —— 现在 provider 专属 key 优先,
+  `SCORING_API_KEY` 只服务于 `SCORING_PROVIDER` 指定的那一家。
+- **3 个 interval 配置从"装饰性"变成"真生效"**:`SOURCE_DISCOVERY_INTERVAL_HOURS` /
+  `CONTENT_FETCH_INTERVAL_MINUTES` / `QUALITY_SCORE_INTERVAL_MINUTES` 此前
+  **完全没被读取**(beat 硬编码了同样的值,默认值又恰好相同,所以"改了没反应"
+  永远不会被发现)→ beat 现在直接读 Settings。
+- **删 14 个从未被读取的 Settings 字段**(openai_api_key / user_agent /
+  request_timeout / max_content_length / log_format / jina_api_key / zhipu_api_key /
+  http_proxy / https_proxy / discovery_insecure_ssl / embedding_api_base 等)。
+- **前端 API 表面 75 → 29 个方法**:原先 47 个方法(63%)没有任何调用点,
+  却要跟后端手工同步 —— `date` vs `score_date` 的漂移就是这么来的。
+  另删 `toast.tsx` 4 个死导出、`zod` / `@radix-ui/react-dropdown-menu` /
+  `@tailwindcss/line-clamp` 三个零引用依赖。
+- **测试提速 2.5 倍**:`db_session` 原本**每个用例**都建引擎 + 建 11 张表
+  (~92ms/用例,约 110–370 秒纯建表开销)→ 改为**会话级共享引擎 + 每用例事务回滚**。
+  踩到一个 SQLite 特有的坑:**释放最外层 SAVEPOINT 会提交整个事务**,所以
+  "savepoint + 回滚外层事务" 在 SQLite 上不隔离 —— 改用 `_RollbackSession`
+  (把 `commit()` 降级为 `flush()`),并把事件循环改为 session 级。
+- **归档 15 个脚本**:11 个描述已不存在的 Docker 拓扑(`docker` 命令本机都没有)、
+  3 个一次性迁移脚本、1 个引用已删除的 6380 转发规则的 keepalive。
+- **修 `test_b7.py` 的 `require_admin` 覆盖泄漏**:该覆盖从未在 teardown 里 pop,
+  而 `app` 是模块级单例 → 泄漏会影响**整个 pytest 会话**后续所有测试的管理员权限。
+
+### 已知遗留
+
+- `mypy app/` 仍有约 370 个历史报错(strict 配置),多为缺返回类型注解。
+- **相关性算法里硬编码了 8 组 PropTech 语义词**(`app/tasks/scoring_tasks.py`),
+  但它对**所有领域**生效 —— 平台还不是真正通用的。这是下一阶段最该做的一件事:
+  把语义分组搬进 `domain` 数据。
+- 信源池 1661 个信源全部标 `active`,但只有 51 个被真正抓取过、近 30 天只有 9 个有活动。
+- `source_links` 表恒为空 —— 出链扩散从未写出链接关系(`link_analyzer` 零调用)。
+  `FrequencyEvaluator` 同样零调用,导致 `sources.update_frequency` 恒为 NULL。
+- 测试跑在 SQLite 上,PostgreSQL 专有行为无覆盖。
+- 数据库里残留 4 个历史测试账号(`tester` / `isolation_test_*` / `test_isolation_user` / `final_*`)。
+- **应用栈没有守护**:本轮观察它已自行倒下两次(Redis 在 WSL 里,WSL 一停 Redis 就没)。
+  `docker_supervisor.py` 只管容器,不管这 5 个进程。
+- `backend/tests/e2e/test_b1.py`、`test_b4.py`、`test_b7.py` 各自抄了一份
+  engine/session/client 夹具(~408 行重复),且 b1 与 b4 有 5 个同名同实现的测试。
+  夹具上提需要按 scope 分叉(b4 要 function 级、b1/b7 要 session 级),留作后续。
+

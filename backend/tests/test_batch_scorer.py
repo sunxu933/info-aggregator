@@ -9,13 +9,12 @@ statistics, and default scores. All LLM and Redis calls are mocked.
 import json
 from datetime import timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.services.llm_scoring.batch_scorer import BatchScorer, ScoreStats
 from app.services.llm_scoring.base import LLMClient
-
+from app.services.llm_scoring.batch_scorer import BatchScorer, ScoreStats
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -722,7 +721,7 @@ class TestClearCache:
         self, batch_scorer: BatchScorer, mock_redis: AsyncMock
     ) -> None:
         """Test clearing all cached scores for the provider."""
-        mock_redis.scan_iter = lambda *a, **kw: async_iter_from_list(
+        mock_redis.scan_iter = lambda *_a, **_kw: async_iter_from_list(
             ["llm_score:deepseek:deepseek-v4-pro:1", "llm_score:deepseek:deepseek-v4-pro:2"]
         )
 
@@ -881,7 +880,7 @@ class TestGetCacheStats:
         self, batch_scorer: BatchScorer, mock_redis: AsyncMock
     ) -> None:
         """Test getting cache stats with cached data."""
-        mock_redis.scan_iter = lambda *a, **kw: async_iter_from_list(
+        mock_redis.scan_iter = lambda *_a, **_kw: async_iter_from_list(
             ["key1", "key2", "key3"]
         )
 
@@ -981,3 +980,60 @@ class TestBatchScoreCacheCoverage:
         results = await batch_scorer.batch_score([article_no_id], sample_domain, use_cache=True)
 
         assert len(results) == 1
+
+
+# ---------------------------------------------------------------------------
+# Daily LLM cost limit
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+class TestDailyLimit:
+    """The daily LLM call limit must actually block scoring."""
+
+    @pytest.fixture
+    def scorer_with_redis(self) -> BatchScorer:
+        client = AsyncMock(spec=LLMClient)
+        client.provider_name = "deepseek"
+        client.model = "deepseek-chat"
+        redis_client = AsyncMock()
+        redis_client.incrby = AsyncMock(return_value=1)
+        redis_client.decrby = AsyncMock(return_value=0)
+        redis_client.expire = AsyncMock(return_value=True)
+        return BatchScorer(client, redis_client=redis_client, daily_limit=200)
+
+    async def test_under_limit_is_allowed(self, scorer_with_redis: BatchScorer) -> None:
+        """Below the limit the batch may proceed."""
+        scorer_with_redis.redis.incrby = AsyncMock(return_value=10)
+        allowed, count = await scorer_with_redis._check_and_increment_daily(10)
+
+        assert allowed is True
+        assert count == 10
+
+    async def test_over_limit_is_denied_and_rolled_back(
+        self, scorer_with_redis: BatchScorer
+    ) -> None:
+        """Above the limit the batch is denied and the counter is rolled back.
+
+        Regression test: the rollback used ``async with
+        contextlib.suppress(...)``, but ``contextlib.suppress`` is a synchronous
+        context manager. The ``async with`` raised, the outer ``except`` turned
+        it into fail-open, and the daily limit was silently never enforced (the
+        counter reached 711 against a limit of 200).
+        """
+        scorer_with_redis.redis.incrby = AsyncMock(return_value=205)
+
+        allowed, count = await scorer_with_redis._check_and_increment_daily(10)
+
+        assert allowed is False
+        assert count == 205
+        scorer_with_redis.redis.decrby.assert_awaited_once()
+
+    async def test_redis_failure_fails_open(self, scorer_with_redis: BatchScorer) -> None:
+        """A Redis outage must not block scoring (fail-open by design)."""
+        scorer_with_redis.redis.incrby = AsyncMock(side_effect=RuntimeError("redis down"))
+
+        allowed, count = await scorer_with_redis._check_and_increment_daily(5)
+
+        assert allowed is True
+        assert count == -1

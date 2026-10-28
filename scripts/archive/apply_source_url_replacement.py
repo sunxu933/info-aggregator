@@ -11,9 +11,21 @@ Changes:
 import asyncio
 import os
 import json
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from dotenv import load_dotenv
 import asyncpg
+
+# Chinese Windows consoles default to code page 936: a Chinese log line would
+# otherwise raise UnicodeEncodeError and kill the script mid-run.
+try:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
+    from app.utils.console import setup_safe_console
+
+    setup_safe_console()
+except Exception:  # noqa: BLE001 - never block on a console tweak
+    pass
 
 
 # (id, action, new_url_or_None)

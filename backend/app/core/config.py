@@ -6,12 +6,20 @@ Environment variables are loaded from .env file and override default values.
 
 import logging
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
+
+# Resolve .env relative to this file (backend/app/core/config.py -> backend/),
+# not relative to the current working directory. Several entry points run with
+# a different CWD (Celery workers, scripts), and a CWD-relative env_file
+# silently fell back to the defaults there.
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+_ENV_FILE = _BACKEND_DIR / ".env"
 
 
 class Settings(BaseSettings):
@@ -25,6 +33,14 @@ class Settings(BaseSettings):
     debug: bool = Field(default=False, description="Debug mode")
     api_host: str = Field(default="0.0.0.0", description="API host")
     api_port: int = Field(default=8000, description="API port")
+
+    # API docs
+    # Exposed independently of `debug`, so a non-debug deployment can still
+    # offer Swagger without re-enabling the development-mode relaxations
+    # (rate limiting off, admin key bypass, stack traces in responses).
+    enable_docs: bool = Field(
+        default=False, description="Expose /docs and /redoc"
+    )
 
     # Database
     database_url: str = Field(
@@ -82,8 +98,6 @@ class Settings(BaseSettings):
     )
 
     # OpenAI
-    openai_api_key: str = Field(default="", description="OpenAI API key")
-    openai_model: str = Field(default="gpt-4-turbo-preview", description="OpenAI model")
     openai_embedding_model: str = Field(
         default="text-embedding-3-small", description="OpenAI embedding model"
     )
@@ -93,16 +107,13 @@ class Settings(BaseSettings):
         default="deepseek",
         description="LLM provider for quality scoring (deepseek, glm, kimi)",
     )
-
-    # Content Fetching
-    user_agent: str = Field(
-        default="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        description="User agent for HTTP requests",
-    )
-    request_timeout: int = Field(default=30, description="Request timeout in seconds")
-    max_content_length: int = Field(
-        default=1048576, description="Maximum content length in bytes"
-    )
+    # API keys, one per provider. ``scoring_api_key`` is the shared key for
+    # the provider named by ``scoring_provider``; the per-provider keys win
+    # when set.
+    scoring_api_key: str = Field(default="", description="API key for the scoring provider")
+    deepseek_api_key: str = Field(default="", description="DeepSeek API key")
+    glm_api_key: str = Field(default="", description="GLM (Zhipu AI) API key")
+    kimi_api_key: str = Field(default="", description="Kimi (Moonshot) API key")
 
     # Celery Beat Schedule
     celery_beat_schedule_enabled: bool = Field(
@@ -122,6 +133,10 @@ class Settings(BaseSettings):
         default=True,
         description="Re-raise task exceptions to caller when in eager mode",
     )
+    # Celery Beat Schedule
+    # These three drive the beat crontab (app/tasks/celery_app.py reads them).
+    # They used to be decorative: the beat schedule hardcoded the very same
+    # values, so editing them in .env silently did nothing.
     source_discovery_interval_hours: int = Field(
         default=6, description="Source discovery interval in hours"
     )
@@ -134,9 +149,6 @@ class Settings(BaseSettings):
 
     # Logging
     log_level: str = Field(default="INFO", description="Log level")
-    log_format: Literal["json", "text"] = Field(
-        default="json", description="Log format"
-    )
 
     # LLM cost control
     scoring_daily_limit: int = Field(
@@ -157,40 +169,23 @@ class Settings(BaseSettings):
     cors_allow_credentials: bool = Field(default=True, description="CORS allow credentials")
 
     # Embedding Service
+    # Read by app/services/embedding/factory.py (single source of truth).
     embedding_provider: str = Field(
-        default="openai",
-        description="Embedding provider (jina, zhipu, openai)",
+        default="jina",
+        description="Embedding provider (jina, zhipu, minimax, dashscope, openai)",
     )
     embedding_api_key: str = Field(default="", description="Embedding API key")
     embedding_api_base: str = Field(
-        default="https://api.openai.com/v1",
-        description="Embedding API base URL (for OpenAI-compatible APIs)",
-    )
-
-    # Provider-specific API keys (can override embedding_api_key)
-    jina_api_key: str = Field(default="", description="Jina AI API key")
-    zhipu_api_key: str = Field(default="", description="ZhipuAI API key")
-
-    # HTTP proxy for outbound HTTP requests (e.g., source discovery).
-    # Set to e.g. "http://127.0.0.1:7892" when corporate firewall blocks direct access.
-    # Leave empty to use system / environment variables.
-    http_proxy: str = Field(
         default="",
-        description="HTTP proxy URL (e.g. http://127.0.0.1:7892)",
+        description="Embedding API base URL (empty = provider default)",
     )
-    https_proxy: str = Field(
-        default="",
-        description="HTTPS proxy URL (e.g. http://127.0.0.1:7892)",
+    embedding_model: str = Field(
+        default="jina-embeddings-v2-base-zh", description="Embedding model name"
     )
-    # Disable SSL verification for outbound HTTPS requests (corporate proxy scenario
-    # where the proxy re-signs certificates). Set to true ONLY for trusted networks.
-    discovery_insecure_ssl: bool = Field(
-        default=False,
-        description="Disable SSL verification for source discovery HTTP requests",
-    )
+    embedding_proxy: str = Field(default="", description="Embedding HTTP proxy URL")
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(_ENV_FILE),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",

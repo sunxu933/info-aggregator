@@ -97,7 +97,6 @@ _ensure_stub_modules()
 from tests.conftest import (  # noqa: F401  (re-exported fixtures), E402
     client,
     db_session,
-    event_loop,
 )
 
 

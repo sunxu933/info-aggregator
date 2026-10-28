@@ -12,7 +12,7 @@ Covers:
 """
 
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
@@ -1199,7 +1199,7 @@ class TestTriggerDiscoveryIsActiveCheck:
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
         """Active domain passes is_active() and triggers Celery task (lines 245-254)."""
-        from unittest.mock import AsyncMock, MagicMock, patch
+        from unittest.mock import MagicMock, patch
 
         with patch("app.api.routers.domains.trigger_discovery_task") as mock_task:
             mock_result = MagicMock()

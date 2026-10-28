@@ -7,7 +7,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+      # No init.sql mount: the schema is owned by Alembic
+      # (backend/alembic/versions). The legacy SQL bootstrap created a v0
+      # schema without domains/articles and could not be migrated onto.
     ports:
       - "5433:5432"
     healthcheck:

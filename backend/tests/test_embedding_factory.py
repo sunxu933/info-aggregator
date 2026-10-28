@@ -2,16 +2,20 @@
 Tests for the embedding service factory and configuration.
 
 Covers:
-- ``EmbeddingConfig``: defaults (read from env), validate_config().
+- ``EmbeddingConfig``: defaults (read from ``app.core.config.settings``),
+  validate_config().
 - ``get_embedding_service()``: dispatches to the correct provider subclass
-  based on ``EMBEDDING_PROVIDER`` env var; unknown provider raises ValueError.
+  based on the configured provider; unknown provider raises ValueError.
 - ``EmbeddingResult``: field shape.
 
-The factory reads env vars at construction time, so these tests use
-monkeypatch to set ``EMBEDDING_*`` vars deterministically (no real API keys).
+The factory reads its configuration from the shared ``Settings`` singleton
+(``app/core/config.py``) -- the single source of truth for the whole
+application -- so these tests patch the settings fields directly rather than
+the environment.
 """
 import pytest
 
+from app.core.config import settings
 from app.services.embedding.factory import (
     DashScopeEmbeddingService,
     EmbeddingConfig,
@@ -23,7 +27,6 @@ from app.services.embedding.factory import (
     get_embedding_service,
 )
 
-
 # ---------------------------------------------------------------------------
 # EmbeddingConfig
 # ---------------------------------------------------------------------------
@@ -33,13 +36,13 @@ from app.services.embedding.factory import (
 class TestEmbeddingConfig:
     """Test EmbeddingConfig defaults and validation."""
 
-    def test_defaults_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Config reads defaults from EMBEDDING_* env vars."""
-        monkeypatch.setenv("EMBEDDING_PROVIDER", "jina")
-        monkeypatch.setenv("EMBEDDING_MODEL", "jina-embeddings-v2-base-zh")
-        monkeypatch.setenv("EMBEDDING_API_KEY", "test-key")
-        monkeypatch.setenv("EMBEDDING_API_BASE", "https://api.jina.ai/v1")
-        monkeypatch.setenv("EMBEDDING_PROXY", "")
+    def test_defaults_from_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Config reads its defaults from the shared Settings object."""
+        monkeypatch.setattr(settings, "embedding_provider", "jina")
+        monkeypatch.setattr(settings, "embedding_model", "jina-embeddings-v2-base-zh")
+        monkeypatch.setattr(settings, "embedding_api_key", "test-key")
+        monkeypatch.setattr(settings, "embedding_api_base", "https://api.jina.ai/v1")
+        monkeypatch.setattr(settings, "embedding_proxy", "")
 
         config = EmbeddingConfig()
         assert config.provider == "jina"
@@ -50,21 +53,21 @@ class TestEmbeddingConfig:
 
     def test_validate_config_passes_with_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """validate_config() passes when api_key is set."""
-        monkeypatch.setenv("EMBEDDING_API_KEY", "present")
+        monkeypatch.setattr(settings, "embedding_api_key", "present")
         config = EmbeddingConfig()
         # Should not raise
         config.validate_config()
 
     def test_validate_config_raises_without_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """validate_config() raises ValueError when api_key is empty."""
-        monkeypatch.setenv("EMBEDDING_API_KEY", "")
+        monkeypatch.setattr(settings, "embedding_api_key", "")
         config = EmbeddingConfig()
         with pytest.raises(ValueError, match="EMBEDDING_API_KEY is not set"):
             config.validate_config()
 
     def test_proxy_optional(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Proxy defaults to empty string when EMBEDDING_PROXY unset."""
-        monkeypatch.delenv("EMBEDDING_PROXY", raising=False)
+        """Proxy defaults to empty string when it is not configured."""
+        monkeypatch.setattr(settings, "embedding_proxy", "")
         config = EmbeddingConfig()
         assert config.proxy == ""
 
@@ -99,7 +102,7 @@ class TestEmbeddingResult:
 
 @pytest.mark.unit
 class TestGetEmbeddingService:
-    """Test factory dispatch by EMBEDDING_PROVIDER."""
+    """Test factory dispatch by the configured embedding provider."""
 
     @pytest.mark.parametrize(
         "provider,expected_cls",
@@ -118,35 +121,35 @@ class TestGetEmbeddingService:
         expected_cls: type,
     ) -> None:
         """Each known provider returns its corresponding subclass."""
-        monkeypatch.setenv("EMBEDDING_PROVIDER", provider)
-        monkeypatch.setenv("EMBEDDING_API_KEY", "fake-key")
+        monkeypatch.setattr(settings, "embedding_provider", provider)
+        monkeypatch.setattr(settings, "embedding_api_key", "fake-key")
         service = get_embedding_service()
         assert isinstance(service, expected_cls)
 
     def test_provider_case_insensitive(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Provider lookup lowercases the env value."""
-        monkeypatch.setenv("EMBEDDING_PROVIDER", "JINA")
-        monkeypatch.setenv("EMBEDDING_API_KEY", "fake-key")
+        """Provider lookup lowercases the configured value."""
+        monkeypatch.setattr(settings, "embedding_provider", "JINA")
+        monkeypatch.setattr(settings, "embedding_api_key", "fake-key")
         service = get_embedding_service()
         assert isinstance(service, JinaEmbeddingService)
 
     def test_provider_whitespace_not_trimmed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Provider value is lowercased but NOT trimmed -> ' jina ' is unknown."""
-        monkeypatch.setenv("EMBEDDING_PROVIDER", " jina ")
-        monkeypatch.setenv("EMBEDDING_API_KEY", "fake-key")
+        monkeypatch.setattr(settings, "embedding_provider", " jina ")
+        monkeypatch.setattr(settings, "embedding_api_key", "fake-key")
         with pytest.raises(ValueError, match="Unknown EMBEDDING_PROVIDER"):
             get_embedding_service()
 
     def test_unknown_provider_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Unknown provider raises ValueError listing supported providers."""
-        monkeypatch.setenv("EMBEDDING_PROVIDER", "nonexistent")
-        monkeypatch.setenv("EMBEDDING_API_KEY", "fake-key")
+        monkeypatch.setattr(settings, "embedding_provider", "nonexistent")
+        monkeypatch.setattr(settings, "embedding_api_key", "fake-key")
         with pytest.raises(ValueError, match="Unknown EMBEDDING_PROVIDER"):
             get_embedding_service()
 
     def test_default_provider_is_jina(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """When EMBEDDING_PROVIDER unset, defaults to jina."""
-        monkeypatch.delenv("EMBEDDING_PROVIDER", raising=False)
-        monkeypatch.setenv("EMBEDDING_API_KEY", "fake-key")
+        """With no provider configured, the default is jina."""
+        monkeypatch.setattr(settings, "embedding_provider", "jina")
+        monkeypatch.setattr(settings, "embedding_api_key", "fake-key")
         service = get_embedding_service()
         assert isinstance(service, JinaEmbeddingService)

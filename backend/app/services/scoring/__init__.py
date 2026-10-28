@@ -1,34 +1,28 @@
 """
-Two-stage scoring module for article quality assessment.
+Scoring service module.
 
-This module implements a comprehensive scoring system with:
-- Stage 1: Fast heuristic scoring (relevance, timeliness, structure)
-- Stage 2: Deep LLM-based analysis (depth, uniqueness, refined relevance)
-- Score aggregation and ranking utilities
-- Caching for performance optimization
+Only the pieces that production actually calls are exported here:
+
+- :class:`ScoreAggregator` -- Stage-2 weighted aggregation, used by
+  ``app/tasks/scoring_tasks.py``.
+- :class:`TimelinessScorer` -- exponential-decay freshness score, used by
+  ``app/tasks/scoring_tasks.py``.
+
+The package used to also export a full ``ScoringPipeline`` / ``Ranker`` /
+``ScoreCache`` / ``HeuristicScorer`` / ``RelevanceScorer`` / ``Stage2Scorer``
+stack. None of it was reachable from the production entry points
+(``app/main.py`` and ``app/tasks/celery_app.py``), yet the barrel imported all
+of it, so every API and worker process loaded ~1,700 lines of dead code at
+boot. It has been removed.
+
+The scoring logic that production uses lives in
+``app/tasks/scoring_tasks.py``.
 """
 
 from .aggregator import ScoreAggregator
-from .cache import ScoreCache
-from .pipeline import ScoringPipeline
-from .ranker import Ranker
-from .stage1.heuristic_scorer import HeuristicScorer
-from .stage1.relevance_scorer import RelevanceScorer
 from .stage1.timeliness_scorer import TimelinessScorer
-from .stage2.stage2_scorer import Stage2Scorer
 
 __all__ = [
-    # Stage 1 scorers
-    "RelevanceScorer",
-    "TimelinessScorer",
-    "HeuristicScorer",
-    # Stage 2 scorer
-    "Stage2Scorer",
-    # Aggregation and ranking
     "ScoreAggregator",
-    "Ranker",
-    # Caching
-    "ScoreCache",
-    # Complete pipeline
-    "ScoringPipeline",
+    "TimelinessScorer",
 ]

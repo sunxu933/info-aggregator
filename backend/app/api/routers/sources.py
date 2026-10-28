@@ -305,13 +305,17 @@ async def trigger_fetch(
 
     # Step 3: Auto-trigger scoring workflow for this source's domain.
     # Best-effort: the fetch task is already queued, so a broker hiccup here
-    # must not turn the whole request into a 500.
+    # must not turn the whole request into a 500. The response must not claim
+    # that scoring was triggered when it was not.
+    scoring_triggered = True
     try:
-        daily_scoring_workflow.delay(
+        broker_delay(
+            daily_scoring_workflow,
             domain_id=source.domain_id,
             date=score_date,
         )
     except Exception as scoring_exc:  # noqa: BLE001 - broker failure is expected
+        scoring_triggered = False
         logger.warning(
             "Scoring auto-trigger failed for domain %s after fetch: %s",
             source.domain_id,
@@ -322,7 +326,14 @@ async def trigger_fetch(
         task_id=str(task_result.id),
         source_id=source_id,
         status="triggered",
-        message=f"Content fetch triggered for source '{source.name}'; scoring auto-triggered for domain '{domain_name}'",
+        message=(
+            f"Content fetch triggered for source '{source.name}'; "
+            + (
+                f"scoring auto-triggered for domain '{domain_name}'"
+                if scoring_triggered
+                else f"scoring could NOT be queued for domain '{domain_name}'"
+            )
+        ),
     )
 
 

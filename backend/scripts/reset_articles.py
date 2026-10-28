@@ -35,6 +35,15 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+# 中文 Windows 控制台默认代码页 936: 中文日志行会抛 UnicodeEncodeError
+# 直接把脚本打断。这里统一把 stdout/stderr 切到 UTF-8。
+try:
+    from app.utils.console import setup_safe_console
+
+    setup_safe_console()
+except Exception:  # noqa: BLE001 - 控制台兜底失败不应中断脚本
+    pass
+
 from sqlalchemy import text  # noqa: E402
 
 from app.core.config import settings  # noqa: E402

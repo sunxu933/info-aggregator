@@ -5,20 +5,13 @@ Covers Base.__tablename__ generation, repr, TimestampMixin, UUIDMixin,
 IntegerIDMixin, BigIntegerIDMixin, and VectorMixin.
 """
 from datetime import datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
-import pytest
-from sqlalchemy import Integer, String, create_engine
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import (
     Base,
-    BigIntegerIDMixin,
-    IntegerIDMixin,
-    TimestampMixin,
-    UUIDMixin,
-    VectorMixin,
 )
 
 

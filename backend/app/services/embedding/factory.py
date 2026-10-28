@@ -2,38 +2,35 @@
 Embedding service factory.
 
 Provides a unified interface for generating text embeddings via configurable
-providers (Jina AI, Zhipu AI, OpenAI, etc.).
+providers (Jina AI, Zhipu AI, MiniMax, DashScope, OpenAI).
+
+Configuration comes from :class:`app.core.config.Settings` -- the single
+source of truth for the whole application. This module used to read
+``os.getenv`` directly while ``Settings`` also declared the same fields,
+which meant two places to change and silent divergence when the process ran
+with a different working directory.
 """
-import os
 from abc import ABC, abstractmethod
-from pathlib import Path
 
 import httpx
 import numpy as np
 import requests
 from pydantic import BaseModel, Field
 
-# Ensure .env is loaded into os.environ (pydantic-settings reads .env but
-# doesn't export to os.getenv(), which EmbeddingConfig depends on)
-_env_path = Path(__file__).parent.parent.parent.parent / ".env"
-if _env_path.exists():
-    import dotenv
-    dotenv.load_dotenv(_env_path)
+from app.core.config import settings
 
 
 class EmbeddingConfig(BaseModel):
     """Embedding service configuration."""
 
-    provider: str = Field(default_factory=lambda: os.getenv("EMBEDDING_PROVIDER", "jina"))
-    model: str = Field(default_factory=lambda: os.getenv("EMBEDDING_MODEL", "jina-embeddings-v2-base-zh"))
-    api_key: str = Field(default_factory=lambda: os.getenv("EMBEDDING_API_KEY", ""))
+    provider: str = Field(default_factory=lambda: settings.embedding_provider)
+    model: str = Field(default_factory=lambda: settings.embedding_model)
+    api_key: str = Field(default_factory=lambda: settings.embedding_api_key)
     api_base: str = Field(
-        default_factory=lambda: os.getenv(
-            "EMBEDDING_API_BASE",
-            "https://api.jina.ai/v1",
-        )
+        default_factory=lambda: settings.embedding_api_base
+        or "https://api.jina.ai/v1",
     )
-    proxy: str = Field(default_factory=lambda: os.getenv("EMBEDDING_PROXY", ""))
+    proxy: str = Field(default_factory=lambda: settings.embedding_proxy)
     dimension: int = 768  # Jina default; overridden per provider
 
     def validate_config(self) -> None:

@@ -158,7 +158,7 @@ class TestGetDomainAnalytics:
         await db_session.commit()
 
         # Verify data via direct DB queries instead of the broken endpoint
-        from sqlalchemy import func, select, and_
+        from sqlalchemy import and_, func, select
 
         total_sources = (await db_session.execute(
             select(func.count()).select_from(Source).where(Source.domain_id == domain.id)
@@ -206,7 +206,7 @@ class TestGetDomainAnalytics:
         db_session.add(recent_article)
         await db_session.commit()
 
-        from sqlalchemy import func, select, and_
+        from sqlalchemy import and_, func, select
 
         start_datetime = now - timedelta(days=30)
         end_datetime = now + timedelta(days=1)
@@ -486,7 +486,7 @@ class TestGetOverviewAdditional:
 
         # Assign different numbers of articles to each domain
         article_counts = [5, 2, 8, 1]
-        for domain, source, count in zip(domains, sources, article_counts):
+        for domain, source, count in zip(domains, sources, article_counts, strict=False):
             for j in range(count):
                 article = _seed_article(
                     db_session,
@@ -1730,7 +1730,7 @@ class TestDomainAnalyticsFeedbackTrend:
 
         await db_session.commit()
 
-        from sqlalchemy import and_, func, select
+        from sqlalchemy import func, select
 
         total_feedback = (
             await db_session.execute(
@@ -1801,7 +1801,7 @@ class TestDomainAnalyticsFeedbackTrend:
 
         await db_session.commit()
 
-        from sqlalchemy import and_, func, select
+        from sqlalchemy import func, select
 
         total_feedback = (
             await db_session.execute(
@@ -1907,7 +1907,7 @@ class TestDomainAnalyticsFeedbackTrend:
 
         await db_session.commit()
 
-        from sqlalchemy import and_, func, select
+        from sqlalchemy import func, select
 
         total_feedback = (
             await db_session.execute(

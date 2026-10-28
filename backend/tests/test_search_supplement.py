@@ -7,14 +7,13 @@ query building, and discovery workflow.
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
 import pytest
 
 from app.services.source_discovery.strategies.search_supplement import (
-    SearchResult,
-    SearchSupplementStrategy,
     URL_BLACKLIST_HOSTS,
     URL_BLACKLIST_PATTERNS,
+    SearchResult,
+    SearchSupplementStrategy,
 )
 
 
@@ -1114,7 +1113,7 @@ class TestSearchBaiduBlacklistIntegration:
 
         monkeypatch.setattr(
             "app.services.source_discovery.strategies.search_supplement.requests.get",
-            lambda *a, **kw: _FakeResp(),
+            lambda *_a, **_kw: _FakeResp(),
         )
 
         results = blacklist_strategy._search_baidu(query="test", num_results=10)
@@ -1143,7 +1142,7 @@ class TestSearchBaiduBlacklistIntegration:
 
         monkeypatch.setattr(
             "app.services.source_discovery.strategies.search_supplement.requests.get",
-            lambda *a, **kw: _FakeResp(),
+            lambda *_a, **_kw: _FakeResp(),
         )
 
         results = blacklist_strategy._search_baidu(query="ai research", num_results=10)

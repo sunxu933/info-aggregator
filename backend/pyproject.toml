@@ -154,6 +154,11 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 asyncio_mode = "auto"
+# One event loop for the whole session. The SQLite engine is session-scoped
+# (see tests/conftest.py::test_engine); a per-test loop would put the engine's
+# connections on a different loop than the test that uses them.
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
 addopts = [
     "--cov=app",
     "--cov-report=html",

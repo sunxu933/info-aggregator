@@ -11,7 +11,7 @@ Covers:
 """
 
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
@@ -856,7 +856,9 @@ class TestBatchOperationAdditional:
         assert len(data["errors"]) == 1
         assert data["errors"][0]["source_id"] == source.id
         assert "Evaluation task failed" in data["errors"][0]["reason"]
-        assert "Celery broker unreachable" in data["errors"][0]["reason"]
+        # broker_delay() turns an unreachable broker into a fast 503 instead of
+        # hanging on the TCP connect timeout.
+        assert "Task broker is unavailable" in data["errors"][0]["reason"]
 
 
 @pytest.mark.asyncio

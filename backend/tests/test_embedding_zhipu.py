@@ -20,13 +20,13 @@ from app.services.embedding.factory import EmbeddingConfig, ZhipuEmbeddingServic
 
 
 def _make_config(**overrides) -> EmbeddingConfig:
-    base = dict(
-        provider="zhipu",
-        model="embedding-3",
-        api_key="test-zhipu-key",
-        api_base="https://open.bigmodel.cn/api/paas/v4",
-        proxy="",
-    )
+    base = {
+        "provider": "zhipu",
+        "model": "embedding-3",
+        "api_key": "test-zhipu-key",
+        "api_base": "https://open.bigmodel.cn/api/paas/v4",
+        "proxy": "",
+    }
     base.update(overrides)
     return EmbeddingConfig(**base)
 

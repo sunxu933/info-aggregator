@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 from app.core.auth import get_current_user
 from app.core.rate_limit import limiter
+from app.core.task_broker import broker_delay
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
@@ -320,7 +321,7 @@ async def trigger_discovery(
         )
 
     # Trigger async discovery task
-    task_result = trigger_discovery_task.delay(domain_id)
+    task_result = broker_delay(trigger_discovery_task, domain_id)
 
     return DiscoveryTriggerResponse(
         task_id=str(task_result.id),
@@ -371,11 +372,12 @@ async def trigger_domain_fetch(
     from app.tasks.scoring_tasks import daily_scoring_workflow
 
     # Step 1: Trigger batch fetch for all active sources in this domain
-    fetch_task = batch_fetch_task.delay(domain_id=domain_id)
+    fetch_task = broker_delay(batch_fetch_task, domain_id=domain_id)
 
     # Step 2: Trigger full scoring workflow for this domain (today)
     score_date = datetime.utcnow().strftime("%Y-%m-%d")
-    score_task = daily_scoring_workflow.delay(
+    score_task = broker_delay(
+        daily_scoring_workflow,
         domain_id=domain_id,
         date=score_date,
     )

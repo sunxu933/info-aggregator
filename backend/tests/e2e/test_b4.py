@@ -59,6 +59,7 @@ gracefully. Mirrors the pattern in test_b7.py.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import types
 from collections.abc import AsyncGenerator
@@ -160,6 +161,7 @@ _ensure_stub_modules()
 # ---------------------------------------------------------------------------
 _app_import_error: Exception | None = None
 try:
+    from app.core.auth import require_admin  # noqa: E402
     from app.db.base import get_db  # noqa: E402
     from app.main import app  # noqa: E402
     from app.models.base import Base  # noqa: E402
@@ -249,13 +251,11 @@ async def journey_engine():
                     gin_indexes.append(idx)
                     table.indexes.discard(idx)
 
-            try:
+            with contextlib.suppress(OperationalError, CompileError):
+                # Table uses other PG-only features not covered above; skip it.
                 await conn.run_sync(
                     lambda sync_conn, t=table: t.create(sync_conn, checkfirst=True)
                 )
-            except (OperationalError, CompileError):
-                # Table uses other PG-only features not covered above; skip it.
-                pass
     yield engine
     await engine.dispose()
 
@@ -296,11 +296,18 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
             pass
 
     app.dependency_overrides[get_db] = _override_get_db
+
+    async def _override_require_admin() -> str:
+        """Admin-class routers are protected by ``require_admin``; bypass it."""
+        return "e2e-test-admin"
+
+    app.dependency_overrides[require_admin] = _override_require_admin
     try:
         async with AsyncClient(app=app, base_url="http://test") as ac:
             yield ac
     finally:
         app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(require_admin, None)
 
 
 # ---------------------------------------------------------------------------

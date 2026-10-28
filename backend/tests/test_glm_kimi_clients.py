@@ -5,7 +5,6 @@ score_article, batch_score, health_check, fallback, and close.
 Extends tests/test_services_llm_scoring.py with more detailed tests.
 """
 
-import asyncio
 import json
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -15,7 +14,6 @@ import pytest
 
 from app.services.llm_scoring.glm_client import GLMClient
 from app.services.llm_scoring.kimi_client import KimiClient
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -128,7 +126,9 @@ class TestGLMClientAdditional:
             result = await client.score_article(mock_article, mock_domain)
 
             assert result["depth_score"] == 0.5
-            assert result["error"] is True
+            # Unparsable content -> default score, flagged, but not retried.
+            assert result["parse_failed"] is True
+            assert "error" not in result
 
     async def test_score_article_key_error(
         self, mock_article: dict, mock_domain: dict
@@ -190,7 +190,7 @@ class TestGLMClientAdditional:
         mock_response.raise_for_status = Mock()
 
         with patch.object(client._client, "post", return_value=mock_response), patch(
-            "app.services.llm_scoring.glm_client.asyncio.sleep"
+            "app.services.llm_scoring.base.asyncio.sleep"
         ) as mock_sleep:
             results = await client.batch_score(articles, mock_domain, batch_size=2)
 
@@ -209,7 +209,7 @@ class TestGLMClientAdditional:
         mock_response.raise_for_status = Mock()
 
         with patch.object(client._client, "post", return_value=mock_response), patch(
-            "app.services.llm_scoring.glm_client.asyncio.sleep"
+            "app.services.llm_scoring.base.asyncio.sleep"
         ) as mock_sleep:
             results = await client.batch_score(
                 [mock_article], mock_domain, batch_size=5
@@ -386,7 +386,9 @@ class TestKimiClientAdditional:
             result = await client.score_article(mock_article, mock_domain)
 
             assert result["depth_score"] == 0.5
-            assert result["error"] is True
+            # Unparsable content -> default score, flagged, but not retried.
+            assert result["parse_failed"] is True
+            assert "error" not in result
 
     async def test_score_article_key_error(
         self, mock_article: dict, mock_domain: dict
@@ -436,7 +438,7 @@ class TestKimiClientAdditional:
         mock_response.raise_for_status = Mock()
 
         with patch.object(client._client, "post", return_value=mock_response), patch(
-            "app.services.llm_scoring.kimi_client.asyncio.sleep"
+            "app.services.llm_scoring.base.asyncio.sleep"
         ) as mock_sleep:
             results = await client.batch_score(articles, mock_domain, batch_size=2)
 

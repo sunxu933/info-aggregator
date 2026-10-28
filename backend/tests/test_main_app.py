@@ -26,12 +26,19 @@ def _make_mock_settings(
     debug: bool = True,
     cors_origins: list[str] | None = None,
     cors_allow_credentials: bool = True,
+    enable_docs: bool | None = None,
 ) -> MagicMock:
-    """Build a lightweight mock Settings object."""
+    """Build a lightweight mock Settings object.
+
+    ``enable_docs`` controls /docs and /redoc. It is independent of
+    ``debug`` (a non-debug deployment may still want Swagger); it defaults to
+    the value of ``debug`` so existing call sites keep their intent.
+    """
     mock = MagicMock()
     mock.app_name = app_name
     mock.app_env = app_env
     mock.debug = debug
+    mock.enable_docs = debug if enable_docs is None else enable_docs
     mock.cors_origins = cors_origins or ["http://localhost:3000"]
     mock.cors_allow_credentials = cors_allow_credentials
     return mock
@@ -116,9 +123,14 @@ class TestCreateApp:
             application = create_app()
             assert application.docs_url == "/docs"
 
-    def test_docs_url_none_when_debug_false(self) -> None:
-        """Test that docs_url is None when debug is False."""
-        mock_settings = _make_mock_settings(debug=False)
+    def test_docs_url_none_when_docs_disabled(self) -> None:
+        """Test that docs_url is None when the docs are disabled.
+
+        /docs is controlled by the ``enable_docs`` setting, not by ``debug``:
+        a non-debug deployment may still want Swagger without re-enabling the
+        development-mode relaxations.
+        """
+        mock_settings = _make_mock_settings(debug=False, enable_docs=False)
 
         with patch("app.main.settings", mock_settings), \
              patch("app.main.init_db", AsyncMock()), \
@@ -146,9 +158,9 @@ class TestCreateApp:
             application = create_app()
             assert application.redoc_url == "/redoc"
 
-    def test_redoc_url_none_when_debug_false(self) -> None:
-        """Test that redoc_url is None when debug is False."""
-        mock_settings = _make_mock_settings(debug=False)
+    def test_redoc_url_none_when_docs_disabled(self) -> None:
+        """Test that redoc_url is None when the docs are disabled."""
+        mock_settings = _make_mock_settings(debug=False, enable_docs=False)
 
         with patch("app.main.settings", mock_settings), \
              patch("app.main.init_db", AsyncMock()), \
@@ -480,9 +492,9 @@ class TestRootEndpoint:
             assert data["docs"] == "/docs"
 
     @pytest.mark.asyncio
-    async def test_root_docs_none_when_debug_false(self) -> None:
-        """Test that / returns None for docs when debug is False."""
-        mock_settings = _make_mock_settings(debug=False)
+    async def test_root_docs_none_when_docs_disabled(self) -> None:
+        """Test that / returns None for docs when the docs are disabled."""
+        mock_settings = _make_mock_settings(debug=False, enable_docs=False)
 
         with patch("app.main.settings", mock_settings), \
              patch("app.main.init_db", AsyncMock()), \

@@ -18,9 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.auth import get_current_user
+from app.core.authz import require_domain_owner
 from app.db.base import get_db
 from app.models.article import Article
-from app.models.domain import Domain
 from app.models.source import Source
 from app.models.user import User
 from app.schemas.article import (
@@ -49,6 +49,7 @@ def _article_to_response_dict(article) -> dict:
         for field in [
             "id", "source_id", "domain_id", "title", "url", "excerpt", "author",
             "word_count", "language", "reading_time_minutes",
+            "is_paywalled", "is_deleted", "is_duplicate",
             "p1_relevance_score", "p1_relevance_confidence",
             "p1_timeliness_score", "p1_timeliness_confidence",
             "p1_importance_score", "p1_importance_confidence",
@@ -57,8 +58,10 @@ def _article_to_response_dict(article) -> dict:
             "p2_citation_score", "p2_cross_link_score",
             "p2_depth_score", "p2_uniqueness_score",
             "p2_raw_score", "p2_raw_confidence",
-            "final_rank_score", "final_rank_percentile", "is_top20", "rank_position",
-            "human_relevance_score", "human_quality_score", "human_feedback_notes", "reviewed_at",
+            "final_rank_score", "final_rank_confidence", "final_rank_percentile",
+            "is_top20", "daily_rank", "hidden_by_feedback",
+            "human_relevance_score", "human_quality_score",
+            "human_feedback_notes", "human_reviewed_at",
             "published_at", "fetched_at", "created_at", "updated_at", "processing_status",
             "error_message", "duplicate_of",
         ]
@@ -145,6 +148,8 @@ async def list_articles(
         selectinload(Article.source), selectinload(Article.domain)
     )
     query = query.where(_user_article_scope(current_user.id))
+    # Articles hidden by negative feedback must not resurface in listings.
+    query = query.where(Article.hidden_by_feedback.is_not(True))
 
     if domain_id is not None:
         query = query.where(Article.domain_id == domain_id)
@@ -213,15 +218,10 @@ async def get_global_top20(
     """
     domain = None
     if domain_id is not None:
-        domain_result = await session.execute(
-            select(Domain).where(Domain.id == domain_id)
-        )
-        domain = domain_result.scalar_one_or_none()
-        if domain is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Domain with id {domain_id} not found",
-            )
+        # Ownership check: without it any authenticated user could read another
+        # tenant's domain name (and, via the count query below, their article
+        # volume). require_domain_owner 404s for domains the caller does not own.
+        domain = await require_domain_owner(domain_id, session, current_user)
 
     # Set date filter (optional)
     if score_date:
@@ -257,11 +257,13 @@ async def get_global_top20(
     result = await session.execute(query)
     articles = result.scalars().all()
 
-    # Get total count
+    # Get total count — must use the same user scope as the item query,
+    # otherwise the count discloses another tenant's article volume.
     count_result = await session.execute(
         select(func.count())
         .select_from(Article)
         .where(and_(*base_conditions))
+        .where(_user_article_scope(current_user.id))
     )
     total_articles = count_result.scalar() or 0
 
@@ -308,16 +310,8 @@ async def get_top20(
     Returns:
         Top20 articles list
     """
-    # Verify domain exists
-    domain_result = await session.execute(
-        select(Domain).where(Domain.id == domain_id)
-    )
-    domain = domain_result.scalar_one_or_none()
-    if domain is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Domain with id {domain_id} not found",
-        )
+    # Verify the caller owns this domain before revealing anything about it.
+    domain = await require_domain_owner(domain_id, session, current_user)
 
     # Set date filter (optional)
     if score_date:
@@ -352,7 +346,8 @@ async def get_top20(
     result = await session.execute(query)
     articles = result.scalars().all()
 
-    # Get total scored articles for this domain/date
+    # Get total scored articles for this domain/date — same user scope as the
+    # item query, otherwise the count discloses another tenant's volume.
     count_result = await session.execute(
         select(func.count())
         .select_from(Article)
@@ -360,9 +355,12 @@ async def get_top20(
             and_(
                 Article.domain_id == domain_id,
                 Article.final_rank_score.is_not(None),
+                Article.hidden_by_feedback.is_not(True),
+                Article.is_duplicate.is_not(True),
                 date_condition,
             )
         )
+        .where(_user_article_scope(current_user.id))
     )
     total_articles = count_result.scalar() or 0
 
@@ -427,7 +425,11 @@ async def get_daily_articles(
     query = select(Article).options(
         selectinload(Article.source), selectinload(Article.domain)
     ).where(
-        and_(Article.fetched_at >= query_date, Article.fetched_at < next_date)
+        and_(
+            Article.fetched_at >= query_date,
+            Article.fetched_at < next_date,
+            Article.hidden_by_feedback.is_not(True),
+        )
     )
     query = query.where(_user_article_scope(current_user.id))
 
@@ -486,6 +488,7 @@ async def search_articles(
     search_pattern = f"%{q}%"
     conditions = [
         Article.is_duplicate.is_not(True),
+        Article.hidden_by_feedback.is_not(True),
     ]
 
     # Search across title, excerpt, and content

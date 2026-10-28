@@ -380,7 +380,6 @@ class TestAuthorityEvaluator:
 
         # Force the try-block to fail by making _domain_age_cache.__setitem__ raise.
         # extract_domain runs outside the try block and must succeed.
-        failing_cache: dict = {}
 
         class BoomDict(dict):
             def __setitem__(self, key, value):
@@ -1957,7 +1956,6 @@ class TestInfluenceEvaluator:
         evaluator = InfluenceEvaluator(db_session)
 
         # Use a REAL DiGraph so has_node works and edges are actually added
-        from networkx import DiGraph as RealDiGraph
 
         captured_graph: list = []
 
@@ -1965,30 +1963,47 @@ class TestInfluenceEvaluator:
             captured_graph.append(G)
             return {1: 0.5, 2: 0.5}
 
-        with patch("networkx.pagerank", side_effect=fake_pagerank):
-            with patch.object(evaluator.session, "execute") as mock_execute:
-                mock_source_result = Mock()
-                mock_source_result.all.return_value = [(1, 0.8), (2, 0.9)]
+        with patch("networkx.pagerank", side_effect=fake_pagerank), patch.object(evaluator.session, "execute") as mock_execute:
+            mock_source_result = Mock()
 
-                # Edges where both source and target are nodes in graph
-                mock_link_result = Mock()
-                mock_link_result.all.return_value = [
-                    (1, 2, 0.9),
-                    (2, 1, 0.7),
-                    # Edge to nonexistent node should be skipped
-                    (1, 999, 0.5),
-                ]
+            mock_source_result.all.return_value = [(1, 0.8), (2, 0.9)]
 
-                mock_execute.side_effect = [mock_source_result, mock_link_result]
 
-                scores = await evaluator.calculate_pagerank_score()
+            # Edges where both source and target are nodes in graph
 
-                assert scores == {1: 1.0, 2: 1.0}
-                # Verify the valid edges were added
-                graph = captured_graph[0]
-                assert graph.has_edge(1, 2)
-                assert graph.has_edge(2, 1)
-                assert not graph.has_edge(1, 999)
+            mock_link_result = Mock()
+
+            mock_link_result.all.return_value = [
+
+                (1, 2, 0.9),
+
+                (2, 1, 0.7),
+
+                # Edge to nonexistent node should be skipped
+
+                (1, 999, 0.5),
+
+            ]
+
+
+            mock_execute.side_effect = [mock_source_result, mock_link_result]
+
+
+            scores = await evaluator.calculate_pagerank_score()
+
+
+            assert scores == {1: 1.0, 2: 1.0}
+
+            # Verify the valid edges were added
+
+            graph = captured_graph[0]
+
+            assert graph.has_edge(1, 2)
+
+            assert graph.has_edge(2, 1)
+
+            assert not graph.has_edge(1, 999)
+
 
     async def test_calculate_influence_score_capped_citation_count(self, db_session) -> None:
         """Test influence score caps citation count component at 0.7."""

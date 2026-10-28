@@ -1,15 +1,23 @@
 'use client'
 
 import { useState } from 'react'
-import { ThumbsDown, ThumbsUp, Ban, CheckCircle2 } from 'lucide-react'
+import { ThumbsDown, ThumbsUp, Ban, CheckCircle2, Gauge } from 'lucide-react'
 import { Textarea } from '@/components/ui/textarea'
+
+export interface FeedbackValues {
+  relevance_score: number
+  quality_score: number
+  notes?: string
+}
 
 interface FeedbackFormProps {
   articleId?: number
-  onSubmit?: (feedback: { relevance_score: number; notes?: string }) => Promise<void> | void
+  onSubmit?: (feedback: FeedbackValues) => Promise<void> | void
 }
 
-const QUICK_ACTIONS = [
+// Relevance quick actions. These are the primary verdict: they drive the
+// "hide from Top20" behaviour for the low scores.
+const RELEVANCE_ACTIONS = [
   {
     value: 1,
     label: '差',
@@ -18,10 +26,10 @@ const QUICK_ACTIONS = [
     hoverClass: 'hover:text-red-600 hover:bg-red-50',
   },
   {
-    value: 2,
-    label: '不相关',
+    value: 3,
+    label: '一般',
     Icon: Ban,
-    aria: '不相关,从 Top20 移除该文章',
+    aria: '相关性一般',
     hoverClass: 'hover:text-orange-600 hover:bg-orange-50',
   },
   {
@@ -33,8 +41,18 @@ const QUICK_ACTIONS = [
   },
 ] as const
 
+// Quality is a *separate* dimension from relevance: an article can be highly
+// relevant yet badly written. Previously the UI copied relevance into
+// quality_score, so the quality signal collected from users was meaningless.
+const QUALITY_ACTIONS = [
+  { value: 1, label: '差' },
+  { value: 3, label: '一般' },
+  { value: 5, label: '好' },
+] as const
+
 export function FeedbackForm({ articleId: _articleId, onSubmit }: FeedbackFormProps) {
   const [notes, setNotes] = useState('')
+  const [quality, setQuality] = useState<number | null>(null)
   const [showNotes, setShowNotes] = useState(false)
   const [submitted, setSubmitted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -44,12 +62,19 @@ export function FeedbackForm({ articleId: _articleId, onSubmit }: FeedbackFormPr
     setSubmitting(true)
     try {
       if (onSubmit) {
-        await onSubmit({ relevance_score: value, notes: notes || undefined })
+        await onSubmit({
+          relevance_score: value,
+          // Fall back to the relevance verdict when the user did not pick a
+          // quality rating, but keep the two dimensions independent.
+          quality_score: quality ?? value,
+          notes: notes || undefined,
+        })
       }
       setSubmitted(true)
       setTimeout(() => {
         setSubmitted(false)
         setNotes('')
+        setQuality(null)
         setShowNotes(false)
       }, 3000)
     } catch {
@@ -70,7 +95,7 @@ export function FeedbackForm({ articleId: _articleId, onSubmit }: FeedbackFormPr
 
   return (
     <div className="flex flex-wrap items-center gap-1 py-1">
-      {QUICK_ACTIONS.map(({ value, label, Icon, aria, hoverClass }) => (
+      {RELEVANCE_ACTIONS.map(({ value, label, Icon, aria, hoverClass }) => (
         <button
           key={value}
           type="button"
@@ -86,6 +111,32 @@ export function FeedbackForm({ articleId: _articleId, onSubmit }: FeedbackFormPr
         >
           <Icon className="h-3.5 w-3.5" />
           <span>{label}</span>
+        </button>
+      ))}
+
+      <span className="ml-2 inline-flex items-center gap-1 text-xs text-muted-foreground/70">
+        <Gauge className="h-3.5 w-3.5" />
+        质量
+      </span>
+      {QUALITY_ACTIONS.map(({ value, label }) => (
+        <button
+          key={value}
+          type="button"
+          onClick={() => setQuality(value)}
+          disabled={submitting}
+          aria-pressed={quality === value}
+          aria-label={`质量${label}`}
+          className={`
+            px-2 py-1 rounded-md text-xs transition-colors
+            disabled:opacity-50 disabled:cursor-not-allowed
+            ${
+              quality === value
+                ? 'bg-slate-200 text-slate-900 dark:bg-slate-700 dark:text-slate-100'
+                : 'text-muted-foreground hover:bg-slate-100 dark:hover:bg-slate-800'
+            }
+          `}
+        >
+          {label}
         </button>
       ))}
 

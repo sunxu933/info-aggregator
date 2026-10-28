@@ -4,7 +4,7 @@ Tests for SourceDiscoverer, DiscoveryResult, and DiscoveryStats.
 Covers initialization, discovery orchestration, validation, promotion,
 cleanup, and all internal helper methods.
 """
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -125,7 +125,7 @@ def _make_discoverer_with_mock_strategies(
 ) -> SourceDiscoverer:
     """Create a SourceDiscoverer with mocked strategy objects."""
     session = session or _make_mock_session()
-    with patch.object(SourceDiscoverer, "__init__", lambda self, *a, **kw: None):
+    with patch.object(SourceDiscoverer, "__init__", lambda _self, *_a, **_kw: None):
         discoverer = SourceDiscoverer.__new__(SourceDiscoverer)
     discoverer._session = session
     discoverer._config = config or {}
@@ -392,7 +392,7 @@ class TestSourceDiscovererInit:
             "search_daily_limit": 50,
             "search_results_per_query": 5,
         }
-        discoverer = SourceDiscoverer(session=session, config=config)
+        SourceDiscoverer(session=session, config=config)
         mock_search_cls.assert_called_once_with(
             session=session,
             daily_limit=50,
@@ -448,7 +448,7 @@ class TestSourceDiscovererInit:
     ) -> None:
         """Test init uses default daily_limit (100) and results_per_query (10)."""
         session = _make_mock_session()
-        discoverer = SourceDiscoverer(session=session, config={})
+        SourceDiscoverer(session=session, config={})
         mock_search_cls.assert_called_once_with(
             session=session,
             daily_limit=100,
@@ -507,7 +507,7 @@ class TestSourceDiscovererDiscover:
         discoverer._link_strategy.discover = AsyncMock(return_value=[])
         discoverer._rss_strategy.discover = AsyncMock(return_value=[])
 
-        stats = await discoverer.discover()
+        await discoverer.discover()
         discoverer._seed_strategy.discover.assert_called_once()
         discoverer._link_strategy.discover.assert_called_once()
         discoverer._rss_strategy.discover.assert_called_once()
@@ -517,7 +517,7 @@ class TestSourceDiscovererDiscover:
         discoverer = _make_discoverer_with_mock_strategies()
         discoverer._seed_strategy.discover = AsyncMock(return_value=[])
 
-        stats = await discoverer.discover(strategies=["seed"])
+        await discoverer.discover(strategies=["seed"])
         discoverer._seed_strategy.discover.assert_called_once()
         discoverer._link_strategy.discover.assert_not_called()
         discoverer._rss_strategy.discover.assert_not_called()
@@ -1540,7 +1540,7 @@ class TestSourceDiscovererCreateDiscovery:
         ) as mock_cls:
             mock_discovery = MagicMock()
             mock_cls.return_value = mock_discovery
-            discovery = await discoverer._create_discovery(result, domain_id=1)
+            await discoverer._create_discovery(result, domain_id=1)
 
             mock_cls.assert_called_once()
             call_kwargs = mock_cls.call_args
@@ -1607,7 +1607,7 @@ class TestSourceDiscovererCreateDiscoveryFromDict:
             mock_discovery = MagicMock()
             mock_discovery.url = "https://new.com"
             mock_cls.return_value = mock_discovery
-            result = await discoverer._create_discovery_from_dict(
+            await discoverer._create_discovery_from_dict(
                 discovery_dict, "seed", None
             )
 
@@ -1638,7 +1638,7 @@ class TestSourceDiscovererCreateDiscoveryFromDict:
             mock_discovery = MagicMock()
             mock_discovery.url = "https://full.com"
             mock_cls.return_value = mock_discovery
-            result = await discoverer._create_discovery_from_dict(
+            await discoverer._create_discovery_from_dict(
                 discovery_dict, "rss_directory", domain_id=2
             )
 

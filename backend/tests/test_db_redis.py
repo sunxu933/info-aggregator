@@ -3,7 +3,7 @@ Tests for Redis client and CacheService.
 
 Covers lazy initialization, connection lifecycle, and all cache operations.
 """
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -57,6 +57,9 @@ class TestGetRedis:
                 "redis://testhost:6379/5",
                 encoding="utf-8",
                 decode_responses=True,
+                # protocol=2 (RESP2) is required: redis-py 8 defaults to
+                # RESP3, and Redis 5 rejects the HELLO 3 handshake.
+                protocol=2,
             )
 
 

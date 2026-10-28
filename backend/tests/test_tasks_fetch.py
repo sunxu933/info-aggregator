@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.article import Article
 from app.models.domain import Domain
@@ -19,15 +18,19 @@ from app.tasks.fetch_tasks import (
     _batch_fetch_async,
     _cleanup_old_articles_async,
     _fetch_source_async,
-    _legacy_get_fetcher_for_source as _get_fetcher_for_source,  # renamed in fetch_tasks
     _recent_fetch_async,
     _schedule_fetch_async,
-    _legacy_store_articles as _store_articles,  # renamed in fetch_tasks
     batch_fetch_task,
     cleanup_old_articles,
     fetch_source_task,
     recent_fetch_task,
     schedule_fetch_task,
+)
+from app.tasks.fetch_tasks import (
+    _legacy_get_fetcher_for_source as _get_fetcher_for_source,  # renamed in fetch_tasks
+)
+from app.tasks.fetch_tasks import (
+    _legacy_store_articles as _store_articles,  # renamed in fetch_tasks
 )
 
 
@@ -1019,9 +1022,9 @@ class TestFetchSourceAsyncFetchException:
         mock_fetcher.fetch.side_effect = RuntimeError("fetch failed")
 
         with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
-             patch("app.tasks.fetch_tasks._legacy_get_fetcher_for_source", return_value=mock_fetcher):
-            with pytest.raises(RuntimeError, match="fetch failed"):
-                await _fetch_source_async(source.id)
+             patch("app.tasks.fetch_tasks._legacy_get_fetcher_for_source", return_value=mock_fetcher), \
+             pytest.raises(RuntimeError, match="fetch failed"):
+            await _fetch_source_async(source.id)
 
         # Refresh source from session to verify record_crawl_result was called
         await db_session.refresh(source)

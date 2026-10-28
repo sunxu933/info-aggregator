@@ -217,23 +217,33 @@ class CrossSourceDeduplicator:
     async def _url_dedup(self, articles: list[ArticleData]) -> list[ArticleData]:
         """Layer 1: URL hash deduplication."""
         unique_articles = []
+        seen_in_batch: set[str] = set()
 
         # Check all URLs in batch
         urls = [a.url for a in articles]
         duplicate_status = await self.hash_dedup.batch_check_urls(urls)
 
-        for article, is_duplicate in zip(articles, duplicate_status.values(), strict=False):
-            if not is_duplicate:
-                unique_articles.append(article)
-                # Mark as seen
-                await self.hash_dedup.mark_url_seen(article.url)
+        for article in articles:
+            # batch_check_urls() returns a {url: bool} mapping. Reading it by key
+            # instead of zipping over .values() keeps every status attached to
+            # the article it belongs to: the old zip silently mis-paired the
+            # statuses and truncated the tail of the batch when the same URL
+            # appeared twice -- exactly the case this layer exists for.
+            already_seen = duplicate_status.get(article.url, False)
+            if already_seen or article.url in seen_in_batch:
+                continue
+
+            seen_in_batch.add(article.url)
+            unique_articles.append(article)
+            # Mark as seen
+            await self.hash_dedup.mark_url_seen(article.url)
 
         return unique_articles
 
     async def _content_dedup(self, articles: list[ArticleData]) -> list[ArticleData]:
         """Layer 2: Content hash deduplication."""
         unique_articles = []
-        seen_content_hashes = set()
+        seen_content_hashes: set[str] = set()
 
         for article in articles:
             if not article.content:
@@ -243,13 +253,23 @@ class CrossSourceDeduplicator:
 
             content_hash = self.hash_dedup.generate_content_hash(article.content)
 
-            if content_hash not in seen_content_hashes:
-                unique_articles.append(article)
+            if content_hash in seen_content_hashes:
+                self._logger.debug(f"Content hash duplicate (in batch): {article.url}")
+                continue
+
+            # Cross-batch / cross-source check. The Redis content-hash index was
+            # written by mark_content_seen() but never read, so content that had
+            # already been stored in an earlier run was never detected as a
+            # duplicate.
+            if await self.hash_dedup.check_content_duplicate(article.content):
+                self._logger.debug(f"Content hash duplicate (redis): {article.url}")
                 seen_content_hashes.add(content_hash)
-                # Mark in Redis
-                await self.hash_dedup.mark_content_seen(article.content)
-            else:
-                self._logger.debug(f"Content hash duplicate: {article.url}")
+                continue
+
+            unique_articles.append(article)
+            seen_content_hashes.add(content_hash)
+            # Mark in Redis
+            await self.hash_dedup.mark_content_seen(article.content)
 
         return unique_articles
 
@@ -264,23 +284,18 @@ class CrossSourceDeduplicator:
         if not duplicate_pairs:
             return articles
 
-        # Build mapping of duplicates
-        to_remove = set()
-        seen_titles = {}
+        # find_duplicates() yields (later_article, earlier_article): the earlier
+        # article is the representative and has to be kept. The previous logic
+        # only removed an article whose *exact* title had already been seen, so
+        # the first duplicate of every cluster survived -- N copies of a title
+        # left N-1 rows in the database.
+        # ArticleData is not hashable, so identity is compared via id().
+        to_remove_ids: set[int] = set()
+        for later, earlier in duplicate_pairs:
+            later.metadata["title_duplicate_of"] = earlier.url
+            to_remove_ids.add(id(later))
 
-        for article, duplicate_of in duplicate_pairs:
-            # Check if we've seen this title already
-            article_title_key = article.title.lower().strip()
-
-            if article_title_key in seen_titles:
-                # This is a duplicate of a previously seen article
-                to_remove.add(article)
-                # Mark as duplicate
-                article.metadata["title_duplicate_of"] = duplicate_of.url
-            else:
-                seen_titles[article_title_key] = article
-
-        return [a for a in articles if a not in to_remove]
+        return [a for a in articles if id(a) not in to_remove_ids]
 
     async def _vector_dedup(self, articles: list[ArticleData]) -> list[ArticleData]:
         """Layer 4: Vector similarity deduplication."""

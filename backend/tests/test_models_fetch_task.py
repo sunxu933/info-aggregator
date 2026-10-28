@@ -303,7 +303,7 @@ class TestFetchTaskStateTransitions:
         await db_session.commit()
         await db_session.refresh(task)
 
-        before = datetime.now(UTC).replace(tzinfo=None)
+        datetime.now(UTC).replace(tzinfo=None)
         task.record_start()
         await db_session.commit()
         await db_session.refresh(task)

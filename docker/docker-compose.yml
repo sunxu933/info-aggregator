@@ -7,13 +7,16 @@
 services:
   postgres:
     image: pgvector/pgvector:pg16
+    # container_name must match what backend/scripts/docker_supervisor.py
+    # monitors (MONITORED_CONTAINERS). Without it compose names the container
+    # "<project>-postgres-1" and the supervisor never finds it.
+    container_name: info-postgres
     environment:
       POSTGRES_DB: info_aggregator
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     ports:
       - "5433:5432"
     healthcheck:
@@ -24,6 +27,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    container_name: info-redis
     ports:
       - "6380:6379"
     volumes:

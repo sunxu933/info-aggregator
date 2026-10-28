@@ -6,8 +6,6 @@ Covers setup_logging, get_logger, LoggerMixin, and log_method_call.
 import logging
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from app.utils.logger import LoggerMixin, get_logger, log_method_call, setup_logging
 
 

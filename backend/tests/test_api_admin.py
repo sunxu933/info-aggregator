@@ -404,17 +404,15 @@ class TestTriggerFetchTask:
         assert data["estimated_time_seconds"] == 600
         mock_batch.delay.assert_called_once_with(domain.id)
 
-    @patch("app.tasks.fetch_tasks.fetch_source_task")
+    @patch("app.api.routers.admin.fetch_source_task")
     async def test_trigger_single_source_fetch(
         self, mock_fetch, client: AsyncClient, db_session: AsyncSession
     ) -> None:
         """Trigger fetch for a specific source.
 
-        NOTE: The admin router has a local import bug:
-        `from app.tasks.fetch_tasks import fetch_from_source`
-        but the function is named `fetch_source_task`. This test patches
-        the correct function name. The endpoint will fail at runtime
-        due to this import bug.
+        The admin router used to do ``from app.tasks.fetch_tasks import
+        fetch_from_source`` -- a name that does not exist -- which turned this
+        endpoint into a 500. It now dispatches ``fetch_source_task``.
         """
         mock_fetch.delay.return_value = _mock_celery_task()
 
@@ -422,12 +420,11 @@ class TestTriggerFetchTask:
         db_session.add(domain)
         await db_session.commit()
 
-        # The endpoint will fail due to the import bug (fetch_from_source
-        # does not exist in fetch_tasks module). We verify the error.
-        with pytest.raises(ImportError, match="fetch_from_source"):
-            await client.post(
-                f"/api/v1/admin/tasks/fetch?domain_id={domain.id}&source_id=42"
-            )
+        response = await client.post(
+            f"/api/v1/admin/tasks/fetch?domain_id={domain.id}&source_id=42"
+        )
+        assert response.status_code == 200
+        mock_fetch.delay.assert_called_once_with(42)
 
     async def test_trigger_fetch_domain_not_found(
         self, client: AsyncClient
@@ -1541,71 +1538,50 @@ class TestGetSystemHealthDatabaseError:
 class TestTriggerFetchTaskSingleSource:
     """Test POST /api/v1/admin/tasks/fetch with source_id parameter."""
 
-    @patch("app.tasks.fetch_tasks.fetch_source_task")
+    @patch("app.api.routers.admin.fetch_source_task")
     async def test_trigger_single_source_fetch_success(
         self, mock_fetch_source, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Trigger fetch for a specific source using source_id parameter.
-
-        The admin router has a local import bug at line 352:
-        `from app.tasks.fetch_tasks import fetch_from_source`
-        but the function is named `fetch_source_task`. We patch
-        the fetch_tasks module to add the alias so the import works.
-        """
-        # Add fetch_from_source as an alias in the fetch_tasks module
-        import app.tasks.fetch_tasks as fetch_tasks_module
-        original_has = hasattr(fetch_tasks_module, "fetch_from_source")
-        fetch_tasks_module.fetch_from_source = mock_fetch_source
+        """Trigger fetch for a specific source using source_id parameter."""
         mock_fetch_source.delay.return_value = _mock_celery_task()
 
-        try:
-            domain = _seed_domain(db_session, "SingleFetch")
-            db_session.add(domain)
-            await db_session.commit()
+        domain = _seed_domain(db_session, "SingleFetch")
+        db_session.add(domain)
+        await db_session.commit()
 
-            response = await client.post(
-                f"/api/v1/admin/tasks/fetch?domain_id={domain.id}&source_id=42"
-            )
-            assert response.status_code == 200
+        response = await client.post(
+            f"/api/v1/admin/tasks/fetch?domain_id={domain.id}&source_id=42"
+        )
+        assert response.status_code == 200
 
-            data = response.json()
-            assert data["success"] is True
-            assert data["source_id"] == 42
-            assert data["estimated_time_seconds"] == 60
-            mock_fetch_source.delay.assert_called_once_with(42)
-        finally:
-            if not original_has:
-                delattr(fetch_tasks_module, "fetch_from_source")
+        data = response.json()
+        assert data["success"] is True
+        assert data["source_id"] == 42
+        assert data["estimated_time_seconds"] == 60
+        mock_fetch_source.delay.assert_called_once_with(42)
 
-    @patch("app.tasks.fetch_tasks.fetch_source_task")
+    @patch("app.api.routers.admin.fetch_source_task")
     async def test_single_source_fetch_response_fields(
         self, mock_fetch_source, client: AsyncClient, db_session: AsyncSession
     ) -> None:
         """Verify full response structure for single source fetch."""
-        import app.tasks.fetch_tasks as fetch_tasks_module
-        original_has = hasattr(fetch_tasks_module, "fetch_from_source")
-        fetch_tasks_module.fetch_from_source = mock_fetch_source
         mock_fetch_source.delay.return_value = _mock_celery_task()
 
-        try:
-            domain = _seed_domain(db_session, "SingleFetchFields")
-            db_session.add(domain)
-            await db_session.commit()
+        domain = _seed_domain(db_session, "SingleFetchFields")
+        db_session.add(domain)
+        await db_session.commit()
 
-            response = await client.post(
-                f"/api/v1/admin/tasks/fetch?domain_id={domain.id}&source_id=7"
-            )
-            assert response.status_code == 200
+        response = await client.post(
+            f"/api/v1/admin/tasks/fetch?domain_id={domain.id}&source_id=7"
+        )
+        assert response.status_code == 200
 
-            data = response.json()
-            assert data["success"] is True
-            assert data["message"] == "Content fetch triggered for domain SingleFetchFields"
-            assert data["domain_id"] == domain.id
-            assert data["source_id"] == 7
-            assert data["task_id"] == "fake-task-id-123"
-        finally:
-            if not original_has:
-                delattr(fetch_tasks_module, "fetch_from_source")
+        data = response.json()
+        assert data["success"] is True
+        assert data["message"] == "Content fetch triggered for domain SingleFetchFields"
+        assert data["domain_id"] == domain.id
+        assert data["source_id"] == 7
+        assert data["task_id"] == "fake-task-id-123"
 
 
 @pytest.mark.asyncio

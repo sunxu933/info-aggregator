@@ -369,7 +369,6 @@ class TestUserTimestamps:
         await db_session.commit()
         await db_session.refresh(user)
 
-        first_updated = user.updated_at
 
         # Wait a bit to ensure timestamp difference
         import asyncio

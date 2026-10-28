@@ -29,6 +29,7 @@ from app.tasks.scoring_tasks import (
     batch_daily_workflow,
     daily_scoring_workflow,
     generate_daily_top20,
+    score_stage1_task,
 )
 
 router = APIRouter(
@@ -172,7 +173,7 @@ async def trigger_batch_scoring(
 
 @router.post("/score/stage1/{domain_id}")
 @limiter.limit("5/minute")
-async def trigger_top20_generation(
+async def trigger_stage1_scoring(
     request: Request,
     domain_id: int,
     date: str | None = Query(None, description="Date in YYYY-MM-DD format"),
@@ -180,7 +181,11 @@ async def trigger_top20_generation(
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
-    Trigger Top20 generation for a domain and date.
+    Trigger Stage 1 (cheap heuristic) scoring for a domain.
+
+    This endpoint used to dispatch Top20 generation while living under the
+    ``/stage1/`` path, which made the web console believe it was re-running
+    stage 1. Top20 generation lives at ``/score/top20/{domain_id}``.
 
     Args:
         domain_id: Domain ID
@@ -192,16 +197,15 @@ async def trigger_top20_generation(
     """
     domain = await require_domain_owner(domain_id, db, current_user)
 
-    # Trigger Top20 task
     from datetime import datetime
 
     score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
 
-    task = broker_delay(generate_daily_top20, domain_id, score_date)
+    task = broker_delay(score_stage1_task, domain_id, score_date)
 
     return {
         "success": True,
-        "message": f"Top20 generation triggered for domain {domain.name}",
+        "message": f"Stage 1 scoring triggered for domain {domain.name}",
         "domain_id": domain_id,
         "domain_name": domain.name,
         "date": score_date,
@@ -219,14 +223,24 @@ async def trigger_top20_generation_alias(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Alias for :func:`trigger_top20_generation` under the intuitive path."""
-    return await trigger_top20_generation(
-        request=request,
-        domain_id=domain_id,
-        date=date,
-        db=db,
-        current_user=current_user,
-    )
+    """Alias for Top20 generation under the intuitive path."""
+    domain = await require_domain_owner(domain_id, db, current_user)
+
+    from datetime import datetime
+
+    score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+
+    task = broker_delay(generate_daily_top20, domain_id, score_date)
+
+    return {
+        "success": True,
+        "message": f"Top20 generation triggered for domain {domain.name}",
+        "domain_id": domain_id,
+        "domain_name": domain.name,
+        "date": score_date,
+        "task_id": task.id,
+        "estimated_time_seconds": 30,
+    }
 
 
 @router.get("/scores/{domain_id}")
@@ -257,7 +271,8 @@ async def list_domain_scores(
 
     query = select(Article).where(
         Article.domain_id == domain_id,
-        Article.final_rank_score.is_not(None)
+        Article.final_rank_score.is_not(None),
+        Article.hidden_by_feedback.is_not(True),
     ).order_by(Article.final_rank_score.desc())
 
     if date:
@@ -564,7 +579,8 @@ async def list_unscored_articles(
     query = select(Article).where(
         Article.domain_id == domain_id,
         Article.processing_status == "fetched",
-        Article.final_rank_score.is_(None)
+        Article.final_rank_score.is_(None),
+        Article.hidden_by_feedback.is_not(True),
     ).order_by(Article.published_at.desc())
 
     # Get total count

@@ -177,7 +177,7 @@ _ensure_stub_modules()
 # ---------------------------------------------------------------------------
 _app_import_error: Exception | None = None
 try:
-    from app.core.auth import get_current_user  # noqa: E402
+    from app.core.auth import get_current_user, require_admin  # noqa: E402
     from app.db.base import get_db  # noqa: E402
     from app.main import app  # noqa: E402
     from app.models.article import Article  # noqa: E402
@@ -344,14 +344,24 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
             await db_session.flush()
         return user
 
+    async def _override_require_admin() -> str:
+        """Admin-class routers are protected by ``require_admin``; bypass it."""
+        user = await _override_current_user()
+        return str(user.id)
+
     app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_current_user] = _override_current_user
+    app.dependency_overrides[require_admin] = _override_require_admin
     try:
         async with AsyncClient(app=app, base_url="http://test") as ac:
             yield ac
     finally:
         app.dependency_overrides.pop(get_db, None)
         app.dependency_overrides.pop(get_current_user, None)
+        # require_admin must be popped too: `app` is a module-level singleton,
+        # so a leaked override would keep admin access open for every later
+        # test in the whole pytest session.
+        app.dependency_overrides.pop(require_admin, None)
 
 
 # ---------------------------------------------------------------------------
@@ -651,16 +661,12 @@ class TestAdminTaskTriggers:
 
         mock_task = MagicMock()
         mock_task.id = "b7-single-task-id"
-        # Patch the symbol the in-function import resolves to. Using
-        # sys.modules patching via patch.dict keeps the import machinery
-        # happy while substituting the undefined name.
-        fake_module = MagicMock()
-        fake_module.fetch_from_source = MagicMock()
-        fake_module.fetch_from_source.delay.return_value = mock_task
-        with patch.dict(
-            "sys.modules",
-            {"app.tasks.fetch_tasks": fake_module},
-        ):
+        # The admin router dispatches ``fetch_source_task`` (it used to import
+        # a non-existent ``fetch_from_source`` name, which made this endpoint
+        # 500). The router binds the symbol at import time, so patch the
+        # router's reference rather than the source module.
+        with patch("app.api.routers.admin.fetch_source_task") as mock_fetch:
+            mock_fetch.delay.return_value = mock_task
             resp = await client.post(
                 f"{ADMIN_BASE}/tasks/fetch",
                 params={"domain_id": domain.id, "source_id": source.id},

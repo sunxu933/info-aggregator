@@ -19,7 +19,7 @@ from fastapi import FastAPI, status
 from fastapi.exceptions import RequestValidationError
 from httpx import AsyncClient
 
-from app.api.main import app, validation_exception_handler, general_exception_handler
+from app.api.main import app, general_exception_handler, validation_exception_handler
 
 
 @pytest.mark.unit
