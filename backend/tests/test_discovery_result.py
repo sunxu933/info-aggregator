@@ -427,16 +427,20 @@ class TestSourceDiscovererDiscover:
     """Tests for SourceDiscoverer.discover method."""
 
     async def test_discover_with_default_strategies(self) -> None:
-        """Test discover uses DEFAULT_STRATEGIES when none specified."""
+        """Test discover uses DEFAULT_STRATEGIES when none specified.
+
+        "rss_directory" and "seed" are frozen (zero production output) and
+        therefore not part of the default run any more.
+        """
         discoverer = _make_discoverer_with_mock_strategies()
         discoverer._seed_strategy.discover = AsyncMock(return_value=[])
         discoverer._link_strategy.discover = AsyncMock(return_value=[])
         discoverer._rss_strategy.discover = AsyncMock(return_value=[])
 
         await discoverer.discover()
-        discoverer._seed_strategy.discover.assert_called_once()
         discoverer._link_strategy.discover.assert_called_once()
-        discoverer._rss_strategy.discover.assert_called_once()
+        discoverer._seed_strategy.discover.assert_not_called()
+        discoverer._rss_strategy.discover.assert_not_called()
 
     async def test_discover_with_specified_strategies(self) -> None:
         """Test discover only runs specified strategies."""

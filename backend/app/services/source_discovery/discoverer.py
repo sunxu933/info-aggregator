@@ -153,8 +153,18 @@ class SourceDiscoverer:
     handles deduplication, and promotes qualified sources to active status.
     """
 
-    # Default strategies to use
-    DEFAULT_STRATEGIES = ["seed", "link_diffusion", "rss_directory", "search_supplement"]
+    # Default strategies to use.
+    #
+    # "rss_directory" and "seed" are FROZEN (2026-10-28): they have never
+    # produced a single discovery row in production (source_discoveries
+    # only ever contains link_diffusion / web_crawl / search_supplement /
+    # manual), while their implementations cost ~1000 lines of maintenance.
+    # The code is kept and can still be run explicitly
+    # (discover(strategies=["rss_directory"])); it is simply no longer part
+    # of the default run. Put a name back here to re-enable it.
+    DEFAULT_STRATEGIES = ["link_diffusion", "search_supplement"]
+    # Frozen strategies, kept for explicit invocation only.
+    FROZEN_STRATEGIES = ["rss_directory", "seed"]
 
     # Confidence thresholds
     MIN_CONFIDENCE = 0.3

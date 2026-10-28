@@ -501,16 +501,38 @@ class TestSourceDiscovererDiscover:
     """Tests for SourceDiscoverer.discover method."""
 
     async def test_discover_with_default_strategies(self) -> None:
-        """Test discover uses DEFAULT_STRATEGIES when none specified."""
+        """Test discover uses DEFAULT_STRATEGIES when none specified.
+
+        "rss_directory" and "seed" are frozen (they never produced a single
+        discovery row in production), so they are no longer part of the
+        default run.
+        """
         discoverer = _make_discoverer_with_mock_strategies()
         discoverer._seed_strategy.discover = AsyncMock(return_value=[])
         discoverer._link_strategy.discover = AsyncMock(return_value=[])
         discoverer._rss_strategy.discover = AsyncMock(return_value=[])
 
         await discoverer.discover()
-        discoverer._seed_strategy.discover.assert_called_once()
         discoverer._link_strategy.discover.assert_called_once()
-        discoverer._rss_strategy.discover.assert_called_once()
+        discoverer._seed_strategy.discover.assert_not_called()
+        discoverer._rss_strategy.discover.assert_not_called()
+
+    async def test_discover_frozen_strategies_still_invokable(self) -> None:
+        """Frozen strategies keep working when named explicitly."""
+        discoverer = _make_discoverer_with_mock_strategies()
+        discoverer._seed_strategy.discover = AsyncMock(return_value=[])
+        discoverer._rss_strategy.discover = AsyncMock(return_value=[])
+
+        await discoverer.discover(strategies=["seed"])
+        discoverer._seed_strategy.discover.assert_called_once()
+        discoverer._link_strategy.discover.assert_not_called()
+        discoverer._rss_strategy.discover.assert_not_called()
+
+    async def test_default_strategies_exclude_frozen(self) -> None:
+        """The frozen strategies are not part of the default schedule."""
+        assert "seed" not in SourceDiscoverer.DEFAULT_STRATEGIES
+        assert "rss_directory" not in SourceDiscoverer.DEFAULT_STRATEGIES
+        assert set(SourceDiscoverer.FROZEN_STRATEGIES) == {"seed", "rss_directory"}
 
     async def test_discover_with_specified_strategies(self) -> None:
         """Test discover only runs specified strategies."""
