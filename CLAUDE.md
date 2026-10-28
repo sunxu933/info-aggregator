@@ -391,13 +391,22 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
 - ~~**应用栈没有守护**~~ **已修(S6, 2026-10-28)**:历史死因 = WSL 发行版空闲自毁(无活动会话时整机关停,
   Redis/docker/所有容器陪葬;过去靠一个僵尸 redis 进程偶然保活,2026-10-28 清理后暴露)。
   现由三层守护:
-  1. `scripts/watchdog.py`(`--once` 给计划任务用):体检 6379/8000/3000 + celery PID,谁死拉谁,
+  1. `scripts/watchdog.py`(`--once` 给计划任务用):体检 5433/6379/8000/3000 + celery PID,谁死拉谁,
      日志 `logs/watchdog.log`;只 start 不 kill,冷却 300s,互斥锁防双实例。
   2. 计划任务 `InfoAggregatorWatchdog`(每 5 分钟)+ `InfoAggregatorWatchdogLogon`(登录时),
      注册脚本 `scripts/register_watchdog_tasks.py`(幂等,`schtasks /Delete` 卸载)。
-  3. WSL `/etc/wsl.conf` 加了 `[boot] command = /bin/sleep infinity` 常驻保活,阻止发行版空闲自毁。
+  3. WSL 侧用**常驻 `wsl.exe -d Ubuntu -e sleep infinity` 客户端会话**保活 ——
+     WSL 3.x 只按 **Windows 侧客户端数** 判空闲,发行版内的进程(`[boot] command`
+     的 `sleep infinity`)实测**无效**,发行版仍会整个 Stopped。
   长期停机需先 `schtasks /Change /TN InfoAggregatorWatchdog /DISABLE`(stop_all.py 结尾有同样提示);
   坏死的旧开机任务 `InfoAgg-All`(VBS 里 WSL 路径乱码 + 指向已删除的 start-all.sh)已禁用。
+  **PostgreSQL 也归看门狗管**:它是整个栈的根基,历史上每天被干净地
+  `shutdown immediate` 一次(见 `F:\Program Files\PostgreSQL\16\data\log\*.log`)
+  而无人拉起;看门狗现在检查 5433 并 `Start-Service`,
+  服务本身也配了失败恢复(`sc failure ... actions= restart/60000/restart/60000/restart/300000`)。
+  **celery 重复实例防护**:`_celery_guard` 改为全量进程清点(父子合并、按创建时间排序、
+  保留最新杀重复)—— 此前 PID 文件机制会累积出 5 个 beat,同一定时任务被触发 5 次
+  (等于重复抓取 + 重复 LLM 计费)。
 - `backend/tests/e2e/test_b1.py`、`test_b4.py`、`test_b7.py` 各自抄了一份
   engine/session/client 夹具(~408 行重复),且 b1 与 b4 有 5 个同名同实现的测试。
   夹具上提需要按 scope 分叉(b4 要 function 级、b1/b7 要 session 级),留作后续。
@@ -421,4 +430,16 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
   - 顺带修了 `ScoreAggregator` 的 `or` 假值 bug:`a or b` 让真实的 `0.0` 分数被
     静默升级成 0.5 默认值(阶段一/阶段二都受影响),改为「取第一个非 None」。
   详见 `docs/CAPABILITY-MATRIX.md` §2.1.1。
+- ~~**死列清理(S2)**~~ **已做,但只删了能被证明无人用的 5 列**(迁移 `d2e3f4a5b6c7`):
+  `fetch_tasks.backoff_seconds`、`scoring_feedback.corrected_timeliness_score` /
+  `corrected_importance_score` / `corrected_citation_score` / `is_incorporated`。
+  机械重算的完整分档见 `docs/CAPABILITY-MATRIX.md` §2.1.2:
+  **档 B = 120 个列被 schema/router/service/task 引用**(如 `articles.p2_reference_count`、
+  `sources.update_frequency`),删它们要连带改线格式 → 留给下一轮;
+  `source_links` 整表 0 行(`link_analyzer` 零调用)但 `target_url` 是 NOT NULL 核心列
+  → 整表列入下一轮,没在这轮拆。
+- **S1 已做**:`rss_directory` 与 `seed` 两个发现策略**冻结**(移出 `DEFAULT_STRATEGIES`,
+  代码保留、显式调用仍可跑)。证据:生产库 `source_discoveries.discovery_method` 只有
+  `link_diffusion`(5101)/`web_crawl`(1689)/`search_supplement`(258)/`manual`(3),
+  这两个从未产出过一行。
 

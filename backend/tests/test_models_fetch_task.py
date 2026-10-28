@@ -137,16 +137,15 @@ class TestFetchTaskRetry:
         await db_session.commit()
         await db_session.refresh(task)
 
-        task.record_retry(backoff_seconds=30)
+        task.record_retry()
         await db_session.commit()
         await db_session.refresh(task)
 
         assert task.retry_count == 2
         assert task.status == "pending"
-        assert task.backoff_seconds == 30
 
     async def test_record_retry_without_backoff(self, db_session: AsyncSession, source_with_domain) -> None:
-        """Test record_retry without backoff_seconds."""
+        """Test record_retry on a task that never retried."""
         task = FetchTask(
             source_id=source_with_domain.id,
             status="failed",
@@ -162,7 +161,6 @@ class TestFetchTaskRetry:
         await db_session.refresh(task)
 
         assert task.retry_count == 1
-        assert task.backoff_seconds is None
         assert task.status == "pending"
 
 
@@ -429,6 +427,5 @@ class TestFetchTaskDefaults:
         assert task.retry_count == 0
         assert task.max_retries == 3
         assert task.error_message is None
-        assert task.backoff_seconds is None
         assert task.extra_metadata is None
         assert task.result_summary is None

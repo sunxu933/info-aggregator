@@ -4,7 +4,6 @@ Tests for ScoringFeedback and Domain models.
 Covers score error calculations, confidence checks, incorporation marking,
 keyword management, and status checks.
 """
-from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -229,32 +228,6 @@ class TestScoringFeedbackConfidence:
 
 
 @pytest.mark.unit
-class TestScoringFeedbackIncorporation:
-    """Test ScoringFeedback incorporation marking."""
-
-    async def test_mark_incorporated(
-        self, db_session: AsyncSession, article_with_source
-    ) -> None:
-        """Test mark_incorporated sets is_incorporated and updates_at."""
-        feedback = ScoringFeedback(
-            article_id=article_with_source.id,
-            phase="p1",
-            is_incorporated=False,
-        )
-        db_session.add(feedback)
-        await db_session.commit()
-        await db_session.refresh(feedback)
-
-        datetime.now(UTC).replace(tzinfo=None)
-        feedback.mark_incorporated()
-        await db_session.commit()
-        await db_session.refresh(feedback)
-
-        assert feedback.is_incorporated is True
-        assert feedback.updated_at is not None
-
-
-@pytest.mark.unit
 class TestScoringFeedbackScoreCorrections:
     """Test ScoringFeedback get_score_corrections method."""
 
@@ -268,11 +241,8 @@ class TestScoringFeedbackScoreCorrections:
             auto_relevance_score=0.8,
             corrected_relevance_score=0.6,
             auto_timeliness_score=0.7,
-            corrected_timeliness_score=0.7,
             auto_importance_score=0.9,
-            corrected_importance_score=0.5,
             auto_citation_score=0.4,
-            corrected_citation_score=0.3,
             auto_final_score=0.75,
             corrected_final_score=0.55,
         )
@@ -282,16 +252,10 @@ class TestScoringFeedbackScoreCorrections:
 
         corrections = feedback.get_score_corrections()
 
-        assert "relevance" in corrections
-        assert "timeliness" in corrections
-        assert "importance" in corrections
-        assert "citation" in corrections
-        assert "final" in corrections
+        # Only the dimensions a human can correct are listed.
+        assert set(corrections) == {"relevance", "final"}
 
         assert corrections["relevance"] == (0.8, 0.6)
-        assert corrections["timeliness"] == (0.7, 0.7)
-        assert corrections["importance"] == (0.9, 0.5)
-        assert corrections["citation"] == (0.4, 0.3)
         assert corrections["final"] == (0.75, 0.55)
 
     async def test_get_score_corrections_with_nones(
@@ -351,7 +315,6 @@ class TestScoringFeedbackDefaults:
 
         assert feedback.feedback_type == "correction"
         assert feedback.confidence == 0.8
-        assert feedback.is_incorporated is False
         assert feedback.weight == 1.0
         assert feedback.notes is None
         assert feedback.tags is None

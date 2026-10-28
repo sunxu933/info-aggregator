@@ -86,6 +86,8 @@ REDIS_PORT = 6379
 REDIS_UNIT = "redis-server"  # WSL 内 systemd 托管的 Redis 单元
 KEEPER_MARK = "sleep infinity"  # 常驻 wsl.exe 会话的命令行标记
 CELERY_READY_SECONDS = 60  # 拉起 celery 后等待进程出现的上限
+PG_PORT = 5433
+PG_SERVICE = "postgresql-x64-16"  # Windows 原生 PostgreSQL 服务
 
 # (名字, 端口, 拉起脚本, 端口就绪等待秒数); 顺序即启动顺序,
 # Redis 在 check_redis() 里单独处理。uvicorn 在高负载下冷启动要 2-3 分钟,
@@ -168,6 +170,10 @@ def acquire_lock() -> bool:
                 return False
             # The holder died without releasing (killed watchdog): stale lock.
             log(f"lock: stale lock from dead PID {holder}, taking over")
+        elif age < LOCK_STALE_SECONDS:
+            # The PID could not be parsed, but the file is fresh -- treat it
+            # as held by a running instance rather than stomping on it.
+            return False
     try:
         LOCK_FILE.write_text(str(me), encoding="utf-8")
     except OSError:
@@ -246,8 +252,8 @@ def restart_if_due(
         return
     state[name] = {"t": now}
     save_state(state)
-    if launcher == "__keeper__":
-        return  # the caller performs the actual spawn
+    if launcher in {"__keeper__", "__service__"}:
+        return  # the caller performs the actual start
     log(f"{name}: DOWN -> launching {launcher}")
     run_launcher(name, launcher)
 
@@ -426,6 +432,39 @@ def check_celery_roles(
     return ok
 
 
+def check_postgres(state: dict[str, dict[str, float]], now: float) -> bool:
+    """Make sure the Windows PostgreSQL service is up.
+
+    PostgreSQL is the root of the stack: with it down, every API request,
+    every task and every test fails. The service is configured as
+    "Automatic" (start on boot) but nothing restarted it after it was
+    stopped -- the daily log files show a clean "shutdown immediate" every
+    night, so the service has to be checked like everything else.
+    """
+    if tcp_up(PG_PORT):
+        log("postgres: OK (port 5433)")
+        return True
+    log("postgres: DOWN (port 5433) -> starting the Windows service")
+    restart_if_due("postgres", "__service__", state, now)
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             f"Start-Service -Name '{PG_SERVICE}'"],
+            capture_output=True, text=True, timeout=120,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        if result.returncode != 0:
+            err = (result.stderr or "").strip().splitlines()
+            log(f"postgres: Start-Service failed: {err[-1] if err else '?'}")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"postgres: Start-Service raised: {exc!r}")
+    if wait_for_port(PG_PORT, 60):
+        log("postgres: recovered")
+        return True
+    log("postgres: still down after start attempt")
+    return False
+
+
 def run_once() -> bool:
     """One check-and-heal pass. Returns True when everything is up."""
     log("=== watchdog pass start ===")
@@ -445,6 +484,11 @@ def run_once() -> bool:
     # Redis probe below would boot a fresh VM and then lose it again when the
     # short-lived wsl.exe probe session exits.
     check_keeper(state, now, rows)
+
+    # PostgreSQL first: without it the API, the workers and the tasks all
+    # fail with connection errors, and the rest of the healing is pointless.
+    if not check_postgres(state, now):
+        all_ok = False
 
     if not check_redis():
         all_ok = False  # consumers can still start, but report honestly

@@ -37,7 +37,6 @@ class FetchTask(Base, IntegerIDMixin, TimestampMixin):
         error_message: Error message if task failed
         retry_count: Number of retry attempts
         max_retries: Maximum allowed retries
-        backoff_seconds: Backoff delay before retry
         metadata: Additional task metadata as JSON
         result_summary: Summary of task results as JSON
 
@@ -108,7 +107,9 @@ class FetchTask(Base, IntegerIDMixin, TimestampMixin):
         nullable=False,
         default=3,
     )
-    backoff_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # ``backoff_seconds`` was removed on 2026-10-28: the retry delay is
+    # fixed in the worker, the column was never written (0 non-NULL rows)
+    # and nothing outside the ORM mapping ever read it.
 
     # Metadata (attribute renamed from `metadata` to avoid SQLAlchemy reserved name)
     extra_metadata: Mapped[dict[str, Any] | None] = mapped_column(
@@ -204,13 +205,13 @@ class FetchTask(Base, IntegerIDMixin, TimestampMixin):
         self.error_message = error_message
         self.status = "completed" if success else "failed"
 
-    def record_retry(self, backoff_seconds: int | None = None) -> None:
+    def record_retry(self) -> None:
         """
         Record a retry attempt.
 
-        Args:
-            backoff_seconds: Optional backoff delay before next retry
+        The ``backoff_seconds`` argument was removed on 2026-10-28 together
+        with the column of the same name: the retry delay is fixed in the
+        worker, so the value was stored but never read.
         """
         self.retry_count += 1
-        self.backoff_seconds = backoff_seconds
         self.status = "pending"

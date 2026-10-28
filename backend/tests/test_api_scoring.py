@@ -762,7 +762,6 @@ async def test_get_article_feedback(db_session: AsyncSession, client: AsyncClien
         ScoringFeedback(
             article_id=article.id,
             corrected_relevance_score=0.8,
-            corrected_timeliness_score=0.7,
             corrected_final_score=0.75,
             feedback_type="correction",
             phase="p1",
@@ -770,7 +769,6 @@ async def test_get_article_feedback(db_session: AsyncSession, client: AsyncClien
         ScoringFeedback(
             article_id=article.id,
             corrected_relevance_score=0.7,
-            corrected_timeliness_score=0.8,
             corrected_final_score=0.80,
             feedback_type="correction",
             phase="p1",
@@ -851,7 +849,6 @@ async def test_get_user_feedback(db_session: AsyncSession, client: AsyncClient):
         article_id=article1.id,
         user_id=test_user_id,
         corrected_relevance_score=0.9,
-        corrected_timeliness_score=0.9,
         corrected_final_score=0.85,
         feedback_type="correction",
         phase="p1",
@@ -860,7 +857,6 @@ async def test_get_user_feedback(db_session: AsyncSession, client: AsyncClient):
         article_id=article2.id,
         user_id=test_user_id,
         corrected_relevance_score=0.8,
-        corrected_timeliness_score=0.8,
         corrected_final_score=0.80,
         feedback_type="correction",
         phase="p1",
@@ -907,7 +903,6 @@ async def test_get_feedback_stats_by_date(db_session: AsyncSession, client: Asyn
     feedback = ScoringFeedback(
         article_id=article.id,
         corrected_relevance_score=0.85,
-        corrected_timeliness_score=0.75,
         corrected_final_score=0.80,
         feedback_type="correction",
         phase="p1",

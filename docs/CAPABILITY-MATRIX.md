@@ -266,6 +266,43 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 (0.0 是 falsy)被静默升级成 0.5 默认值,阶段一/阶段二都受影响。
 改为「取第一个非 None」,并补了 0.0 回归测试。
 
+### 2.1.2 死列的机械重算(S2,2026-10-28)
+
+方法:`scripts/_split_dead_columns.py` 对**每个 public 表的每一列**做两件事 ——
+(1) 在全仓统计该列名的出现位置,(2) 查生产表的非空行数。判据:
+
+- **档 A(可删)**:列名只出现在 ORM 映射 / 测试夹具 / 历史迁移里,
+  **schema、router、service、task、前端一处都没有**,且生产表无值;
+- **档 B(需 API 联动)**:被 schema(线格式)/router/service/task 引用,
+  删它会改变行为而不只是改表结构。
+
+结果:档 A = **8** 列,档 B = **120** 列,泛用名(notes/tags/language/metadata 等,
+名字匹配无法证明归属)= 72 列未分类。
+
+**已删(档 A,迁移 `d2e3f4a5b6c7`)**:
+
+| 列 | 非空行 | 为什么安全 |
+|---|---|---|
+| `fetch_tasks.backoff_seconds` | 0 | 重试延迟写死在 worker 里;`record_retry()` 的同名参数一并删除 |
+| `scoring_feedback.corrected_timeliness_score` | 0 | 反馈 API 只收集相关性 + 总分 |
+| `scoring_feedback.corrected_importance_score` | 0 | 同上 |
+| `scoring_feedback.corrected_citation_score` | 0 | 同上 |
+| `scoring_feedback.is_incorporated` | 3 | 只有 `mark_incorporated()` 写它,而该方法**零调用** |
+
+**没删,留到下一轮**:
+
+| 列 | 为什么不在这轮删 |
+|---|---|
+| `source_links.target_url` / `link_text` / `is_internal` | 整表 0 行(`link_analyzer` 零调用),但 `target_url` 是该表 NOT NULL 的语义核心列,删 3 列只会让表更残缺 → **整表列入下一轮决策** |
+| `articles.p2_reference_count` / `p2_reference_quality` | 恒 NULL,但 `schemas/article.py` 暴露、`quality.py` 读取 → 删要连带改线格式 |
+| `articles.duplicate_of` | 恒 NULL,但 `article_storage.py` 会写、`content.py` 会读 |
+| `sources.update_frequency` / `update_frequency_confidence` | 恒 NULL,但 `frequency_evaluator.py` 会写 → 属「接线还是废弃」(S4) |
+| `sources.originality_confidence` / `impact_confidence` | 恒 NULL,对应评估器同上 |
+| 其余档 B 列(共 120) | 需要一次「API 联动 + 前端回归」才能动 |
+
+> 这就是"诚实拆分":**只删能被证明无人用的**,其余逐条给出理由,
+> 而不是把 120 个列一次性砍掉再让前端报错。
+
 ### 2.2 git 考古:40/129 个生产模块自 2026-06-23 起从未被提交触碰 **[G]**
 
 其中与上面"零产出"名单高度重合:
@@ -346,7 +383,7 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 |---|---|---|---|---|
 | S0(已完成) | 修复 + 瘦身 | 3484 测试 + 12 项验收 + **影子差分(3×3 重复实验)** | 我 + 测试套件 | `git revert babd2a7` |
 | S1 | `rss_directory` / `seed_strategy` 冻结:移出 `DEFAULT_STRATEGIES`,保留代码不测 | `select discovery_method,count(*) from source_discoveries` 增量对比 | 我 + 7 天遥测 | 改回 `DEFAULT_STRATEGIES` 一行 |
-| S2 | 删 32 个死列(一次 Alembic 迁移) | `alembic upgrade head` + `alembic downgrade -1` | 我 + 真库回滚演练 | `alembic downgrade -1` |
+| S2 | ~~删 32 个死列(一次 Alembic 迁移)~~ **重算后只删 5 个(2026-10-28)**:机械扫描全部列,档 A(生产零引用+零值)= 8,删 5 个;`source_links` 整表 + 120 个档 B 列(API 暴露/评估器写)转入下一轮 | `alembic upgrade head` + `alembic downgrade -1`(影子库演练通过) | 我 + 真库回滚演练 | `alembic downgrade -1`(已验证) |
 | S3 | 端点收敛:80 → ~40(合并同义端点,如 `/quality/score/{stage1,top20}` → 1 个带 `stage` 参数) | OpenAPI diff + 前端逐页回归 | 我 + **你**(控制台手点) | 保留旧端点一个版本做别名 |
 | S4 | 反馈闭环探针 + 决策:接线 or 废弃 | 端到端探针:提交反馈 → 隐藏 → 聚合重算 → Top20 变化 | 我 + **你** | — |
 | S5 | 语义分组数据化(PropTech → 通用) | 新增第二个非地产领域,对比迁移前后该领域 Top20 | 我 + **你** | 领域配置回滚 |

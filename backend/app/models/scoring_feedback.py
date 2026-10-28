@@ -3,12 +3,10 @@ ScoringFeedback model for human feedback on article quality scoring.
 
 Tracks human evaluations of automated scoring to improve algorithm accuracy.
 """
-from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import (
     JSON,
-    Boolean,
     Float,
     ForeignKey,
     Index,
@@ -89,9 +87,10 @@ class ScoringFeedback(Base, IntegerIDMixin, TimestampMixin):
 
     # Corrected scores (human-provided)
     corrected_relevance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
-    corrected_timeliness_score: Mapped[float | None] = mapped_column(Float, nullable=True)
-    corrected_importance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
-    corrected_citation_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # ``corrected_timeliness_score`` / ``corrected_importance_score`` /
+    # ``corrected_citation_score`` were removed on 2026-10-28: the feedback
+    # API only collects relevance and a final score, so those three columns
+    # were never written (0 non-NULL rows) and read by nobody.
     corrected_final_score: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     # Original automated scores (for comparison)
@@ -112,7 +111,9 @@ class ScoringFeedback(Base, IntegerIDMixin, TimestampMixin):
         JSON,
         nullable=True,
     )
-    is_incorporated: Mapped[bool] = mapped_column(Boolean, default=False)
+    # ``is_incorporated`` was removed on 2026-10-28 together with
+    # ``mark_incorporated()``: nothing ever called that method, so the flag
+    # was never set and never read.
     weight: Mapped[float] = mapped_column(
         Float,
         nullable=False,
@@ -134,7 +135,6 @@ class ScoringFeedback(Base, IntegerIDMixin, TimestampMixin):
         Index("ix_scoring_feedback_article_id", "article_id"),
         Index("ix_scoring_feedback_user_id", "user_id"),
         Index("ix_scoring_feedback_phase", "phase"),
-        Index("ix_scoring_feedback_is_incorporated", "is_incorporated"),
         # One feedback row per user per article; repeated submissions update
         # the existing row instead of stacking duplicates.
         UniqueConstraint(
@@ -181,22 +181,19 @@ class ScoringFeedback(Base, IntegerIDMixin, TimestampMixin):
         """
         return self.confidence >= threshold
 
-    def mark_incorporated(self) -> None:
-        """Mark feedback as incorporated into training model."""
-        self.is_incorporated = True
-        self.updated_at = datetime.now(UTC).replace(tzinfo=None)
-
     def get_score_corrections(self) -> dict[str, tuple[float | None, float | None]]:
         """
         Get all score corrections as a dictionary.
+
+        Only the dimensions that can actually be corrected by a human are
+        listed: the feedback API collects a relevance score and a final
+        score. The timeliness / importance / citation corrections were
+        removed on 2026-10-28 together with their columns.
 
         Returns:
             Dictionary mapping score names to (auto, corrected) tuples
         """
         return {
             "relevance": (self.auto_relevance_score, self.corrected_relevance_score),
-            "timeliness": (self.auto_timeliness_score, self.corrected_timeliness_score),
-            "importance": (self.auto_importance_score, self.corrected_importance_score),
-            "citation": (self.auto_citation_score, self.corrected_citation_score),
             "final": (self.auto_final_score, self.corrected_final_score),
         }
