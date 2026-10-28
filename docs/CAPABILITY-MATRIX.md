@@ -204,6 +204,40 @@ p2_raw = 0.25*depth + 0.25*uniqueness + 0.25*relevance_s2
 | 4 层去重 | `deduplicator/` | 修复前拦下 **0** 篇 | **曾从未生效** **[D]** |
 | LLM 阶段二相关性分 | `aggregator.py` 权重 0.25 | **无对应列** | **不可审计** **[D]** |
 
+### 2.1.1 「每日 Top20」在数据层没有日期维度 —— 三处语义漂移
+
+**实测证据**(活库):
+
+```
+articles.is_top20 = TRUE 的文章:195 篇,分布在 4 个 domain
+domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
+         created_at 跨 2026-07-27 → 2026-10-27
+(domain_id, daily_rank) 出现重复的组合:46 个
+```
+
+**根因链**:
+
+| # | 事实 | 位置 |
+|---|---|---|
+| 1 | `articles` 表**没有** `score_date` / `top20_date` 列 —— 「当日」只能用 `fetched_at` 近似 | `models/article.py` |
+| 2 | 任务清除旧标记的范围是 `fetched_at` 落在当天的文章,**不是**"上一次标记的全部" → 跨天**叠加**而非替换 | `scoring_tasks.py:1296-1307` |
+| 3 | `daily_rank` 是**只写列** —— 全仓无任何读取点 | `grep Article.daily_rank` 零命中 |
+| 4 | `list_articles(is_top20=...)` 过滤的是 `final_rank_percentile BETWEEN 95 AND 100`,**与 `is_top20` 列无关**;而且**参数的值根本没被使用** —— 只有 `if is_top20 is not None:` 的判断,`is_top20=false` 会加上**完全相同**的 percentile 过滤 | `api/routers/articles.py:158-164` |
+| 5 | `/articles/top20/{domain_id}` 完全**不读** `is_top20`/`daily_rank`,而是现算 `ORDER BY final_rank_score DESC LIMIT 20` | `api/routers/articles.py:329-343` |
+
+**后果**:
+
+- 后台统计里的「Top20 篇数」是**累计值**(195),不是当期值(4×20=80)。
+- `content.py` 的 `is_top20` 过滤会返回 domain 9 的 **84 篇**,而不是 20 篇。
+- **`list_articles(is_top20=false)` 会返回和 `is_top20=true` 完全一样的行** ——
+  参数值被丢弃,只剩 `is not None` 的分支判断。
+- **用户看到的「Top20」与任务算出的「当日 Top20」不是同一个东西** —— 二者只在日期过滤恰好命中时一致。
+- 同一个参数名 `is_top20` 在 `articles.py` 与 `content.py` 两个端点里**含义不同**
+  (`articles.py` = percentile ≥ 95;`content.py` = 真的读列)。
+
+> 这一条正是「按文件组织」掩盖问题的典型:任务、API、统计三处各自正确,
+> 合起来「每日 Top20」这个能力在数据层是破的。ADR-001 的能力层收敛能顺带解决它。
+
 ### 2.2 git 考古:40/129 个生产模块自 2026-06-23 起从未被提交触碰 **[G]**
 
 其中与上面"零产出"名单高度重合:
@@ -290,6 +324,7 @@ p2_raw = 0.25*depth + 0.25*uniqueness + 0.25*relevance_s2
 | S5 | 语义分组数据化(PropTech → 通用) | 新增第二个非地产领域,对比迁移前后该领域 Top20 | 我 + **你** | 领域配置回滚 |
 | S6 | 应用栈守护(现在会自己死) | 杀进程 → 30s 内自愈 | 我 | — |
 | S7(可选) | 补 `p2_relevance_score` 列,让 25% 权重的信号可审计 | 加列后跑一次影子差分,反推值与落库值一致 | 我 | `alembic downgrade -1` |
+| **S8(新,P1)** | **修「每日 Top20」的日期维度**:加 `score_date` 列(或统一用 `fetched_at`),清除范围改为"该 domain 全部",`daily_rank` 要么被读要么删,`is_top20` 参数语义在两个端点对齐 | 影子差分探针:连续两天跑 Top20,断言 domain 内 `is_top20` 篇数恒 = 20 且 `daily_rank` 唯一 | 我 + **你**(控制台看日报) | 加列可 `alembic downgrade -1` |
 
 ---
 
@@ -306,6 +341,8 @@ p2_raw = 0.25*depth + 0.25*uniqueness + 0.25*relevance_s2
 7. **4 个历史测试账号**残留在库里。
 8. **LLM 输出不可复现**:`temperature=0` 仍有 3/10 篇波动 → 日榜排名天生不稳定,
    且 `relevance_s2` 不落库 → 连事后归因都做不到。
+9. **「每日 Top20」无日期维度**:`is_top20` 跨天叠加(195 篇 / domain 9 累计 84 篇),
+   `daily_rank` 只写不读,`is_top20` 参数在两个端点含义不同 —— 见 §2.1.1。
 
 ---
 
