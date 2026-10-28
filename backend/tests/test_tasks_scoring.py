@@ -2142,3 +2142,93 @@ class TestFeedbackAggregation:
         assert agg.avg_relevance_score == pytest.approx(0.7)
         assert agg.total_top20 == 3
         assert agg.top20_quality_avg == pytest.approx(0.8)
+
+
+@pytest.mark.unit
+class TestSemanticGroupsArePerDomain:
+    """S5: the semantic groups must come from the domain, not from the code.
+
+    Before 2026-10-28 the scorer carried a PropTech vocabulary in code and
+    applied it to every domain, so an AI-news article was scored against
+    "smart building" / "BIM" groups.
+    """
+
+    def _config(self) -> dict:
+        """The vocabulary that used to be hardcoded in the scorer."""
+        return {
+            "tech_groups": {
+                "地产科技": ["PropTech", "房产科技", "地产科技"],
+                "智慧空间": ["智能家居", "智慧楼宇", "smart home system"],
+                "BIM与数字化": ["BIM", "数字孪生", "digital twin"],
+            },
+            "news_groups": {
+                "房产买卖": ["housing market", "home price", "mortgage rate"],
+            },
+            "off_topic_groups": {
+                "通用AI": ["ChatGPT", "GPT-4", "OpenAI", "大语言模型"],
+            },
+        }
+
+    def test_proptech_article_scores_with_its_own_groups(self) -> None:
+        """A domain WITH a configuration uses its own semantic groups."""
+        from app.tasks.scoring_tasks import _calculate_relevance
+
+        article = Article(
+            title="PropTech 智慧楼宇与 BIM 数字孪生实践",
+            excerpt="地产科技领域的智能家居方案",
+        )
+        score, confidence = _calculate_relevance(
+            article,
+            ["PropTech"],
+            {"PropTech": 1.0},
+            semantic_config=self._config(),
+        )
+        # 3 of 3 tech groups matched -> tech_score = 0.6
+        assert score > 0.5
+        assert confidence >= 0.4
+
+    def test_domain_without_config_ignores_the_vocabulary(self) -> None:
+        """A domain WITHOUT a configuration is not scored with PropTech words.
+
+        The same article that scores high in the PropTech domain must not
+        get the semantic bonus in an unrelated domain.
+        """
+        from app.tasks.scoring_tasks import _calculate_relevance
+
+        article = Article(
+            title="PropTech 智慧楼宇与 BIM 数字孪生实践",
+            excerpt="地产科技领域的智能家居方案",
+        )
+        keywords = {"AI": 1.0}
+        with_config = _calculate_relevance(
+            article, list(keywords), keywords, semantic_config=self._config()
+        )
+        without_config = _calculate_relevance(
+            article, list(keywords), keywords, semantic_config=None
+        )
+        assert with_config[0] > without_config[0]
+
+    def test_off_topic_penalty_only_applies_when_configured(self) -> None:
+        """The off-topic penalty is per-domain, not a global constant."""
+        from app.tasks.scoring_tasks import _calculate_relevance
+
+        article = Article(title="ChatGPT 大语言模型又出新版本", excerpt="LLM 进展")
+        keywords = {"AI": 1.0}
+        with_config = _calculate_relevance(
+            article, list(keywords), keywords, semantic_config=self._config()
+        )
+        without_config = _calculate_relevance(
+            article, list(keywords), keywords, semantic_config=None
+        )
+        assert with_config[0] < without_config[0]
+
+    def test_semantic_groups_helper_ignores_garbage(self) -> None:
+        """A malformed configuration must not break the scorer."""
+        from app.tasks.scoring_tasks import _semantic_groups
+
+        assert _semantic_groups(None, "tech_groups") == {}
+        assert _semantic_groups({"tech_groups": "nonsense"}, "tech_groups") == {}
+        assert _semantic_groups({"tech_groups": {"a": []}}, "tech_groups") == {}
+        assert _semantic_groups({"tech_groups": {"a": ["x"]}}, "tech_groups") == {
+            "a": ["x"]
+        }

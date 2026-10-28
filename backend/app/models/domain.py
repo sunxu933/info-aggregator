@@ -50,6 +50,26 @@ class Domain(Base, IntegerIDMixin, TimestampMixin, VectorMixin):
         nullable=True,
         default=lambda: {},
     )
+    # Per-domain semantic groups used by the stage-1 relevance scorer.
+    #
+    # Before this column existed the scorer carried the PropTech vocabulary
+    # in code and applied it to EVERY domain, so an AI-news article was
+    # scored against "smart building" / "IoT" groups it has nothing to do
+    # with. The configuration shape is:
+    #
+    #   {
+    #     "tech_groups":      {"group name": ["keyword", ...]},   # positive
+    #     "news_groups":      {"group name": ["keyword", ...]},   # pure-news
+    #     "off_topic_groups": {"category":   ["keyword", ...]}    # penalties
+    #   }
+    #
+    # A domain without a configuration simply has no semantic groups: its
+    # relevance score is then based on keywords and embeddings only.
+    semantic_config: Mapped[dict | None] = mapped_column(
+        JSONB,
+        nullable=True,
+        default=lambda: {},
+    )
     status: Mapped[str] = mapped_column(
         String(20),
         nullable=False,

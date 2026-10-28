@@ -386,7 +386,7 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 | S2 | ~~删 32 个死列(一次 Alembic 迁移)~~ **重算后只删 5 个(2026-10-28)**:机械扫描全部列,档 A(生产零引用+零值)= 8,删 5 个;`source_links` 整表 + 120 个档 B 列(API 暴露/评估器写)转入下一轮 | `alembic upgrade head` + `alembic downgrade -1`(影子库演练通过) | 我 + 真库回滚演练 | `alembic downgrade -1`(已验证) |
 | S3 | 端点收敛:80 → ~40(合并同义端点,如 `/quality/score/{stage1,top20}` → 1 个带 `stage` 参数) | OpenAPI diff + 前端逐页回归 | 我 + **你**(控制台手点) | 保留旧端点一个版本做别名 |
 | S4 | 反馈闭环探针 + 决策:接线 or 废弃 | 端到端探针:提交反馈 → 隐藏 → 聚合重算 → Top20 变化 | 我 + **你** | — |
-| S5 | 语义分组数据化(PropTech → 通用) | 新增第二个非地产领域,对比迁移前后该领域 Top20 | 我 + **你** | 领域配置回滚 |
+| S5 | ~~语义分组数据化(PropTech → 通用)~~ **已完成(2026-10-28)**:新增 `domains.semantic_config`(JSONB,迁移 `e3f4a5b6c7d8`),两个地产 domain 回填原词表,其余 domain 不再被套用 PropTech 词表 | 等价性探针:PropTech domain `changed=0 / max\|delta\|=0.0000`(行为完全等价),其余 domain 变化 ≤0.045(即修复本身) | 我 | `alembic downgrade -1`(已在影子库演练) |
 | S6 | ~~应用栈守护(现在会自己死)~~ **已完成(2026-10-28)**:`scripts/watchdog.py` + 两个计划任务(每 5 min / 登录)+ WSL boot 保活 | 杀进程 → 30s 内自愈(实测:backend/beat ≤60s in-run;Redis systemctl 冷启 ~15s;WSL 空闲自毁是历史死因根因) | 我 | `schtasks /Delete` + 删 wsl.conf boot 行 |
 | S7(可选) | ~~补 `p2_relevance_score` 列~~ **已完成(2026-10-28)**:与 S8 同一迁移 `c1d2e3f4a5b6`;stage2 落库 + API 暴露 | 列存在 + stage2 写入 + `ArticleResponse.p2_relevance_score` 可读 | 我 | `alembic downgrade -1` |
 | **S8(新,P1)** | ~~修「每日 Top20」的日期维度~~ **已完成(2026-10-28)**:`articles.score_date` 列 + 清除范围改为"该 domain 全部" + 评选按 `score_date` + 两个端点都读 `is_top20` 标记 | 连续两天跑 Top20,断言 domain 内 `is_top20` 篇数 = 当日篇数且 `daily_rank` 唯一(单元测试 `test_generate_top20_does_not_accumulate_across_days`);真库实测 195 篇 → 62 篇、重复 (domain,score_date,daily_rank) = 0 | 我 + **你**(控制台看日报) | `alembic downgrade -1`(已在影子库演练) |
@@ -395,9 +395,14 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 
 ## 7. 仍未解决的结构性问题
 
-1. **相关性算法硬编码 8 组 PropTech 语义词**(`app/tasks/scoring_tasks.py`),对所有领域生效
-   → 平台还不是通用平台。**这是剩下最有价值的一步**。
+1. ~~**相关性算法硬编码 8 组 PropTech 语义词**,对所有领域生效 → 平台还不是通用平台。~~
+   **已修(S5, 2026-10-28)**:语义分组搬进 `domains.semantic_config`
+   (`tech_groups` / `news_groups` / `off_topic_groups`),两个地产 domain 回填原词表
+   (等价性探针:changed=0、max|delta|=0.0000),其余 domain 不再套用地产词表。
+   **剩下的一步**:给非地产 domain 也各配一份语义分组(目前只有"不污染",没有"专属词表")。
 2. **`source_links` 恒空 / `update_frequency` 恒 NULL** —— 两个"接线还是废弃"的决策项。
+   `source_links` 整表 0 行(`link_analyzer` 零调用),其 `target_url` 是 NOT NULL 核心列,
+   本轮没拆(见 §2.1.2)。
 3. ~~**应用栈无守护**,本轮已自行倒下 3 次(Redis 在 WSL 里)。~~ **已修(S6)**:看门狗 + 计划任务 +
    WSL boot 保活三层;根因 = WSL 发行版空闲自毁,过去由一个僵尸 redis 进程偶然保活。
 4. **测试跑在 SQLite**:pgvector 检索、JSONB 运算符、UUID 外键、Celery 序列化均无覆盖。

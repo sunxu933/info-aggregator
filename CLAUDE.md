@@ -380,9 +380,12 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
 ### 已知遗留
 
 - `mypy app/` 仍有约 370 个历史报错(strict 配置),多为缺返回类型注解。
-- **相关性算法里硬编码了 8 组 PropTech 语义词**(`app/tasks/scoring_tasks.py`),
-  但它对**所有领域**生效 —— 平台还不是真正通用的。这是下一阶段最该做的一件事:
-  把语义分组搬进 `domain` 数据。
+- ~~**相关性算法里硬编码了 8 组 PropTech 语义词**,但对**所有领域**生效~~ **已修(S5, 2026-10-28)**:
+  语义分组搬进 `domains.semantic_config`(JSONB,迁移 `e3f4a5b6c7d8`),结构为
+  `{"tech_groups": {...}, "news_groups": {...}, "off_topic_groups": {...}}`;
+  两个地产 domain(`房产科技 PropTech` / `地产科技化`)回填原词表 → **行为完全等价**
+  (等价性探针:changed=0、max|delta|=0.0000);其余 domain 不再被地产词表污染
+  (实测变化 ≤0.045,即修复本身)。**还差的一步**:给非地产 domain 各配专属语义分组。
 - 信源池 1661 个信源全部标 `active`,但只有 51 个被真正抓取过、近 30 天只有 9 个有活动。
 - `source_links` 表恒为空 —— 出链扩散从未写出链接关系(`link_analyzer` 零调用)。
   `FrequencyEvaluator` 同样零调用,导致 `sources.update_frequency` 恒为 NULL。

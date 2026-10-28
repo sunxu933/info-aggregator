@@ -22,14 +22,15 @@ These tasks handle:
          It never influenced a stored score. The production importance score
          below uses word count + author + source quality instead.
       2. ``RelevanceScorer`` — pure cosine similarity, without the
-         PropTech-specific rules that ``_calculate_relevance`` below encodes
-         (8 semantic groups + off-topic penalty, ~150 lines).
+         per-domain semantic rules that ``_calculate_relevance`` below applies
+         (semantic groups + off-topic penalty).
 
-    Known issue (not yet fixed): those PropTech semantic groups are hardcoded
-    here, so they are applied to EVERY domain (AI 企业应用, AI 热点资讯,
-    智能家居, ...). Making the platform genuinely multi-domain means moving
-    the semantic groups into per-domain data (``domain.keywords`` or a new
-    ``domain.semantic_groups``) before this scorer is reused.
+    Fixed on 2026-10-28 (S5): those semantic groups used to be hardcoded here
+    as a PropTech vocabulary and were applied to EVERY domain (AI 企业应用,
+    AI 热点资讯, 智能家居, ...). They now live in ``domains.semantic_config``
+    (``tech_groups`` / ``news_groups`` / ``off_topic_groups``); the two
+    real-estate domains carry exactly the vocabulary the code had, and a
+    domain without a configuration scores on keywords and embeddings only.
 """
 import asyncio
 from datetime import UTC, datetime, timedelta
@@ -290,6 +291,7 @@ async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[s
                 domain_name,
                 domain_description,
                 domain_embedding,
+                domain.semantic_config,
             )
             if article.embedding is not None and domain_embedding is not None:
                 embedding_used_count += 1
@@ -410,6 +412,37 @@ def _extract_domain_keywords_with_weights(domain: Domain) -> dict[str, float]:
     return {}
 
 
+def _semantic_groups(config: dict | None, key: str) -> dict[str, list[str]]:
+    """Return one semantic group mapping from a domain configuration.
+
+    A domain without configuration (or without that group kind) simply has
+    no groups -- the scorer then falls back to keyword-only relevance.
+    """
+    if not config:
+        return {}
+    raw = config.get(key) or {}
+    if not isinstance(raw, dict):
+        return {}
+    groups: dict[str, list[str]] = {}
+    for name, keywords in raw.items():
+        if isinstance(keywords, list) and keywords:
+            groups[str(name)] = [str(k) for k in keywords]
+    return groups
+
+
+def _count_matched_groups(
+    groups: dict[str, list[str]], search_text: str
+) -> tuple[int, list[str]]:
+    """Count how many semantic groups are represented in the text."""
+    matched: list[str] = []
+    for group_name, group_keywords in groups.items():
+        for kw in group_keywords:
+            if kw.lower() in search_text:
+                matched.append(group_name)
+                break
+    return len(matched), matched
+
+
 def _calculate_relevance(
     article: Article,
     domain_keywords: list[str],
@@ -417,6 +450,7 @@ def _calculate_relevance(
     domain_name: str = "",
     domain_description: str = "",
     domain_embedding: list[float] | None = None,
+    semantic_config: dict | None = None,
 ) -> tuple[float, float]:
     """
     计算相关性评分 - 嵌入向量版（方案设计 Section 6.2 规范）。
@@ -441,6 +475,8 @@ def _calculate_relevance(
         domain_name: 领域名称
         domain_description: 领域描述
         domain_embedding: 领域中心向量（768维），来自 domains.embedding
+        semantic_config: 领域语义分组配置 (domains.semantic_config)。为空时
+            不用任何语义分组 —— 相关性只由关键词决定。
 
     Returns:
         (分数, 置信度) 元组
@@ -486,45 +522,21 @@ def _calculate_relevance(
     max_possible_score = sum(domain_keywords_with_weights.values()) * 0.5
     keyword_score = min(1.0, matched_score / max_possible_score) if max_possible_score > 0 else 0.0
 
-    # PropTech 语义分组
-    proptech_tech_groups = {
-        "地产科技": ["PropTech", "proptech", "PropTech", "房产科技", "地产科技"],
-        "智慧空间": ["智能家居", "智慧楼宇", "智慧社区", "智慧园区", "全屋智能", "智能门锁", "智能安防", "智能照明", "homekit", "米家", "鸿蒙", "smart home system", "building automation"],
-        "物联网AI": ["物联网", "IoT", "iot", "智能硬件", "传感器", "zigbee", "z-wave", "Matter协议", "edge computing"],
-        "BIM与数字化": ["BIM", "bim", "数字孪生", "智慧工地", "智慧消防", "能耗管理", "智能抄表", "digital twin"],
-        "机器人服务": ["建筑机器人", "巡检机器人", "清洁机器人", "配送机器人", "服务机器人", "construction robot", "inspection robot", "drone scanning"],
-        "AI房产应用": ["AI listing", "AI valuation", "AI mortgage", "algorithmic pricing", "machine learning real estate", "AI home search"],
-        "虚拟现实": ["virtual tour", "3D tour", "VR tour", "metaverse real estate", "augmented reality home"],
-        "智能建筑": ["smart building", "intelligent building", "building management system", "HVAC automation", "energy efficient building"],
-    }
-    realestate_news_groups = {
-        "房产买卖": ["housing market", "home price", "mortgage rate", "real estate market", "home sales"],
-        "租金报告": ["rent report", "rental market", "affordable housing", "landlord", "tenant"],
-    }
+    # 语义分组 (per-domain data; 2026-10-28 前是硬编码的 PropTech 词表,
+    # 并且被套用到所有领域 —— AI 新闻领域也被拿 "智慧建筑"/"BIM" 去打分)
+    tech_groups = _semantic_groups(semantic_config, "tech_groups")
+    news_groups = _semantic_groups(semantic_config, "news_groups")
+    off_topic_groups = _semantic_groups(semantic_config, "off_topic_groups")
 
     search_text = title_lower + " " + excerpt_lower
 
-    tech_matches = 0
-    matched_tech_groups = []
-    for group_name, group_keywords in proptech_tech_groups.items():
-        for kw in group_keywords:
-            if kw.lower() in search_text:
-                tech_matches += 1
-                if group_name not in matched_tech_groups:
-                    matched_tech_groups.append(group_name)
-                break
+    tech_matches, matched_tech_groups = _count_matched_groups(tech_groups, search_text)
+    news_matches, matched_news_groups = _count_matched_groups(news_groups, search_text)
 
-    news_matches = 0
-    matched_news_groups = []
-    for group_name, group_keywords in realestate_news_groups.items():
-        for kw in group_keywords:
-            if kw.lower() in search_text:
-                news_matches += 1
-                if group_name not in matched_news_groups:
-                    matched_news_groups.append(group_name)
-                break
-
-    tech_score = min(1.0, len(matched_tech_groups) / 8.0) * 0.6
+    # 命中组数按"该领域配置的组总数"归一 —— PropTech 仍是 8 组,行为不变
+    tech_score = (
+        min(1.0, tech_matches / max(1, len(tech_groups))) * 0.6 if tech_groups else 0.0
+    )
 
     if news_matches > 0 and tech_matches == 0:
         news_penalty = min(0.3, len(matched_news_groups) * 0.1)
@@ -533,17 +545,8 @@ def _calculate_relevance(
         semantic_score = tech_score
 
     # 离题惩罚
-    off_topic_indicators = {
-        "通用AI": ["ChatGPT", "GPT-4", "OpenAI", "大语言模型", "LLM", "AI聊天", "AI写作", "AI绘画", "artificial general intelligence", "AGI"],
-        "电商消费": ["双十一", "618", "直播带货", "网红", "抖音带货", "shopping", "e-commerce", "Amazon Prime", "retail sale"],
-        "游戏娱乐": ["游戏", "电竞", "王者荣耀", "吃鸡", "原神", "gaming", "esports", "video game", "PlayStation", "Xbox"],
-        "汽车": ["汽车", "电动车", "新能源车", "自动驾驶", "特斯拉", "比亚迪", "electric vehicle", "EV", "Tesla", "self-driving"],
-        "医疗健康": ["医院", "医生", "药品", "医疗", "医保", "healthcare", "hospital", "medical", "drug", "pharma"],
-        "社交媒体": ["twitter", "instagram", "facebook", "tiktok", "社交媒体", "网红", "influencer"],
-    }
-
     off_topic_penalty = 0.0
-    for category, keywords in off_topic_indicators.items():
+    for category, keywords in off_topic_groups.items():
         for kw in keywords:
             if kw.lower() in search_text:
                 off_topic_penalty += 0.15
