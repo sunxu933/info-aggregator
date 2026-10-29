@@ -100,6 +100,30 @@ info-aggregator/
 
 `docker/docker-compose.yml` 只剩数据层定义,**本机没有 docker 命令**,应用进程不要走容器。
 
+> **2026-10-29 更正**:WSL 里其实**一直跑着**本项目旧 compose 的两个容器 ——
+> `info-postgres`(映射 **5433**,与生产库同端口)和 `info-redis`(映射 6380,从没被用过)。
+> 两者**已删除**(数据卷保留)。WSL 内另有 `postgresql@16-main` 单元占 5432,
+> 后端从不连它,**已停用**。WSL 里剩下的 12 个 `octo-*` 容器是**另一个项目**的,勿动。
+
+**Redis 住在 WSL 是整套架构最脆弱的一环**(2026-10-29 实测的因果链):
+
+```
+Redis 断 → backend/celery 断连 → 最后一个 WSL 客户端离开 → 发行版被拆除
+         → Redis 再无人拉起(没有客户端去启动它) → 死循环
+```
+
+- 批量杀 keeper 会触发发行版拆除 → Redis 随之中断(所以看门狗**只报告不杀** keeper);
+- Redis 冷启动实测需 30–60 秒,看门狗的等待窗已从 20s 改为 90s;
+- 转发隧道断了时,`wsl --shutdown` + 重启可重建(仅启动 WinNAT 无效);
+- 看门狗已能自愈:先探 WSL 内 Redis 是否存活,活着就重建转发,否则启动单元。
+
+**根治方向(未做,需装软件)**:把 Redis 换成 Windows 原生实现(如 Memurai),
+让整个栈不再依赖 WSL —— 那时 WSL 里的第三方容器与整条转发链可以一起消失。
+
+**体检脚本**:`python scripts\runtime_health.py`(端口可达性用真实 TCP 连接判定 ——
+WSL 端口在 `netstat` 里不是 LISTENING,用 netstat 会误报)。
+
+
 ### 后端开发
 
 ```bash
@@ -265,6 +289,8 @@ alembic downgrade -1                                # 回滚
   重置,**不要**把明文密码写进后端代码或 `.env`。
 - **P0 跨租户泄露**:`/articles/top20/{domain_id}` 曾对任意登录用户泄露他人领域名
   与文章总数 → 已加 `require_domain_owner` + 用户作用域。
+  **注意**:用户作用域是按 **`sources.user_id`** 过滤的(不是 `domains.user_id`)——
+  新建账号不归属任何信源就看不到任何文章,这一点在浏览器里才暴露出来。
 - **P1 ArticleResponse 字段丢失**:`Phase1Scores`/`Phase2Scores`/`HumanFeedback`
   字段名冲突,导致 `p2_raw_score`、`p2_depth_score`、全部 `human_*`、`daily_rank`
   被 Pydantic 静默丢弃 → 已拆分字段名,响应补全。

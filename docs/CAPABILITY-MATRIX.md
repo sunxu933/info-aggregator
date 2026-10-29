@@ -268,7 +268,13 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 
 ### 2.1.2 死列的机械重算(S2,2026-10-28)
 
-方法:`scripts/_split_dead_columns.py` 对**每个 public 表的每一列**做两件事 ——
+> **更正(2026-10-29)**:本节引用的 `scripts/_split_dead_columns.py` 是**一次性分析脚本,
+> 已随 S2 提交删除**,结论已固化在迁移 `d2e3f4a5b6c7` 与 §6 表格里。
+> 同时 §2.2 的「40/129 个模块自 2026-06-23 起从未被提交触碰」这个数字**不可复现**:
+> 实测(含与排除 2026-10-28 当天提交两种口径)均为 **0/129** —— 该统计是在瘦身当天做的,
+> 而当天的瘦身提交本身 touch 了 40+ 模块,自己的改动把自己的结论推翻了。该条作废。
+
+方法:一次性脚本对**每个 public 表的每一列**做两件事 ——
 (1) 在全仓统计该列名的出现位置,(2) 查生产表的非空行数。判据:
 
 - **档 A(可删)**:列名只出现在 ORM 映射 / 测试夹具 / 历史迁移里,
@@ -390,6 +396,57 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 | S6 | ~~应用栈守护(现在会自己死)~~ **已完成(2026-10-28)**:`scripts/watchdog.py` + 两个计划任务(每 5 min / 登录)+ WSL boot 保活 | 杀进程 → 30s 内自愈(实测:backend/beat ≤60s in-run;Redis systemctl 冷启 ~15s;WSL 空闲自毁是历史死因根因) | 我 | `schtasks /Delete` + 删 wsl.conf boot 行 |
 | S7(可选) | ~~补 `p2_relevance_score` 列~~ **已完成(2026-10-28)**:与 S8 同一迁移 `c1d2e3f4a5b6`;stage2 落库 + API 暴露 | 列存在 + stage2 写入 + `ArticleResponse.p2_relevance_score` 可读 | 我 | `alembic downgrade -1` |
 | **S8(新,P1)** | ~~修「每日 Top20」的日期维度~~ **已完成(2026-10-28)**:`articles.score_date` 列 + 清除范围改为"该 domain 全部" + 评选按 `score_date` + 两个端点都读 `is_top20` 标记 | 连续两天跑 Top20,断言 domain 内 `is_top20` 篇数 = 当日篇数且 `daily_rank` 唯一(单元测试 `test_generate_top20_does_not_accumulate_across_days`);真库实测 195 篇 → 62 篇、重复 (domain,score_date,daily_rank) = 0 | 我 + **你**(控制台看日报) | `alembic downgrade -1`(已在影子库演练) |
+| **S9(新,P0,2026-10-29)** | **运行时依赖收敛**:删掉两个与生产端口冲突的废弃 compose 容器、停用 WSL 里没人用的 PostgreSQL、看门狗自愈 WSL 中断、体检脚本 | `scripts/runtime_health.py` findings 为空;故障注入(`wsl --terminate`)→ 看门狗一轮内自愈 | 我 | 容器 `docker start`;`systemctl start postgresql@16-main` |
+| **S10(新,P0,2026-10-29)** | **能力契约**:把"能力不变"固化成会红的断言(API 端点基线 83 条 + Top20 不变量 + 聚合语义 + 租户隔离) | 篡改基线 → 契约测试确实变红(负向验证);全量 3493 passed | 我 + **你**(独立复核断言是否覆盖你关心的能力) | 还原基线 |
+
+---
+
+## 6.1 运行时依赖清单与「脆弱」的真正成因(2026-10-29)
+
+> 这是「更深版本」的产出:前五个阶段都在**能力层**做深,而用户描述的"脆弱"在
+> **运行时依赖层**。以下全部来自第一手取证(`netstat -ano` 端口→进程→服务全链、
+> `wsl --list --verbose`、容器清单、`Get-ScheduledTask`、`pg_stat_user_tables`)。
+
+### 依赖清单
+
+| 组件 | 形态 | 端口 | 判定 |
+|---|---|---|---|
+| PostgreSQL 16 | Windows 服务 | 5433 | ✅ 必要(后端在用) |
+| Redis | WSL systemd | 6379 | ⚠️ **最脆弱的一环**(见下) |
+| WSL 发行版 | 虚拟机 | — | ⚠️ 仅为 Redis 而存在 |
+| `postgresql@16-main` | WSL systemd | 5432 | ❌ 后端从不连 → **已停用** |
+| `info-postgres` | WSL 容器 | **5433** | ❌ **与生产库同端口** → **已删除** |
+| `info-redis` | WSL 容器 | 6380 | ❌ 从未使用 → **已删除** |
+| `octo-*` ×12 | WSL 容器 | 多 | 第三方项目(不在本项目范围) |
+| backend / frontend / celery | 进程 | 8000/3000 | ✅ |
+
+项目自身常驻进程 **10 个**:backend 2(uvicorn 的 spawn 壳 + 服务)、frontend 2、
+celery 6(3 角色 × 壳 + worker)。
+
+### 脆弱的因果链(全部实测,非推断)
+
+```
+Redis(在 WSL 内)断  →  backend/celery 断连
+                     →  最后一个 WSL 客户端离开 → 发行版被拆除
+                     →  Redis 再无人拉起(没有客户端去启动它)
+                     →  死循环:系统反复倒下
+```
+
+- 2026-10-29 21:46 实测:批量杀 keeper 会触发发行版拆除 → Redis 随之中断;
+  看门狗 20 秒的等待窗把一次**健康恢复**误报为"仍故障"(WSL 冷启动实测需 30–60 秒)。
+- 2026-10-29 21:52 实测:`wsl --shutdown` + 重启可重建 Windows→WSL 转发隧道;
+  仅 `Start-Service WinNAT` 不足以恢复。
+- 2026-10-29 22:06 实测:故障注入 `wsl --terminate Ubuntu` → 看门狗**一轮内**自愈
+  (keeper 补位 → 发行版拉起 → systemd 自启 Redis → 端口恢复)。
+
+### 因此的结论(下一步的靶子)
+
+**Redis 住在 WSL 是整套架构最脆弱的一环** —— 它同时依赖"发行版不被拆除"和
+"Windows→WSL 转发隧道不断"两件事,而这两件都不由本项目控制。
+**根治方向:把 Redis 移出 WSL**(Windows 原生 Redis 兼容实现,如 Memurai),
+让整个栈不再依赖 WSL —— 那样 WSL 里那 12 个第三方容器、3 个第三方 systemd 服务
+和整条 localhost 转发链都可以一起消失。这需要安装一个软件,属"需确认"动作。
+
 
 ---
 
