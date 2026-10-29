@@ -257,6 +257,12 @@ alembic downgrade -1                                # 回滚
   全部空转。已改为 `production` + `DEBUG=false` + 轮换密钥 + `ENABLE_DOCS`。
   管理接口改用 `require_admin`(管理员 JWT 或 API Key),前端不再携带 API Key。
 - **P0 登录页硬编码管理员账密** → 已移除。
+  **2026-10-29 调整(本地实测环境)**:登录页「登录说明」框里重新显示了本地实测管理员账号
+  `admin / Admin@123456`,但用 `process.env.NODE_ENV !== 'production'` 门禁 ——
+  `next dev` 下可见,`next build` 的生产产物里**不含**这段文字(与当初移除的
+  无条件硬编码不同)。该 admin 账号持有全部 6 个领域 / 1640 个信源 / 5383 篇文章。
+  配套:`admin` 账号密码用后端自己的 bcrypt(`app/core/security.py:get_password_hash`)
+  重置,**不要**把明文密码写进后端代码或 `.env`。
 - **P0 跨租户泄露**:`/articles/top20/{domain_id}` 曾对任意登录用户泄露他人领域名
   与文章总数 → 已加 `require_domain_owner` + 用户作用域。
 - **P1 ArticleResponse 字段丢失**:`Phase1Scores`/`Phase2Scores`/`HumanFeedback`
