@@ -1,4 +1,18 @@
-"""Detached launcher for Next.js frontend (node.exe 直跑 next JS, 绕过 next.cmd 的 cmd 窗口)."""
+"""Detached launcher for the Next.js frontend (node.exe runs next directly,
+bypassing the next.cmd console window).
+
+Production mode is the default: `next dev` recompiles a route on first
+request, which cost 50-80 seconds per cold page on this box and made the
+console feel flaky (the same symptom as an outage). `next start` serves the
+prebuilt output instead: sub-second responses, no compiler in the runtime.
+
+    npm --prefix frontend run build     # produce .next/ once
+    python scripts\\launch_frontend.py  # serve it
+
+Set FRONTEND_MODE=development to fall back to `next dev` (useful while
+editing the UI). If no production build exists, the launcher falls back to
+dev automatically and says so in the log.
+"""
 import os
 import shutil
 import subprocess
@@ -13,6 +27,7 @@ PROJECT_DIR = SCRIPT_DIR.parent
 FRONTEND_DIR = PROJECT_DIR / "frontend"
 LOG_FILE = str(PROJECT_DIR / "logs" / "frontend.log")
 PID_FILE = PROJECT_DIR / "logs" / "frontend.pid"
+BUILD_MARKER = FRONTEND_DIR / ".next" / "BUILD_ID"
 
 os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
 
@@ -21,13 +36,37 @@ next_js = str(FRONTEND_DIR / "node_modules" / "next" / "dist" / "bin" / "next")
 env = os.environ.copy()
 env["PYTHONUTF8"] = "1"
 
+# The production build lives in its own directory so it never collides
+# with a running dev server (sharing `.next` made `next start` fail every
+# dynamic route with a 500 -- measured 2026-10-29).
+dist_dir = os.environ.get("NEXT_DIST_DIR", "").strip()
+if not dist_dir:
+    dist_dir = ".next-prod" if (FRONTEND_DIR / ".next-prod" / "BUILD_ID").exists() else ".next"
+env["NEXT_DIST_DIR"] = dist_dir
+BUILD_MARKER = FRONTEND_DIR / dist_dir / "BUILD_ID"
+
+mode = os.environ.get("FRONTEND_MODE", "production").strip().lower()
+if mode == "production" and not BUILD_MARKER.exists():
+    print(
+        "WARNING: no production build found "
+        f"({BUILD_MARKER} missing) -- falling back to `next dev`."
+    )
+    mode = "development"
+
+next_args = ["start" if mode == "production" else "dev", "-p", "3000"]
+
 with open(LOG_FILE, "ab") as logf:
+    logf.write(
+        f"\n--- launching frontend in {mode} mode "
+        f"(distDir={dist_dir}): next {' '.join(next_args)}\n".encode()
+    )
+    logf.flush()
     proc = subprocess.Popen(
-        [node_exe, next_js, "dev", "-p", "3000"],
+        [node_exe, next_js, *next_args],
         cwd=str(FRONTEND_DIR), env=env,
         stdout=logf, stderr=logf, stdin=subprocess.DEVNULL,
         creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
         close_fds=True,
     )
 Path(PID_FILE).write_text(str(proc.pid))
-print(f"FRONTEND_PID={proc.pid}")
+print(f"FRONTEND_PID={proc.pid} MODE={mode}")

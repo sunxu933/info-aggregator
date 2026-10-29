@@ -9,6 +9,7 @@
 # next.js
 /.next/
 /.next.bak*/
+/.next-prod/
 /out/
 
 # production

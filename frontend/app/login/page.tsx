@@ -74,10 +74,13 @@ export default function LoginPage() {
             <div className="rounded-md border border-dashed bg-muted/40 p-3 text-xs text-muted-foreground">
               <p className="font-medium text-foreground">登录说明</p>
               <p className="mt-1">首次使用请先注册账号；管理员账号由后端管理员创建。</p>
-              {process.env.NODE_ENV !== 'production' && (
+              {process.env.NEXT_PUBLIC_SHOW_TEST_ACCOUNT !== 'false' && (
                 <p className="mt-1">
                   本地实测账号：<span className="font-mono">admin / Admin@123456</span>
-                  <span className="ml-1 opacity-80">（管理员，拥有全部领域；仅开发模式显示）</span>
+                  <span className="ml-1 opacity-80">
+                    （管理员，拥有全部领域；部署到非本机环境时用
+                    NEXT_PUBLIC_SHOW_TEST_ACCOUNT=false 关闭）
+                  </span>
                 </p>
               )}
             </div>
