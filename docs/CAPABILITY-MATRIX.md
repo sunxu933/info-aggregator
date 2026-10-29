@@ -414,7 +414,7 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 | PostgreSQL 16 | Windows 服务 | 5433 | ✅ 必要(后端在用) |
 | Redis | WSL systemd | 6379 | ⚠️ **最脆弱的一环**(见下) |
 | WSL 发行版 | 虚拟机 | — | ⚠️ 仅为 Redis 而存在 |
-| `postgresql@16-main` | WSL systemd | 5432 | ❌ 后端从不连 → **已停用** |
+| `postgresql@16-main` | WSL systemd | 5432 | ❌ 后端从不连 → **已 mask**(注意:`systemctl disable` 不够,`postgresql.service` 这个元单元会 `Wants` 它,发行版一重启又被拉起 → 实测复现,必须 `systemctl mask`) |
 | `info-postgres` | WSL 容器 | **5433** | ❌ **与生产库同端口** → **已删除** |
 | `info-redis` | WSL 容器 | 6380 | ❌ 从未使用 → **已删除** |
 | `octo-*` ×12 | WSL 容器 | 多 | 第三方项目(不在本项目范围) |
@@ -446,6 +446,20 @@ Redis(在 WSL 内)断  →  backend/celery 断连
 **根治方向:把 Redis 移出 WSL**(Windows 原生 Redis 兼容实现,如 Memurai),
 让整个栈不再依赖 WSL —— 那样 WSL 里那 12 个第三方容器、3 个第三方 systemd 服务
 和整条 localhost 转发链都可以一起消失。这需要安装一个软件,属"需确认"动作。
+
+### 已完成的收敛(2026-10-29)
+
+| 项 | 前 | 后 |
+|---|---|---|
+| 与生产端口冲突的容器 | `info-postgres`(5433)+ `info-redis`(6380) | **0** |
+| WSL 内无人用的服务 | `postgresql@16-main`(5432) | **masked** |
+| 前端运行时 | `next dev`(2 进程,冷访问 50–80s) | `next start`(1 进程,**371ms**) |
+| 前端构建目录 | dev 与 prod 共用 `.next`(互相覆盖 → prod 全路由 500) | 分离 `.next` / `.next-prod` |
+| 常驻进程总数(项目自身) | 10 | **9**(前端省 1) |
+
+**影子差分**(`scripts/frontend_shadow_diff.py`):11 个路由,dev 与 prod 的状态码
+与标题全部一致(含 404)—— 能力等价,只有编译开销被去掉。
+
 
 
 ---
