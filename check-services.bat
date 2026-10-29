@@ -21,7 +21,7 @@ call :check_port 6379 "Redis          127.0.0.1:6379"
 
 echo.
 if exist "%PY%" (
-    "%PY%" "%ROOT%scripts\start_redis.py" --check 2>&1 | findstr /C:"reachable" >nul
+    "%PY%" "%ROOT%scripts\start_redis.py" --check 2>&1 | findstr /C:"PONG" >nul
     if errorlevel 1 (
         echo [FAIL] Redis did not answer PING
     ) else (

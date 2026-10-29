@@ -15,7 +15,7 @@ backend\venv\Scripts\python.exe scripts\start_all.py
 
 启动脚本自动完成：
 
-1. ✅ 启动/校验 **WSL 内的 Redis**（`127.0.0.1:6379`，WSL2 localhost 转发）
+1. ✅ 启动/校验 **Redis（Windows 原生服务 Memurai）**（`127.0.0.1:6379`）
 2. ✅ 启动 **Backend API**（:8000，Windows 原生 Python，无控制台窗口）
 3. ✅ 启动 **Celery Worker** ×2（fetch 队列 + discovery 队列）
 4. ✅ 启动 **Celery Beat**（定时调度）
@@ -58,19 +58,23 @@ check-services.bat
 ## 运行拓扑
 
 ```
-Windows (原生)                        WSL (Ubuntu)
-┌────────────────────────────┐        ┌──────────────────────┐
-│ Backend API      :8000     │        │ redis-server :6379   │
-│ Celery Worker ×2           │◄──────►│  (WSL2 localhost      │
-│ Celery Beat                │        │   forwarding → Windows)│
-│ Frontend Next.js :3000     │        └──────────────────────┘
+Windows (原生)
+┌────────────────────────────┐
+│ Backend API      :8000     │
+│ Celery Worker ×2           │
+│ Celery Beat                │
+│ Frontend Next.js :3000     │
 │ PostgreSQL 16     :5433    │
+│ Memurai (Redis)   :6379    │
 └────────────────────────────┘
 ```
 
 - 所有 Python 服务跑 **Windows 原生 Python**（`backend/venv`）。
-- Redis 跑 **WSL 内的 `redis-server`**；WSL2 的 localhost 转发让 Windows 侧
-  直接用 `127.0.0.1:6379`，**不再需要** netsh portproxy 或 socat 转发。
+- Redis 是 **Windows 原生服务 `Memurai`**（4.1.8 / Redis 7.2 API 兼容，
+  装在 `D:\Memurai`，自动启动）。2026-10-29 从 WSL 迁出：Redis 住在 WSL 时，
+  发行版被空闲拆除就会带走 Redis，形成"Redis 断 → 客户端断连 → 发行版被拆 →
+  Redis 再无人拉起"的死循环。现在**整套栈不依赖 WSL**。
+- 连接地址没变（`127.0.0.1:6379`），应用侧零配置改动。
 - PostgreSQL 是 Windows 原生服务（pgvector 已安装）。
 
 ## 日志位置
@@ -81,7 +85,7 @@ Windows (原生)                        WSL (Ubuntu)
 | Celery Worker | `logs/celery-worker.log` |
 | Celery Beat | `logs/celery-beat.log` |
 | Frontend | `logs/frontend.log` |
-| Redis | `wsl -d Ubuntu -e redis-cli -p 6379 info` |
+| Redis | `D:\Memurai\memurai-cli.exe -h 127.0.0.1 -p 6379 INFO` |
 
 ## 常见问题
 
@@ -94,18 +98,27 @@ Windows (原生)                        WSL (Ubuntu)
 ### Q: 启动后 Backend 显示 ❌
 看 `logs/backend.log`。常见原因：端口 8000 被占用 → 先跑 `stop-all.bat` 再启动。
 
-### Q: 提示 "Redis did not become reachable"
-WSL 没起来或 redis-server 没装。手动拉起：
+### Q: 提示 "Redis does not answer PING"
+Redis 是 Windows 服务 `Memurai`。手动拉起：
 
-```bash
-wsl -d Ubuntu -e bash -lc "redis-server --daemonize yes --port 6379 --bind 127.0.0.1 --save '' --appendonly no"
+```powershell
+Start-Service Memurai
+# 或
+backend\venv\Scripts\python.exe scripts\start_redis.py
 ```
 
-如果 `wsl -d Ubuntu` 报网络模式错误，先 `wsl --shutdown` 再重试。
+看门狗每 5 分钟也会体检一次 PING 并自动拉起（实测故障注入：停服务 → 3 秒内恢复）。
+
+### Q: Memurai 自己停了（Developer 版 10 天限制）
+Developer Edition 到期会自动关机。对策已配好：服务挂了 1 分钟后自动重启
+（`sc failure Memurai ... actions= restart/60000/...`），看门狗也会兜底。
+根治办法是换 Vendor Edition。
 
 ### Q: Redis 端口是 6379 还是 6380？
 **6379**。旧的 6380 是一条失效的 `netsh interface portproxy` 规则
 （指向已不存在的 WSL IP），已删除。任何指向 6380 的配置都会挂到超时。
+另外 WSL 里那个 `127.0.0.1:26379` 是**第三方容器** `octo-redis-1` 发布的端口，
+与本项目无关，勿动。
 
 ### Q: 知乎等网站抓取 403
 知乎有严格反爬（需 cookies），属正常限制，不影响整体工作流。
@@ -116,5 +129,19 @@ Redis/broker 不可达。检查 `scripts\start_redis.py --check`。
 
 ## 开机自启
 
-可配置 Windows 计划任务（ONSTART）执行 `start-all.bat`。
-注意 Redis 依赖 WSL，计划任务需先确保 WSL 可用（脚本内会先探测）。
+已注册两个计划任务（`scripts/register_watchdog_tasks.py`，幂等）：
+
+| 任务 | 触发 | 作用 |
+|------|------|------|
+| `InfoAggregatorWatchdog` | 每 5 分钟 | 体检 5433/6379/8000/3000 + celery 进程，谁死拉谁 |
+| `InfoAggregatorWatchdogLogon` | 用户登录时 | 同上 |
+
+两者都以 `RunLevel=HighestAvailable` 运行（看门狗要 `Start-Service` 控制
+Memurai / PostgreSQL 服务），且**不随电池或空闲停摆**。
+
+卸载：
+
+```powershell
+schtasks /Delete /TN InfoAggregatorWatchdog /F
+schtasks /Delete /TN InfoAggregatorWatchdogLogon /F
+```

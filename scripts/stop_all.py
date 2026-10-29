@@ -6,7 +6,7 @@ info-aggregator 全栈停止.
   - 兜底: 监听 8000 与 3000 的进程树
   - 命令行含 celery 且属于本项目的 pythonw.exe / python.exe
 
-不杀 Redis (WSL 内) 与 PostgreSQL (Windows 原生服务) —— 两者都是常驻依赖,
+不杀 Redis (Memurai 服务) 与 PostgreSQL (Windows 原生服务) —— 两者都是常驻依赖,
 下次启动会复用。
 
 关于 wmic: 旧版本这里用 `wmic process ...` 找 celery 进程, 但 wmic 已在
@@ -141,7 +141,7 @@ def main() -> None:
     print("  celery worker/beat:")
     kill_celery()
 
-    print("完成. Redis(WSL) 与 PostgreSQL(Windows 服务)保留运行.")
+    print("完成. Redis(Memurai 服务) 与 PostgreSQL(Windows 服务)保留运行.")
     print("")
     print("注意: 已注册的看门狗计划任务 (InfoAggregatorWatchdog, 每 5 分钟)")
     print("会在下一个周期把 backend/celery/frontend/Redis 全部拉回.")

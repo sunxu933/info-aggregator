@@ -5,10 +5,31 @@ alive (idempotent: /F overwrites existing definitions).
   InfoAggregatorWatchdog        every 5 minutes   -> scripts/watchdog.py --once
   InfoAggregatorWatchdogLogon   at user logon     -> scripts/watchdog.py --once
 
-Both run in the interactive user token (no /RU), so they only fire while the
-user is logged on -- the supported topology of this box. The watchdog brings
-up Redis (WSL) + backend + celery + frontend, so one task per trigger point
-is enough.
+Both run in the interactive user token, so they only fire while the user is
+logged on -- the supported topology of this box. The watchdog brings up
+Redis (Memurai), PostgreSQL, backend, celery and frontend, so one task per
+trigger point is enough.
+
+The task is registered from an XML template instead of the ``schtasks /SC``
+shorthand, because the shorthand cannot express the settings that decide
+whether the watchdog runs at all:
+
+  DisallowStartIfOnBatteries   the shorthand leaves this ON. The machine
+                                runs on battery often, so the task simply
+                                never fired again -- the whole stack lost
+                                its protection silently.
+  StopIfGoingOnBatteries       same story: switching to battery stopped the
+                                running task.
+  IdleSettings/StopOnIdleEnd   the shorthand leaves this ON, so the task was
+                                stopped after 10 minutes of idle input --
+                                exactly when a self-healing stack matters
+                                most.
+  RunLevel=HighestAvailable    the watchdog has to start Windows services
+                                (Memurai, PostgreSQL); a least-privilege
+                                token cannot do that.
+  ExecutionTimeLimit           a hung pass must be killed by the scheduler
+                                instead of blocking every later run with
+                                "an instance is already running".
 
 Uninstall:
     schtasks /Delete /TN InfoAggregatorWatchdog /F
@@ -21,7 +42,10 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
+from datetime import datetime
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
@@ -31,31 +55,123 @@ WATCHDOG = SCRIPT_DIR / "watchdog.py"
 # Make stdout safe on a Chinese Windows console (schtasks prints localized text).
 sys.path.insert(0, str(PROJECT_DIR / "backend"))
 try:
-    from app.utils.console import setup_safe_console
+    from app.utils.console import setup_safe_console  # noqa: E402
 
     setup_safe_console()
 except Exception:  # noqa: BLE001 - never block on a console tweak
     pass
 
-TRIGGER = f'"{PYTHON}" "{WATCHDOG}" --once'
-TASKS: list[tuple[str, list[str]]] = [
-    ("InfoAggregatorWatchdog", ["/SC", "MINUTE", "/MO", "5"]),
-    ("InfoAggregatorWatchdogLogon", ["/SC", "ONLOGON"]),
-]
+TASK_WATCHDOG = "InfoAggregatorWatchdog"
+TASK_LOGON = "InfoAggregatorWatchdogLogon"
+INTERVAL = "PT5M"  # every 5 minutes
+EXECUTION_TIME_LIMIT = "PT10M"  # hard cap for a single pass
+
+
+def current_user_sid() -> str:
+    """Return the SID of the user running this script."""
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+         "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"],
+        capture_output=True, timeout=30,
+    )
+    sid = (result.stdout or b"").decode("utf-8", errors="replace").strip()
+    return sid or "S-1-5-21-3674171633-3280118193-900249947-1204"
+
+
+def _task_xml(trigger_xml: str, sid: str) -> str:
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>info-aggregator</Author>
+    <Description>Self-healing watchdog for the info-aggregator stack.</Description>
+  </RegistrationInfo>
+  <Triggers>
+{trigger_xml}
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{escape(sid)}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>{EXECUTION_TIME_LIMIT}</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>"{escape(str(PYTHON))}"</Command>
+      <Arguments>"{escape(str(WATCHDOG))}" --once</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def _time_trigger() -> str:
+    start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    return f"""    <TimeTrigger>
+      <StartBoundary>{start.strftime('%Y-%m-%dT%H:%M:%S')}</StartBoundary>
+      <Enabled>true</Enabled>
+      <Repetition>
+        <Interval>{INTERVAL}</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </TimeTrigger>"""
+
+
+def _logon_trigger(sid: str) -> str:
+    return f"""    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{escape(sid)}</UserId>
+    </LogonTrigger>"""
+
+
+def _create(name: str, xml: str) -> bool:
+    """Register a task from an XML definition."""
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".xml", delete=False, encoding="utf-16"
+    ) as handle:
+        handle.write(xml)
+        path = handle.name
+    try:
+        result = subprocess.run(
+            ["schtasks", "/Create", "/F", "/TN", name, "/XML", path],
+            capture_output=True, timeout=60,
+        )
+    finally:
+        Path(path).unlink(missing_ok=True)
+    out = (result.stdout or b"").decode("utf-8", errors="replace").strip()
+    err = (result.stderr or b"").decode("utf-8", errors="replace").strip()
+    print(f"[{name}] rc={result.returncode}: {out or err}")
+    return result.returncode == 0
 
 
 def main() -> int:
-    failed = False
-    for name, schedule in TASKS:
-        cmd = ["schtasks", "/Create", "/F", "/TN", name, "/TR", TRIGGER, *schedule]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        out = (result.stdout or "").strip()
-        err = (result.stderr or "").strip()
-        print(f"[{name}] rc={result.returncode}: {out or err}")
-        if result.returncode != 0:
-            failed = True
+    sid = current_user_sid()
+    print(f"Registering watchdog tasks for SID {sid}")
 
-    if failed:
+    ok = True
+    ok &= _create(TASK_WATCHDOG, _task_xml(_time_trigger(), sid))
+    ok &= _create(TASK_LOGON, _task_xml(_logon_trigger(sid), sid))
+
+    if not ok:
         print(
             "\nAt least one task failed to register. If this is an access-denied\n"
             "error, run this script from an elevated shell, or fall back to the\n"
@@ -64,7 +180,7 @@ def main() -> int:
         return 1
 
     print("\nRegistered tasks:")
-    for name, _ in TASKS:
+    for name in (TASK_WATCHDOG, TASK_LOGON):
         subprocess.run(["schtasks", "/Query", "/TN", name])
     return 0
 

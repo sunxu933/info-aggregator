@@ -412,8 +412,8 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 | 组件 | 形态 | 端口 | 判定 |
 |---|---|---|---|
 | PostgreSQL 16 | Windows 服务 | 5433 | ✅ 必要(后端在用) |
-| Redis | WSL systemd | 6379 | ⚠️ **最脆弱的一环**(见下) |
-| WSL 发行版 | 虚拟机 | — | ⚠️ 仅为 Redis 而存在 |
+| Redis (Memurai 4.1.8) | **Windows 服务** | 6379 | ✅ 已移出 WSL(2026-10-29,见下) |
+| WSL 发行版 | 虚拟机 | — | ✅ 本栈已不再需要(仅为同发行版里的第三方容器保留) |
 | `postgresql@16-main` | WSL systemd | 5432 | ❌ 后端从不连 → **已 mask**(注意:`systemctl disable` 不够,`postgresql.service` 这个元单元会 `Wants` 它,发行版一重启又被拉起 → 实测复现,必须 `systemctl mask`) |
 | `info-postgres` | WSL 容器 | **5433** | ❌ **与生产库同端口** → **已删除** |
 | `info-redis` | WSL 容器 | 6380 | ❌ 从未使用 → **已删除** |
@@ -439,13 +439,33 @@ Redis(在 WSL 内)断  →  backend/celery 断连
 - 2026-10-29 22:06 实测:故障注入 `wsl --terminate Ubuntu` → 看门狗**一轮内**自愈
   (keeper 补位 → 发行版拉起 → systemd 自启 Redis → 端口恢复)。
 
-### 因此的结论(下一步的靶子)
+### 靶子的结论:**已命中**(2026-10-29)
 
 **Redis 住在 WSL 是整套架构最脆弱的一环** —— 它同时依赖"发行版不被拆除"和
 "Windows→WSL 转发隧道不断"两件事,而这两件都不由本项目控制。
-**根治方向:把 Redis 移出 WSL**(Windows 原生 Redis 兼容实现,如 Memurai),
-让整个栈不再依赖 WSL —— 那样 WSL 里那 12 个第三方容器、3 个第三方 systemd 服务
-和整条 localhost 转发链都可以一起消失。这需要安装一个软件,属"需确认"动作。
+
+**根治方向:把 Redis 移出 WSL** —— **已执行**:
+
+| 项 | 落地 |
+|---|---|
+| Redis | Windows 服务 `Memurai` 4.1.8(Redis 7.2 API 兼容),装在 `D:\Memurai`,自动启动 |
+| 地址 | `127.0.0.1:6379` **未变** → 应用侧零配置改动,redis-py/kombu 自动重连 |
+| WSL 内的 redis | `redis-server` 单元 **stop + disable**;宿主上已无 6379 监听(`ss -ltnH 'sport = :6379'` = 0 行) |
+| 转发隧道 | **整条链消失** —— 不再有"隧道断了但端口还开着"这一类故障 |
+| 看门狗 | Redis 检查改为**重启 Windows 服务**;不再有 `wsl --shutdown` 重建隧道分支 |
+| 体检 | 新增不变量:**6379 必须由 Windows 的 `memurai.exe` 持有**(WSL 端口在 netstat 里不是 LISTENING,这条同时证明旧拓扑真的没了) |
+
+实测证据:
+
+- 故障注入 `Stop-Service Memurai` → 看门狗一轮内自愈(3 秒恢复 PONG);
+  走 `schtasks /Run` 的计划任务路径同样自愈(证明 `RunLevel=HighestAvailable` 够控制服务);
+- 连杀两次服务,12–17 个客户端自动回到 `connected_clients`(应用侧无感);
+- 登录 + `/api/v1/articles/` + `/api/v1/admin/stats` + `/api/v1/analytics/overview` 全部 200;
+- `scripts/runtime_health.py` findings 为空。
+
+**新暴露的脆弱点(已一并处理)**:Developer Edition 有"10 天后自动关机"的限制。
+对策:服务配 `sc failure Memurai reset= 86400 actions= restart/60000/restart/60000/restart/300000`,
+加上看门狗每 5 分钟 PING 兜底;根治是换 Vendor Edition。
 
 ### 已完成的收敛(2026-10-29)
 
@@ -456,6 +476,10 @@ Redis(在 WSL 内)断  →  backend/celery 断连
 | 前端运行时 | `next dev`(2 进程,冷访问 50–80s) | `next start`(1 进程,**371ms**) |
 | 前端构建目录 | dev 与 prod 共用 `.next`(互相覆盖 → prod 全路由 500) | 分离 `.next` / `.next-prod` |
 | 常驻进程总数(项目自身) | 10 | **9**(前端省 1) |
+| Redis 运行时 | WSL systemd + localhost 转发链 | **Windows 服务 Memurai**(转发链整条消失) |
+| 看门狗计划任务 | 电池/空闲时**被系统停掉**(静默失灵) | XML 注册,三项全关 + `HighestAvailable` + 执行时限 |
+| 看门狗单轮 | 卡死即永久失灵(后续每轮被跳过) | 240s 硬熔断 + 每项检查隔离 |
+| celery 进程快照 | cp936 解码崩溃 → 角色全判"没在跑" | 强制 UTF-8 + 字节级容错解码 |
 
 **影子差分**(`scripts/frontend_shadow_diff.py`):11 个路由,dev 与 prod 的状态码
 与标题全部一致(含 404)—— 能力等价,只有编译开销被去掉。
@@ -476,6 +500,10 @@ Redis(在 WSL 内)断  →  backend/celery 断连
    本轮没拆(见 §2.1.2)。
 3. ~~**应用栈无守护**,本轮已自行倒下 3 次(Redis 在 WSL 里)。~~ **已修(S6)**:看门狗 + 计划任务 +
    WSL boot 保活三层;根因 = WSL 发行版空闲自毁,过去由一个僵尸 redis 进程偶然保活。
+   **2026-10-29 追加**:Redis 已迁到 Windows 原生 Memurai(S9 收敛),看门狗的
+   Redis 兜底从"重建 WSL 转发"改为"重启 Windows 服务";同时发现看门狗**自己**
+   有三个静默失效(任务被电池/空闲设置停掉、单轮卡死后永不再跑、进程快照解码崩溃),
+   一并修掉。
 4. **测试跑在 SQLite**:pgvector 检索、JSONB 运算符、UUID 外键、Celery 序列化均无覆盖。
    影子差分是**唯一**跑在真 PG 上的验证。
 5. **`mypy app/` 约 370 个历史报错**(strict 配置)。

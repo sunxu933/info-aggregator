@@ -7,7 +7,7 @@ REM  cmd.exe mis-decodes non-ASCII batch files on a Chinese
 REM  Windows console (codepage 936), which used to corrupt the
 REM  WSL path and silently break the WSL startup step.
 REM
-REM  The WSL path is resolved at runtime with wslpath, so the
+REM  Every path is resolved from %~dp0 at runtime, so the
 REM  project can live in any folder.
 REM ============================================================
 
@@ -29,7 +29,7 @@ echo   Info Aggregator - starting all services
 echo ============================================================
 echo.
 
-echo [1/3] Redis (WSL) ...
+echo [1/3] Redis (Memurai service) ...
 "%PY%" "%ROOT%scripts\start_redis.py"
 if errorlevel 1 (
     echo   [WARN] Redis is not available. Queue and cache features will fail.

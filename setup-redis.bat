@@ -2,9 +2,9 @@
 REM ============================================================
 REM  Start (or verify) Redis.
 REM
-REM  Redis runs inside WSL Ubuntu on 127.0.0.1:6379. The old
-REM  6380 socat/portproxy forwarding pointed at a Docker IP that
-REM  no longer existed, so every Redis call hung until timeout.
+REM  Redis is the Memurai service on 127.0.0.1:6379 (Windows
+REM  native, installed under D:\Memurai). It used to run inside
+REM  WSL Ubuntu, which made it the weakest link of the stack.
 REM ============================================================
 
 setlocal

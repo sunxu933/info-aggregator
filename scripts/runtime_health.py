@@ -13,11 +13,15 @@ expectation into assertions:
 * every port that the application needs has exactly ONE owner
   (the old `info-postgres` container mapped 5433 -- the same port as the
   production database -- and `info-redis` mapped 6380, which nothing used);
+* port 6379 is owned by a **Windows** process (memurai.exe), not by the
+  retired WSL relay -- a WSL port is proxied by the WSL relay and never
+  shows up as a Windows LISTENING socket;
+* Redis answers a real PING and the Memurai service is Running;
+* nothing in WSL listens on 6379 any more (the old topology stays dead);
 * the number of resident processes stays inside a budget;
 * no keeper sessions are left over (the keeper mechanism was removed: the
   watchdog's own every-5-minutes WSL round trip is what keeps the distro
   alive, a keeper was a second, redundant way to do the same job);
-* WSL itself is up and its Redis answers.
 
 Usage:
     python scripts\\runtime_health.py            # human readable report
@@ -37,11 +41,18 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from start_redis import (  # noqa: E402
+    MEMURAI_SERVICE,
+    redis_ping,
+    service_state,
+)
 
 # (port, what must own it, who must NOT own it)
 EXPECTED_PORTS: list[tuple[int, str, list[str]]] = [
     (5433, "production PostgreSQL (Windows service)", ["info-postgres"]),
-    (6379, "Redis (WSL systemd)", []),
+    (6379, "Redis (Windows service Memurai)", []),
     (8000, "backend uvicorn", []),
     (3000, "frontend", []),
 ]
@@ -51,6 +62,12 @@ DEAD_PORTS: list[tuple[int, str]] = [
     (5432, "WSL's own PostgreSQL -- the backend connects to 5433"),
     (6380, "the retired compose redis (info-redis)"),
 ]
+
+# The process that must own 6379 on the Windows side. A WSL relay never
+# appears as a Windows LISTENING socket, so this also proves that the
+# retired "Redis lives in WSL" topology is really gone.
+REDIS_PORT = 6379
+REDIS_OWNER = "memurai"
 
 PROCESS_BUDGET = {
     "backend uvicorn": 2,  # pythonw -m spawns a shell + the server itself
@@ -139,17 +156,24 @@ def tcp_open(port: int, timeout: float = 2.0) -> bool:
         return False
 
 
-def wsl_redis_ping() -> str:
+def wsl_redis_port_listeners() -> int:
+    """Count the listeners on 6379 *inside* WSL.
+
+    The retired topology put the project Redis inside the distro. The distro
+    also hosts another project's containers, whose redis is published as
+    127.0.0.1:26379 -- so only a listener on exactly 6379 would mean the
+    old setup came back.
+    """
     try:
         result = subprocess.run(
             ["wsl", "-d", "Ubuntu", "-e", "bash", "-lc",
-             "pgrep -x redis-server >/dev/null && redis-cli ping || echo NO-REDIS"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=60,
+             "ss -ltnH 'sport = :6379' 2>/dev/null | wc -l"],
+            capture_output=True, timeout=60,
         )
-        return (result.stdout or "").strip()
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return f"ERROR {exc!r}"
+    except (OSError, subprocess.TimeoutExpired):
+        return -1
+    out = (result.stdout or b"").decode("utf-8", errors="replace").strip()
+    return int(out) if out.isdigit() else -1
 
 
 def main() -> int:
@@ -190,23 +214,47 @@ def main() -> int:
                 f"process budget exceeded: {role} = {counts.get(role)} > {budget}"
             )
 
-    redis_ping = wsl_redis_ping()
-    if redis_ping != "PONG":
-        findings.append(f"WSL redis does not answer PING ({redis_ping})")
-    elif not tcp_open(6379):
-        # The classic failure of this topology: Redis is alive inside WSL but
-        # the Windows->WSL relay is broken, so the application cannot reach
-        # it. `wsl --shutdown` + relaunch rebuilds the relay.
+    ping_reply = redis_ping()
+    if ping_reply != "PONG":
+        findings.append(f"Redis does not answer PING ({ping_reply})")
+
+    svc = service_state(MEMURAI_SERVICE)
+    if svc != "Running":
         findings.append(
-            "Redis answers inside WSL but 6379 is NOT reachable from Windows: "
-            "the WSL relay is broken. Recover with `wsl --shutdown` followed "
-            "by `wsl -d Ubuntu -e true`."
+            f"the {MEMURAI_SERVICE} service is {svc}, expected Running "
+            f"(it carries the Celery broker and the score/dedup caches)"
+        )
+
+    # 6379 must be held by a Windows process. A WSL port is proxied by the
+    # WSL relay and never shows up as a Windows LISTENING socket, so this
+    # proves the retired "Redis lives in WSL" topology is really gone.
+    redis_owners = port_owners(REDIS_PORT)
+    if redis_owners:
+        names = ", ".join(f"{pid}:{name}" for pid, name in redis_owners)
+        ports_report[str(REDIS_PORT)] = [f"reachable  listeners: {names}"]
+        if not any(REDIS_OWNER in name.lower() for _pid, name in redis_owners):
+            findings.append(
+                f"port {REDIS_PORT} is owned by {names}, expected a "
+                f"{REDIS_OWNER}.exe (Windows) listener"
+            )
+    else:
+        findings.append(
+            f"port {REDIS_PORT} has no Windows LISTENING socket -- it is not "
+            f"held by {REDIS_OWNER}.exe"
+        )
+
+    wsl_listeners = wsl_redis_port_listeners()
+    if wsl_listeners > 0:
+        findings.append(
+            f"{wsl_listeners} listener(s) on 6379 inside WSL -- the retired "
+            f"WSL Redis is back and fights Memurai for the port"
         )
 
     report = {
         "ports": ports_report,
         "processes": counts,
-        "redis_ping": redis_ping,
+        "redis_ping": ping_reply,
+        "redis_service": svc,
         "findings": findings,
     }
 
@@ -224,7 +272,7 @@ def main() -> int:
             budget = PROCESS_BUDGET.get(role)
             flag = "" if budget is None or count <= budget else f"  OVER BUDGET ({budget})"
             print(f"  {role:<18} {count}{flag}")
-        print(f"\n-- WSL redis: {redis_ping}")
+        print(f"\n-- redis: PING {ping_reply}, service {svc}")
         print("\n-- findings --")
         if findings:
             for item in findings:

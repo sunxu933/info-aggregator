@@ -94,7 +94,7 @@ info-aggregator/
 | 组件 | 位置 | 端口 |
 |------|------|------|
 | PostgreSQL 16 + pgvector | **Windows 原生服务** | 5433 |
-| Redis | **WSL Ubuntu 内的 `redis-server`**(WSL2 localhost 转发到 Windows) | 6379 |
+| Redis (Memurai 4.1.8, Redis 7.2 API 兼容) | **Windows 原生服务**,`D:\Memurai` | 6379 |
 | Backend / Celery worker / beat | Windows 原生 Python(`backend/venv`) | 8000 |
 | Frontend | Windows 原生 Node | 3000 |
 
@@ -105,23 +105,39 @@ info-aggregator/
 > 两者**已删除**(数据卷保留)。WSL 内另有 `postgresql@16-main` 单元占 5432,
 > 后端从不连它,**已停用**。WSL 里剩下的 12 个 `octo-*` 容器是**另一个项目**的,勿动。
 
-**Redis 住在 WSL 是整套架构最脆弱的一环**(2026-10-29 实测的因果链):
+### Redis 已迁到 Windows 原生 Memurai(2026-10-29)
+
+Redis 原先住在 WSL Ubuntu 里,是整套架构最脆弱的一环:
 
 ```
 Redis 断 → backend/celery 断连 → 最后一个 WSL 客户端离开 → 发行版被拆除
          → Redis 再无人拉起(没有客户端去启动它) → 死循环
 ```
 
-- 批量杀 keeper 会触发发行版拆除 → Redis 随之中断(所以看门狗**只报告不杀** keeper);
-- Redis 冷启动实测需 30–60 秒,看门狗的等待窗已从 20s 改为 90s;
-- 转发隧道断了时,`wsl --shutdown` + 重启可重建(仅启动 WinNAT 无效);
-- 看门狗已能自愈:先探 WSL 内 Redis 是否存活,活着就重建转发,否则启动单元。
+**这条链已经断了**。现在的 Redis 是 Windows 服务 `Memurai`(装在 `D:\Memurai`,
+4.1.8 / Redis 7.2 API 兼容 / 服务名 `Memurai` / 自动启动),连接地址没变
+(`127.0.0.1:6379`),所以**应用侧零配置改动** —— redis-py 与 kombu 在服务重启后
+自动重连(实测:连杀两次服务,12–17 个客户端自动回到 `connected_clients`)。
 
-**根治方向(未做,需装软件)**:把 Redis 换成 Windows 原生实现(如 Memurai),
-让整个栈不再依赖 WSL —— 那时 WSL 里的第三方容器与整条转发链可以一起消失。
+迁移后:
 
-**体检脚本**:`python scripts\runtime_health.py`(端口可达性用真实 TCP 连接判定 ——
-WSL 端口在 `netstat` 里不是 LISTENING,用 netstat 会误报)。
+- WSL 内的 `redis-server` 单元**已 stop + disable**,宿主上不再有任何 6379 监听
+  (`ss -ltnH 'sport = :6379'` 返回 0 行);WSL 里剩下的 redis 是**第三方容器**
+  `octo-redis-1` 的,发布在 `127.0.0.1:26379`,**勿动**;
+- 看门狗的 Redis 检查改成**重启 Windows 服务**,不再有"WSL 转发隧道断了"这一类故障;
+- `runtime_health.py` 新增不变量:**6379 必须由 Windows 的 `memurai.exe` 持有**
+  (WSL 端口在 netstat 里不是 LISTENING,这条同时证明旧拓扑真的没了);
+- keeper 会话保留,但**只为同一发行版里第三方容器兜底**,与本栈存活无关。
+
+**Memurai Developer Edition 的限制(官网表格明载)**:10 天后自动关机、最多 10 个
+连接主机、内存上限 50%、禁止用于生产。对策:
+
+- 服务已配 `sc failure Memurai reset= 86400 actions= restart/60000/restart/60000/restart/300000`
+  —— 进程退出后 1 分钟自动重启,覆盖 10 天限制;
+- 看门狗每 5 分钟体检一次 PING,10 天到期时若服务没自愈也会被拉起;
+- 升级到正式版(Vendor Edition)后可去掉这两层兜底。
+
+**体检脚本**:`python scripts\runtime_health.py`(端口可达性用真实 TCP 连接判定)。
 
 
 ### 后端开发
@@ -147,7 +163,7 @@ uvicorn app.main:app --reload --port 8000
 
 ```bash
 # Windows
-info-aggregator\start-all.bat        # Redis(WSL) + backend + celery(worker+beat) + frontend
+info-aggregator\start-all.bat        # Redis(Memurai 服务) + backend + celery(worker+beat) + frontend
 info-aggregator\stop-all.bat         # 按 PID 文件 + 端口兜底停止
 info-aggregator\check-services.bat   # 端口 + Redis PING 状态检查
 
@@ -268,7 +284,7 @@ alembic downgrade -1                                # 回滚
 
 | 项 | 状态 |
 |---|---|
-| Redis | ✅ WSL 内 `redis-server`,`127.0.0.1:6379`(**旧的 6380 是失效的 netsh portproxy,已删除**) |
+| Redis | ✅ Windows 原生 **Memurai 4.1.8** 服务(`D:\Memurai`),`127.0.0.1:6379`(**旧的 6380 是失效的 netsh portproxy,已删除**) |
 | PostgreSQL | ✅ Windows 原生 16,`localhost:5433`,Alembic head `a7b8c9d0e1f2` |
 | Backend / Celery / Frontend | ✅ 一键启动后全部在线,PID 写入 `logs/*.pid` |
 | 测试 | 3396 用例全绿(7m46s → **3m05s**),`ruff check app/ tests/` 全绿,`tsc --noEmit` 全绿 |
@@ -433,6 +449,8 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
   3. WSL 侧用**常驻 `wsl.exe -d Ubuntu -e sleep infinity` 客户端会话**保活 ——
      WSL 3.x 只按 **Windows 侧客户端数** 判空闲,发行版内的进程(`[boot] command`
      的 `sleep infinity`)实测**无效**,发行版仍会整个 Stopped。
+     **2026-10-29 起这条已与本栈无关**:Redis 迁到 Memurai 后,栈不再依赖 WSL;
+     keeper 保留只是为了别让同一发行版里的第三方容器被空闲拆除。
   长期停机需先 `schtasks /Change /TN InfoAggregatorWatchdog /DISABLE`(stop_all.py 结尾有同样提示);
   坏死的旧开机任务 `InfoAgg-All`(VBS 里 WSL 路径乱码 + 指向已删除的 start-all.sh)已禁用。
   **PostgreSQL 也归看门狗管**:它是整个栈的根基,历史上每天被干净地
@@ -442,6 +460,21 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
   **celery 重复实例防护**:`_celery_guard` 改为全量进程清点(父子合并、按创建时间排序、
   保留最新杀重复)—— 此前 PID 文件机制会累积出 5 个 beat,同一定时任务被触发 5 次
   (等于重复抓取 + 重复 LLM 计费)。
+  **2026-10-29 修掉看门狗自己的三个静默失效**(都是"看门狗在,但什么也没做"):
+  - **计划任务被系统设置停掉**:`schtasks /SC` 生成的默认设置里
+    `DisallowStartIfOnBatteries`/`StopIfGoingOnBatteries`/`StopOnIdleEnd` 全是 ON。
+    本机**经常在电池上**(实测 `BatteryStatus=1`),且一空闲就满足条件 —— 2026-10-29
+    实测看门狗在 22:23 之后再没跑过,日志最后一行停在 `=== watchdog pass start ===`。
+    现在改用 XML 注册(`register_watchdog_tasks.py`),三项全关,并加
+    `RunLevel=HighestAvailable`(要 `Start-Service` 控制服务)+ `ExecutionTimeLimit=PT10M`。
+  - **单轮卡死就再也不会有下一轮**:WMI/PowerShell 调用挂起时,计划任务报
+    "已有实例在运行"并跳过之后每一轮。现在单轮有 240s 硬时限,超时即自杀
+    (锁变成死 PID,下一轮由 `acquire_lock` 接管);并且每项检查单独隔离,
+    一个坏探针不再饿死其它组件。
+  - **进程快照解码崩溃**:`_celery_guard.process_snapshot` 用 `text=True` 走默认
+    cp936 解码,遇到非 GBK 的命令行字节就 `UnicodeDecodeError`(在 subprocess 的
+    reader 线程里),stdout 被截断 → **所有 celery 角色都被判成"没在跑"**。
+    现在 PowerShell 强制 UTF-8 输出 + 字节级 `errors="replace"` 解码。
 - `backend/tests/e2e/test_b1.py`、`test_b4.py`、`test_b7.py` 各自抄了一份
   engine/session/client 夹具(~408 行重复),且 b1 与 b4 有 5 个同名同实现的测试。
   夹具上提需要按 scope 分叉(b4 要 function 级、b1/b7 要 session 级),留作后续。

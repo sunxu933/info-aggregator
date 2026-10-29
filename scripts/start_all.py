@@ -2,7 +2,7 @@
 info-aggregator 全栈无窗口一键启动 (Windows 原生).
 
 启动顺序:
-  1. Redis (WSL 内的 redis-server)   -- broker + 缓存
+  1. Redis (Windows 服务 Memurai)      -- broker + 缓存
   2. backend uvicorn                  :8000
   3. celery worker (fetch/discovery) -- 消费队列
   4. celery beat                      -- 定时调度
@@ -63,7 +63,7 @@ def wait_for_port(host: str, port: int, timeout: float = 40.0) -> bool:
 
 
 def start_redis() -> bool:
-    """Bring up Redis (WSL) and wait for it."""
+    """Bring up Redis (the Memurai Windows service) and wait for it."""
     script = SCRIPT_DIR / "start_redis.py"
     result = subprocess.run(
         [PYTHON, str(script)], capture_output=True, text=True, timeout=180

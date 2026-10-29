@@ -7,6 +7,7 @@ still alive AND still belongs to the expected celery role, the launch is
 skipped. A PID that was reused by an unrelated program (e.g. svchost) is
 detected via its command line and treated as stale.
 """
+import locale
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,25 @@ PID_DIR = SCRIPT_DIR.parent / "logs"
 # Absolute path to Windows PowerShell (wmic is deprecated/absent on modern
 # Windows, and "powershell" is often not on PATH for detached child processes).
 _POWERSHELL_EXE = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+# Windows console tools emit text in the system code page (cp936 on this
+# box). Decoding that with the wrong codec raises UnicodeDecodeError inside
+# subprocess' reader thread, which silently truncates stdout -- the process
+# list then comes back empty and every role looks "down". The snapshot must
+# therefore never be decoded with a strict codec.
+_CONSOLE_ENCODING = locale.getpreferredencoding(False) or "utf-8"
+
+# Keep the helper invisible: no console window flashes up on a desktop.
+CREATE_NO_WINDOW = 0x08000000
+
+# Force PowerShell to write UTF-8 instead of the console code page, so the
+# bytes are decodable no matter how the machine is configured.
+_UTF8_PREFIX = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+
+
+def _decode(raw: bytes) -> str:
+    """Decode console output, replacing undecodable bytes instead of raising."""
+    return raw.decode(_CONSOLE_ENCODING, errors="replace")
 
 
 def _pid_file(role: str) -> Path:
@@ -33,19 +53,21 @@ def process_snapshot(timeout: float = 20.0) -> list[tuple[int, int, int, str]]:
     caller degrades to the PID file instead of hanging forever.
     """
     ps = (
-        "Get-CimInstance Win32_Process | ForEach-Object { "
+        _UTF8_PREFIX
+        + "Get-CimInstance Win32_Process | ForEach-Object { "
         '"$($_.ProcessId)`t$($_.ParentProcessId)`t'
         "$([int64]([datetime]$_.CreationDate).Ticks)`t$($_.CommandLine)\" }"
     )
     try:
         result = subprocess.run(
             [_POWERSHELL_EXE, "-NoProfile", "-NonInteractive", "-Command", ps],
-            capture_output=True, text=True, timeout=timeout,
+            capture_output=True, timeout=timeout,
+            creationflags=CREATE_NO_WINDOW,
         )
     except (OSError, subprocess.TimeoutExpired):
         return []
     rows: list[tuple[int, int, int, str]] = []
-    for line in (result.stdout or "").splitlines():
+    for line in _decode(result.stdout or b"").splitlines():
         parts = line.rstrip("\r\n").split("\t", 3)
         if len(parts) < 3:
             continue
@@ -104,7 +126,8 @@ def kill_pids(pids: list[int]) -> int:
         try:
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(pid)],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, timeout=30,
+                creationflags=CREATE_NO_WINDOW,
             )
             killed += 1
         except (OSError, subprocess.TimeoutExpired):
@@ -142,11 +165,12 @@ def _pid_cmdline(pid: int) -> str | None:
         result = subprocess.run(
             [_POWERSHELL_EXE, "-NoProfile", "-Command",
              f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"],
-            capture_output=True, text=True, timeout=8,
+            capture_output=True, timeout=8,
+            creationflags=CREATE_NO_WINDOW,
         )
     except Exception:
         return None
-    out = (result.stdout or "").strip()
+    out = _decode(result.stdout or b"").strip()
     return out or None
 
 

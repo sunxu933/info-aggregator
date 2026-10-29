@@ -1,24 +1,27 @@
 """
 info-aggregator 应用栈看门狗 (Windows 原生; 只启动, 不杀进程).
 
-背景: 本栈没有容器编排守护 -- Redis 跑在 WSL 里, backend/celery/frontend
-是 pythonw.exe 散进程, 观察期内已多次自行倒下且无人拉起。本脚本按
-check-services.bat 的端口探测思路逐个体检, 谁死了就把谁拉起来:
+背景: 本栈没有容器编排守护 -- backend/celery/frontend 是 pythonw.exe 散进程,
+观察期内已多次自行倒下且无人拉起。本脚本按 check-services.bat 的端口探测
+思路逐个体检, 谁死了就把谁拉起来:
 
-  1. WSL keeper session      hidden `wsl.exe -d Ubuntu -e sleep infinity`
-  2. Redis (WSL)             127.0.0.1:6379  -> WSL systemd redis-server 单元
-                                                (兜底: start_redis 裸 daemonize)
-  3. backend uvicorn         127.0.0.1:8000  -> scripts/launch_backend.py
-  4. celery fetch/discovery  PID+命令行校验   -> scripts/launch_worker.py
-  5. celery beat             PID+命令行校验   -> scripts/launch_beat.py
-  6. frontend next dev       127.0.0.1:3000  -> scripts/launch_frontend.py
+  1. WSL keeper session       hidden `wsl.exe -d Ubuntu -e sleep infinity`
+  2. Redis (Memurai 服务)      127.0.0.1:6379  -> Windows 服务 Memurai
+  3. PostgreSQL (Windows 服务) 127.0.0.1:5433  -> Windows 服务 postgresql-x64-16
+  4. backend uvicorn          127.0.0.1:8000  -> scripts/launch_backend.py
+  5. celery fetch/discovery   PID+命令行校验   -> scripts/launch_worker.py
+  6. celery beat              PID+命令行校验   -> scripts/launch_beat.py
+  7. frontend                 127.0.0.1:3000  -> scripts/launch_frontend.py
 
-为什么需要 keeper: WSL 3.x 判断发行版"空闲"只看 **Windows 侧** 的 wsl.exe
-客户端数量 —— 最后一个客户端退出时整个发行版被拆除(systemd 全部停掉、
-容器被杀)。发行版内部的进程不计入, 所以 ``[boot] command = /bin/sleep
-infinity`` 实测无效(发行版仍会 Stopped); 必须常驻一个 Windows 侧的
-wsl.exe 会话。实测: 静默 200s 无 keeper -> 发行版 Stopped、6379 消失;
-有 keeper 时静默 150s -> 6379 稳定。
+Redis 已于 2026-10-29 从 WSL 迁到 Windows 原生 Memurai (D:\\Memurai)。迁移前
+Redis 住在 WSL 里, 整个栈最脆弱的一环是这条因果链:
+
+    Redis 断 -> backend/celery 断连 -> 最后一个 WSL 客户端离开 -> 发行版被拆除
+    -> Redis 再无人拉起 -> 死循环
+
+Redis 现在是 Windows 服务, 这条链断了: 栈不再依赖 WSL, 也不再依赖任何端口
+转发隧道。keeper 会话仍然保留, 但它现在只为同一发行版里别的项目的容器兜底
+(那个发行版里还有 12 个 octo-* 容器), 与本栈的存活无关。
 
 设计约束:
   - 只 start 不 kill: 停止一律用 stop_all.py; 停止后看门狗会在下一个
@@ -30,6 +33,12 @@ wsl.exe 会话。实测: 静默 200s 无 keeper -> 发行版 Stopped、6379 消�
   - 并发互斥: logs/watchdog.lock 按修改时间判活, 超过 10 分钟视为死锁
     可接管; 同一时刻只有一个实例真正执行检查, 避免 --once 与循环模式
     双实例同时 spawn。
+  - 单轮熔断: 一轮检查有硬性时限 (PASS_TIMEOUT_SECONDS)。WMI/PowerShell
+    调用曾经把整轮卡死, 计划任务随后报"已有实例在运行", 之后每一轮都被
+    跳过 -- 整个看门狗就此静默失灵。现在超时即自杀: 锁变成死 PID, 下一
+    轮由 acquire_lock 接管。
+  - 单项隔离: 任何一项检查抛异常只记录不中断整轮, 避免一个坏检查饿死
+    其它组件的自愈。
   - 日志: logs/watchdog.log, 全 ASCII 行 (>5MB 轮转到 .log.1), 规避
     中文 Windows 控制台 cp936 编码陷阱。
 
@@ -41,11 +50,13 @@ wsl.exe 会话。实测: 静默 200s 无 keeper -> 发行版 Stopped、6379 消�
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -69,11 +80,16 @@ except Exception:  # noqa: BLE001 - never block startup on a console tweak
 
 sys.path.insert(0, str(SCRIPT_DIR))
 from _celery_guard import find_role_pids, process_snapshot, prune_extra  # noqa: E402
-from start_redis import (
-    WSL_DISTRO,  # noqa: E402
-    redis_reachable,  # noqa: E402
+from start_redis import (  # noqa: E402
+    MEMURAI_SERVICE,
+    redis_ping,
+    service_action,
+    service_state,
 )
-from start_redis import start_redis as _start_redis  # noqa: E402
+
+# The keeper only exists to hold the WSL distro open for the third-party
+# containers that share it; this stack itself no longer needs WSL.
+WSL_DISTRO = "Ubuntu"
 
 CREATE_NO_WINDOW = 0x08000000
 DETACHED_PROCESS = 0x00000008
@@ -82,12 +98,10 @@ LOCK_STALE_SECONDS = 600  # 锁超过 10 分钟没有心跳视为死锁, 可接�
 RESTART_COOLDOWN_SECONDS = 300  # 同一服务两次拉起之间的最小间隔
 LOG_ROTATE_BYTES = 5 * 1024 * 1024
 PORT_WAIT_SECONDS = 20  # 刚拉起后等待端口就绪的上限
-# Redis lives in WSL: a cold distro start plus systemd taking redis-server
-# up needs 30-60s (measured 2026-10-29). A 20s window reported a healthy
-# recovery as "still down".
-REDIS_WAIT_SECONDS = 90
-REDIS_PORT = 6379
-REDIS_UNIT = "redis-server"  # WSL 内 systemd 托管的 Redis 单元
+# Memurai is a Windows service: it answers in well under a second. The window
+# is generous because the scheduler may also be busy starting the next pass.
+REDIS_WAIT_SECONDS = 45
+PASS_TIMEOUT_SECONDS = 240  # 单轮硬时限; 超时即自杀 (见模块 docstring)
 KEEPER_MARK = "sleep infinity"  # 常驻 wsl.exe 会话的命令行标记
 CELERY_READY_SECONDS = 60  # 拉起 celery 后等待进程出现的上限
 PG_PORT = 5433
@@ -291,7 +305,11 @@ def keeper_alive(rows: list[tuple[int, int, int, str]] | None = None) -> bool:
     inside the distro does NOT count -- the boot-command keeper
     (``[boot] command = /bin/sleep infinity``) was measured to be useless
     here, while one long-lived Windows-side client is enough to hold the
-    distro up (verified: 150s idle with the keeper alive kept port 6379 up).
+    distro up.
+
+    Since Redis moved to Memurai this stack no longer depends on the keeper.
+    It is kept because the same distro hosts another project's containers,
+    which would otherwise be torn down whenever the machine goes idle.
     """
     if rows is None:
         rows = process_snapshot()
@@ -335,9 +353,9 @@ def check_keeper(
     if len(sessions) > 1:
         # Do NOT kill the extras here. Measured 2026-10-29: killing keeper
         # sessions in bulk tears the distro down (the last client leaving
-        # triggers the WSL teardown), which takes Redis down with it. The
-        # extras are harmless as long as one keeper stays; report them
-        # instead of creating an outage.
+        # triggers the WSL teardown), which takes the third-party containers
+        # in that distro down with it. The extras are harmless as long as
+        # one keeper stays; report them instead of creating an outage.
         log(f"keeper: {len(sessions)} sessions alive (extras left alone on "
             f"purpose -- killing them risks tearing WSL down)")
     if sessions:
@@ -350,143 +368,57 @@ def check_keeper(
     log(f"keeper: now alive = {keeper_alive()}")
 
 
-def _wsl_run(args: list[str], timeout: float, user: str | None = None) -> subprocess.CompletedProcess:
-    """Run a command inside the WSL distro, hidden (best effort).
+def heal_redis(state: dict[str, dict[str, float]], now: float) -> None:
+    """Bring Redis back by (re)starting the Memurai Windows service.
 
-    ``-u <user>`` must come before ``-e``; after ``-e`` everything is treated
-    as the command to execute (passing it there fails with
-    ``execvpe(-u) failed``).
+    Memurai Developer Edition shuts itself down after 10 days and the
+    Windows service has no automatic restart configured, so this path is
+    not theoretical -- it is the normal way the stack recovers.
+
+    A service that is "Running" but does not answer is stuck, so it gets a
+    Restart instead of a Start (Start on a running service is a no-op and
+    would silently leave Redis down).
     """
-    cmd = ["wsl", "-d", WSL_DISTRO]
-    if user:
-        cmd += ["-u", user]
-    cmd += ["-e", *args]
-    return subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        creationflags=CREATE_NO_WINDOW,
-    )
+    restart_if_due("redis", "__service__", state, now)
+    current = service_state(MEMURAI_SERVICE)
+    if current == "NotInstalled":
+        log(f"redis: service {MEMURAI_SERVICE} is not installed - cannot heal")
+        return
+    if current == "Unknown":
+        log(f"redis: cannot read the state of service {MEMURAI_SERVICE}")
+        return
+
+    action = "Restart" if current == "Running" else "Start"
+    rc, err = service_action(action, MEMURAI_SERVICE)
+    if rc != 0:
+        log(f"redis: {action}-Service failed: {err or '?'}")
+        return
+    log(f"redis: {action}-Service {MEMURAI_SERVICE} issued (state was {current})")
 
 
-def wsl_redis_ping() -> str:
-    """Ask the Redis inside WSL whether it answers (PONG / other)."""
-    try:
-        result = _wsl_run(
-            ["bash", "-lc",
-             "redis-cli ping 2>&1 || echo NO-REDIS"],
-            timeout=45,
-        )
-        return (result.stdout or "").strip().splitlines()[-1] if result.stdout else "?"
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return f"ERROR {exc!r}"
+def check_redis(state: dict[str, dict[str, float]], now: float) -> bool:
+    """Check that Redis really answers, not just that the port is open.
 
-
-def rebuild_wsl_network() -> None:
-    """Rebuild the Windows -> WSL relay.
-
-    Measured failure mode (2026-10-29): Redis answered PONG *inside* WSL but
-    6379 was unreachable from Windows. The WSL2 relay had dropped the
-    localhost tunnel and did not rebuild it by itself; the only reliable
-    repair was a full `wsl --shutdown` followed by relaunching the distro.
-
-    This is the weakest link of the whole topology: Redis lives in WSL and
-    is only reachable through that relay.
+    A plain TCP connect is only a port probe: the old WSL relay accepted
+    connections while never answering, which looked healthy to a port
+    probe and hung every real command until its socket timeout. A real RESP
+    PING is the only check that tells the truth.
     """
-    log("redis: rebuilding the WSL relay (wsl --shutdown + relaunch)")
-    try:
-        subprocess.run(
-            ["wsl.exe", "--shutdown", WSL_DISTRO],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120, creationflags=CREATE_NO_WINDOW,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        log(f"redis: wsl --shutdown failed: {exc!r}")
-        return
-    time.sleep(5)
-    try:
-        _wsl_run(["bash", "-lc", "systemctl start redis-server || true"],
-                 timeout=120, user="root")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        log(f"redis: relaunch failed: {exc!r}")
-        return
-    log("redis: WSL relaunched")
-
-
-def heal_redis() -> None:
-    """Bring Redis back. Preferred path: the WSL systemd unit.
-
-    The distro ships an enabled ``redis-server.service`` with
-    ``Restart=always`` (it self-recovered within 1s when killed during
-    testing), so it is the single source of truth for Redis. The bare
-    ``--daemonize`` start from start_redis.py is only a fallback for distros
-    without systemd -- running both is how this box ended up with zombie
-    daemons fighting over the port.
-    """
-    try:
-        result = _wsl_run(
-            ["systemctl", "start", REDIS_UNIT], timeout=90, user="root"
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        log(f"redis: systemctl attempt failed: {exc!r}")
-        result = None
-    if result is not None and result.returncode == 0:
-        log(f"redis: systemctl start {REDIS_UNIT} ok")
-        return
-    if result is not None:
-        err = (result.stderr or "").strip().splitlines()
-        log(
-            f"redis: systemctl start {REDIS_UNIT} rc={result.returncode}"
-            + (f": {err[-1]}" if err else "")
-        )
-    # Fallback: bare daemonize (no systemd / unit missing).
-    try:
-        ok = _start_redis()
-    except Exception as exc:  # noqa: BLE001 - report and keep going
-        log(f"redis: start_redis raised: {exc!r}")
-        ok = False
-    log(f"redis: start_redis fallback result {ok}")
-
-
-def check_redis() -> bool:
-    if redis_reachable():
-        log("redis: OK")
+    reply = redis_ping()
+    if reply == "PONG":
+        log("redis: OK (PONG)")
         return True
 
-    # Redis is unreachable from Windows. Two distinct failure modes were
-    # measured on 2026-10-29:
-    #
-    #   a) the whole WSL distro was torn down (it happens when the last
-    #      client session leaves), so Redis went down with it;
-    #   b) Redis was alive inside WSL but the Windows->WSL relay was
-    #      broken, so only the port was unreachable.
-    #
-    # The ping also has a side effect: connecting to a stopped distro
-    # starts it. That is why the "rebuild" branch only runs after the
-    # start attempt has failed -- otherwise we would shut down the very
-    # distro we just brought up.
-    ping = wsl_redis_ping()
-    if ping == "PONG":
-        log("redis: alive inside WSL but unreachable from Windows (relay broken)")
-        rebuild_wsl_network()
-    else:
-        log(f"redis: DOWN (inside WSL: {ping}) -> starting the unit")
-        heal_redis()
-        if wait_for_port(REDIS_PORT, REDIS_WAIT_SECONDS):
+    log(f"redis: DOWN (PING -> {reply}) -> healing the {MEMURAI_SERVICE} service")
+    heal_redis(state, now)
+
+    deadline = time.monotonic() + REDIS_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        if redis_ping() == "PONG":
             log("redis: recovered")
             return True
-        log("redis: still down after starting the unit -> rebuilding the distro")
-        rebuild_wsl_network()
-
-    if wait_for_port(REDIS_PORT, REDIS_WAIT_SECONDS):
-        log("redis: recovered")
-        return True
-        log("redis: recovered")
-        return True
-    log("redis: still down after restart attempt")
+        time.sleep(2)
+    log("redis: still down after the service restart")
     return False
 
 
@@ -580,9 +512,43 @@ def check_postgres(state: dict[str, dict[str, float]], now: float) -> bool:
     return False
 
 
+@contextlib.contextmanager
+def guard(label: str):
+    """Isolate one check so a broken probe cannot starve the whole pass."""
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 - report and keep going
+        log(f"{label}: check raised {exc!r}")
+
+
+def _enforce_pass_budget(started: float) -> None:
+    """Hard-abort a pass that overruns its budget.
+
+    A hung WMI/PowerShell call used to freeze the watchdog for good: the
+    scheduled task then refused every later run with "an instance is already
+    running" and the whole stack lost its protection without a word in the
+    log. Dying on purpose turns that into a visible, recoverable failure --
+    the lock keeps a dead PID, which ``acquire_lock`` recognises and takes
+    over on the next run.
+    """
+    while True:
+        time.sleep(5)
+        elapsed = time.monotonic() - started
+        if elapsed > PASS_TIMEOUT_SECONDS:
+            log(
+                f"watchdog: pass exceeded the {PASS_TIMEOUT_SECONDS}s budget "
+                f"-> aborting (PID {os.getpid()})"
+            )
+            os._exit(3)
+
+
 def run_once() -> bool:
     """One check-and-heal pass. Returns True when everything is up."""
     log("=== watchdog pass start ===")
+    budget = threading.Thread(
+        target=_enforce_pass_budget, args=(time.monotonic(),), daemon=True
+    )
+    budget.start()
     state = load_state()
     now = time.time()
     all_ok = True
@@ -595,38 +561,43 @@ def run_once() -> bool:
     else:
         log(f"process snapshot: {len(rows)} processes")
 
-    # The keeper must be checked *first*: if the distro was torn down, the
-    # Redis probe below would boot a fresh VM and then lose it again when the
-    # short-lived wsl.exe probe session exits.
-    check_keeper(state, now, rows)
+    # The keeper must be checked *first*: it holds the shared WSL distro
+    # open for the third-party containers that live there.
+    with guard("keeper"):
+        check_keeper(state, now, rows)
 
     # PostgreSQL first: without it the API, the workers and the tasks all
     # fail with connection errors, and the rest of the healing is pointless.
-    if not check_postgres(state, now):
-        all_ok = False
+    with guard("postgres"):
+        if not check_postgres(state, now):
+            all_ok = False
 
-    if not check_redis():
-        all_ok = False  # consumers can still start, but report honestly
+    with guard("redis"):
+        if not check_redis(state, now):
+            all_ok = False  # consumers can still start, but report honestly
 
     for name, port, launcher, wait_s in PORT_SERVICES:
-        if tcp_up(port):
-            log(f"{name}: OK (port {port})")
-            continue
-        log(f"{name}: DOWN (port {port})")
-        restart_if_due(name, launcher, state, now)
-        if wait_for_port(port, wait_s):
-            log(f"{name}: recovered (port {port})")
-        else:
-            log(f"{name}: still down after restart attempt")
-            all_ok = False
+        with guard(name):
+            if tcp_up(port):
+                log(f"{name}: OK (port {port})")
+                continue
+            log(f"{name}: DOWN (port {port})")
+            restart_if_due(name, launcher, state, now)
+            if wait_for_port(port, wait_s):
+                log(f"{name}: recovered (port {port})")
+            else:
+                log(f"{name}: still down after restart attempt")
+                all_ok = False
 
     # Celery roles are counted across ALL live processes, not just the PID
     # file: duplicates are the real failure mode here (several beat
     # processes would fire the same periodic schedule repeatedly, which
     # means repeated fetches and repeated LLM billing).
-    check_celery_roles(state, now, CELERY_WORKER_ROLES, "launch_worker.py",
-                       "celery-workers")
-    check_celery_roles(state, now, ("beat",), "launch_beat.py", "celery-beat")
+    with guard("celery"):
+        check_celery_roles(state, now, CELERY_WORKER_ROLES, "launch_worker.py",
+                           "celery-workers")
+    with guard("celery-beat"):
+        check_celery_roles(state, now, ("beat",), "launch_beat.py", "celery-beat")
 
     log(f"=== watchdog pass end (all_ok={all_ok}) ===")
     return all_ok
