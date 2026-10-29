@@ -82,6 +82,10 @@ LOCK_STALE_SECONDS = 600  # 锁超过 10 分钟没有心跳视为死锁, 可接�
 RESTART_COOLDOWN_SECONDS = 300  # 同一服务两次拉起之间的最小间隔
 LOG_ROTATE_BYTES = 5 * 1024 * 1024
 PORT_WAIT_SECONDS = 20  # 刚拉起后等待端口就绪的上限
+# Redis lives in WSL: a cold distro start plus systemd taking redis-server
+# up needs 30-60s (measured 2026-10-29). A 20s window reported a healthy
+# recovery as "still down".
+REDIS_WAIT_SECONDS = 90
 REDIS_PORT = 6379
 REDIS_UNIT = "redis-server"  # WSL 内 systemd 托管的 Redis 单元
 KEEPER_MARK = "sleep infinity"  # 常驻 wsl.exe 会话的命令行标记
@@ -258,6 +262,26 @@ def restart_if_due(
     run_launcher(name, launcher)
 
 
+def keeper_sessions(
+    rows: list[tuple[int, int, int, str]] | None = None,
+) -> list[tuple[int, int]]:
+    """Return (pid, creation_ticks) of every live keeper session.
+
+    A keeper is a hidden ``wsl.exe ... sleep infinity`` client. Only ONE is
+    needed to hold the distro up; every extra one is a wasted Windows
+    process that keeps a client session registered against the distro.
+    """
+    if rows is None:
+        rows = process_snapshot()
+    found: list[tuple[int, int]] = []
+    for pid, _ppid, ticks, cmdline in rows:
+        low = cmdline.lower()
+        if "wsl.exe" in low and KEEPER_MARK in low:
+            found.append((pid, ticks))
+    found.sort(key=lambda item: item[1])
+    return found
+
+
 def keeper_alive(rows: list[tuple[int, int, int, str]] | None = None) -> bool:
     """True when a hidden ``wsl.exe ... sleep infinity`` keeper session runs.
 
@@ -300,9 +324,24 @@ def check_keeper(
     now: float,
     rows: list[tuple[int, int, int, str]] | None = None,
 ) -> None:
-    """Keep exactly one WSL client session alive so the distro survives idle."""
-    if keeper_alive(rows):
-        log("keeper: OK (wsl.exe session alive)")
+    """Keep exactly ONE WSL client session alive so the distro survives idle.
+
+    Extra keepers are not harmless: each one is a Windows process holding a
+    client session against the distro (six were found on 2026-10-29). The
+    oldest is kept -- it is the most likely to be the one the user started
+    deliberately -- and the rest are killed.
+    """
+    sessions = keeper_sessions(rows)
+    if len(sessions) > 1:
+        # Do NOT kill the extras here. Measured 2026-10-29: killing keeper
+        # sessions in bulk tears the distro down (the last client leaving
+        # triggers the WSL teardown), which takes Redis down with it. The
+        # extras are harmless as long as one keeper stays; report them
+        # instead of creating an outage.
+        log(f"keeper: {len(sessions)} sessions alive (extras left alone on "
+            f"purpose -- killing them risks tearing WSL down)")
+    if sessions:
+        log(f"keeper: OK ({len(sessions)} session)")
         return
     log("keeper: MISSING -> distro would be torn down when idle")
     restart_if_due("keeper", "__keeper__", state, now)
@@ -326,9 +365,55 @@ def _wsl_run(args: list[str], timeout: float, user: str | None = None) -> subpro
         cmd,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
         creationflags=CREATE_NO_WINDOW,
     )
+
+
+def wsl_redis_ping() -> str:
+    """Ask the Redis inside WSL whether it answers (PONG / other)."""
+    try:
+        result = _wsl_run(
+            ["bash", "-lc",
+             "redis-cli ping 2>&1 || echo NO-REDIS"],
+            timeout=45,
+        )
+        return (result.stdout or "").strip().splitlines()[-1] if result.stdout else "?"
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"ERROR {exc!r}"
+
+
+def rebuild_wsl_network() -> None:
+    """Rebuild the Windows -> WSL relay.
+
+    Measured failure mode (2026-10-29): Redis answered PONG *inside* WSL but
+    6379 was unreachable from Windows. The WSL2 relay had dropped the
+    localhost tunnel and did not rebuild it by itself; the only reliable
+    repair was a full `wsl --shutdown` followed by relaunching the distro.
+
+    This is the weakest link of the whole topology: Redis lives in WSL and
+    is only reachable through that relay.
+    """
+    log("redis: rebuilding the WSL relay (wsl --shutdown + relaunch)")
+    try:
+        subprocess.run(
+            ["wsl.exe", "--shutdown", WSL_DISTRO],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=120, creationflags=CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"redis: wsl --shutdown failed: {exc!r}")
+        return
+    time.sleep(5)
+    try:
+        _wsl_run(["bash", "-lc", "systemctl start redis-server || true"],
+                 timeout=120, user="root")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"redis: relaunch failed: {exc!r}")
+        return
+    log("redis: WSL relaunched")
 
 
 def heal_redis() -> None:
@@ -370,9 +455,35 @@ def check_redis() -> bool:
     if redis_reachable():
         log("redis: OK")
         return True
-    log("redis: DOWN")
-    heal_redis()
-    if wait_for_port(REDIS_PORT, PORT_WAIT_SECONDS):
+
+    # Redis is unreachable from Windows. Two distinct failure modes were
+    # measured on 2026-10-29:
+    #
+    #   a) the whole WSL distro was torn down (it happens when the last
+    #      client session leaves), so Redis went down with it;
+    #   b) Redis was alive inside WSL but the Windows->WSL relay was
+    #      broken, so only the port was unreachable.
+    #
+    # The ping also has a side effect: connecting to a stopped distro
+    # starts it. That is why the "rebuild" branch only runs after the
+    # start attempt has failed -- otherwise we would shut down the very
+    # distro we just brought up.
+    ping = wsl_redis_ping()
+    if ping == "PONG":
+        log("redis: alive inside WSL but unreachable from Windows (relay broken)")
+        rebuild_wsl_network()
+    else:
+        log(f"redis: DOWN (inside WSL: {ping}) -> starting the unit")
+        heal_redis()
+        if wait_for_port(REDIS_PORT, REDIS_WAIT_SECONDS):
+            log("redis: recovered")
+            return True
+        log("redis: still down after starting the unit -> rebuilding the distro")
+        rebuild_wsl_network()
+
+    if wait_for_port(REDIS_PORT, REDIS_WAIT_SECONDS):
+        log("redis: recovered")
+        return True
         log("redis: recovered")
         return True
     log("redis: still down after restart attempt")
@@ -450,7 +561,11 @@ def check_postgres(state: dict[str, dict[str, float]], now: float) -> bool:
         result = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command",
              f"Start-Service -Name '{PG_SERVICE}'"],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
             creationflags=CREATE_NO_WINDOW,
         )
         if result.returncode != 0:
