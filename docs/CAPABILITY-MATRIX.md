@@ -570,6 +570,25 @@ Redis(在 WSL 内)断  →  backend/celery 断连
           "All 932 due sources are already queued or running"
 ```
 
+**真机 beat tick 验证(19:30 那一轮,修复后)**:
+
+```
+[19:30:00] beat: Sending due task fetch-content-hourly (schedule_fetch_task)
+[19:31:02] Scheduling fetch for 1 sources (rss=1, web_scrape=0, skipped_already_queued=903)
+[19:31:02] Task schedule_fetch_task succeeded in 5.82s
+```
+
+对照修复前的同一件事(2026-10-30 09:30 的日志):
+
+```
+[09:30:43] Scheduling fetch for 1370 sources (rss=115, web_scrape=1255)
+[09:30:50] Scheduling fetch for 1370 sources (rss=115, web_scrape=1255)   ← 12 秒内第 3 次
+[09:30:55] Scheduling fetch for 1370 sources (rss=115, web_scrape=1255)
+```
+
+**修复前**:调度器每 5 秒就把 1,370 个信源再排一遍,队列自己养自己。
+**修复后**:63 秒内执行一次,只补入 1 个真正到期的信源,跳过 903 个已在队列的。
+
 **靶子 3 的两个数字要分清**:
 
 - **import 期**(进程刚起、还没干活):`app.main` 182.9 → **106.3MB**,
