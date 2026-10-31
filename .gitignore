@@ -160,3 +160,6 @@ e2e_screenshots/
 
 # reset_articles.py 产生的备份产物
 _articles_backup_*.json
+
+# 数据库备份 (pg_dump 产物, 不入库)
+backups/
