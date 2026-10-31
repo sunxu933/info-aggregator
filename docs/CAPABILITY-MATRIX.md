@@ -618,6 +618,86 @@ Redis(在 WSL 内)断  →  backend/celery 断连
 `_queue_backlog.py` / `_throughput.py` / `_cleanup_audit.py` / `_db_state.py` /
 `_verify_dedup.py` / `_verify_scoring.py` / `_run_cleanups.py` / `_purge_fetch_queue.py`
 
+### 6.3 评分管道的日期断链(2026-10-31,比数据积压更严重)
+
+**"每日 Top20"失效的根因不是数据太多,是三步管道里只有一步丢了日期。**
+
+`daily_scoring_workflow`(`scoring_tasks.py:1401-1414`)把同一个 `date`
+一路传给六个步骤,但各步对它的用法不一致:
+
+| 步骤 | 对 date 的用法 | |
+|---|---|---|
+| `score_stage1_task` | `article.score_date = target_date.date()` | 写入 ✓ |
+| **`score_stage2_task`** | **完全忽略** | **断点 ✗** |
+| `aggregate_scores_task` | 不需要日期(聚合全部有 p2 的) | 无关 |
+| `generate_top20_task` | `Article.score_date == target_date.date()` | 读取 ✓ |
+
+**断点的具体形状**(`scoring_tasks.py:796-811`,修复前):
+
+```python
+select(Article).where(and_(
+    Article.domain_id == domain_id,
+    Article.p1_raw_score.is_not(None),
+    Article.processing_status.in_([STAGE1_COMPLETED, STAGE2_FAILED]),
+    ...
+)).order_by(desc(Article.p1_raw_score)).limit(candidate_count)
+```
+
+没有日期条件 → 候选 = 该域**全部** `stage1_completed` 文章里 p1 分数最高的 N 篇。
+
+**后果(全部一手实测)**:
+
+| 现象 | 数据 |
+|---|---|
+| 日预算被历史文章吃掉 | 旧逻辑一天约 **125 篇配额(占 200 的 62%)**花在非当天的文章上 |
+| 老文章霸占精排 | 8 月老文章覆盖率 **100%**(7/7、61/61、55/55…);10-31 当天 **0%** |
+| Top20 停在历史 | 修复前 23 篇 Top20 **全部** `score_date=10-29`,当天发布 0 篇 |
+| 在制品堆积 | **5,470 / 7,339 篇(74.5%)**卡在 `stage1_completed`(无 p2、无最终分) |
+
+**为什么日预算不是瓶颈**:`scoring_daily_limit=200` 计的是**新增文章数**
+(`_check_and_increment_daily(len(pending_indices))`),缓存命中不占预算;
+而 Top20 实际需求是 6 域 × 20 篇 = **120 篇 < 200**。预算够用,
+**是选文口径把预算花错了地方**。
+
+**修法**:
+
+1. 候选查询加 `Article.score_date == 目标日`;日期解析抽成 `_resolve_score_date`,
+   与 stage1/top20 完全同口径;候选条件抽成 `_stage2_candidate_filters`,
+   供选文与配额计数共用(两处口径漂移会让"计数说有 10 篇、选文挑出别的域")。
+2. 多域配额公平性:`scoring_daily_limit` 是**全局**预算,原按 domain id 顺序
+   处理会让候选最多的域吃光配额、小域一篇都精排不到 → 改为按该域在目标日的
+   候选数**升序**处理。
+
+**验证(影子库端到端 + 真库实跑)**:
+
+| | LLM 配额 | Top20 篇数 | score_date |
+|---|---|---|---|
+| 影子库 · 旧逻辑 | 310 篇 | 23 篇 | {10-30: 23} |
+| 影子库 · 新逻辑 | **154 篇** | **42 篇** | {10-30: 42} |
+| 真库 · 修复前 | — | 23 篇 | {10-29: 23} |
+| 真库 · 修复后(真实 LLM) | 164 次额外调用 | **44 篇** | **{10-31: 44}** |
+
+真库 Top20 按域从 {1: 3, 9: 20} 变成 **{1: 20, 9: 20, 12: 4}**,
+内容也从 10-29 的存量换成了当日的 AI 企业应用新闻。
+
+**新增护栏**:契约断言「有 `p1_raw_score` 必有 `score_date`」——
+这是日期窗口的**前提不变式**(stage1 原子地写这两个字段,真库 0 例外),
+stage1 一旦被改坏,阶段二会静默地漏掉文章,这条断言会立刻变红。
+
+**代价(如实记录)**:历史积压的 5,470 篇不再被自动精排 —— 日预算 200 篇本来就
+喂不饱它们,而 Top20 只需要每域 20 篇。需要回填时显式传日期
+(`score_stage2_task(domain_id, date="2026-10-27")`)。日志里会打
+`backlog_outside_date` 暴露这个规模。
+
+**⚠️ 口径提醒**:Top20 用的是 **UTC 日期**,不是北京时间。实测 Top20 在
+10-30 03:11(北京)被标记而 `score_date=10-29` —— 那时 UTC 还是 10-29(19:11)。
+
+**复现**:`backend/scripts/_stage2_audit.py`(定位覆盖率断层)/
+`_stage2_select_diff.py`(新旧选文逐篇对照,只读)/
+`_shadow_stage2_rehearsal.py`(影子库端到端演练)/
+`_llm_budget.py`(日预算与实际用量)/ `_capacity_audit.py`(吞吐与转化率)/
+`_top20_snapshot.py`(Top20 快照与对照)
+
 
 
 ---

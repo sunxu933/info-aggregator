@@ -1,0 +1,232 @@
+[
+ {
+  "domain_id": 1,
+  "daily_rank": 1,
+  "score_date": "2026-10-29",
+  "title": "Rafael Weiss - Connecting Real Estate with Demand",
+  "url": "https://www.proptechespresso.com/rafael-weiss-connecting-real-estate-with-demand/",
+  "p1": 0.5014,
+  "p2": 0.6375,
+  "final": 0.5967
+ },
+ {
+  "domain_id": 1,
+  "daily_rank": 2,
+  "score_date": "2026-10-29",
+  "title": "我中心成员赴重庆参加第21届中国建筑学会工程管理研究分会年会暨工程管理教育论坛-BIM实验研究中心",
+  "url": "https://bim.szu.edu.cn/info/1061/2103.htm",
+  "p1": 0.5245,
+  "p2": 0.5765,
+  "final": 0.5609
+ },
+ {
+  "domain_id": 1,
+  "daily_rank": 3,
+  "score_date": "2026-10-29",
+  "title": "喜报！我中心研究生在首届深圳大学AI4S大赛中获奖！-BIM实验研究中心",
+  "url": "https://bim.szu.edu.cn/info/1061/2093.htm",
+  "p1": 0.3743,
+  "p2": 0.564,
+  "final": 0.5071
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 1,
+  "score_date": "2026-10-29",
+  "title": "详细拆解 Pi Agent：产品经理搞懂 Agent 的最佳实践",
+  "url": "https://www.yunyingpai.com/product-operation/1067781.html",
+  "p1": 0.6849,
+  "p2": 0.8767,
+  "final": 0.8191
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 2,
+  "score_date": "2026-10-29",
+  "title": "Building an Agentic AI Platform on Amazon Bedrock AgentCore",
+  "url": "https://aws.amazon.com/blogs/machine-learning/building-an-agentic-ai-platform-on-amazon-bedrock-agentcore/",
+  "p1": 0.7965,
+  "p2": 0.8287,
+  "final": 0.8191
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 3,
+  "score_date": "2026-10-29",
+  "title": "出海变局：流量失灵，30%的消费者因AI弃品牌而去",
+  "url": "https://www.yunyingpai.com/news/1067804.html",
+  "p1": 0.7464,
+  "p2": 0.8092,
+  "final": 0.7904
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 4,
+  "score_date": "2026-10-29",
+  "title": "Systems Thinking Is Vital in the Age of AI",
+  "url": "https://spectrum.ieee.org/systems-thinking-vital-in-ai",
+  "p1": 0.8771,
+  "p2": 0.7048,
+  "final": 0.7565
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 5,
+  "score_date": "2026-10-29",
+  "title": "从 GEO 实战重新理解知识图谱",
+  "url": "https://www.yunyingpai.com/channel/1067770.html",
+  "p1": 0.7737,
+  "p2": 0.7167,
+  "final": 0.7338
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 6,
+  "score_date": "2026-10-29",
+  "title": "Oracle AI World 26 - HCM customers want agents, but process, data and legal sign-off come first",
+  "url": "https://diginomica.com/oracle-ai-world-26-hcm-customers-want-agents-process-data-and-legal-sign-come-first",
+  "p1": 0.7134,
+  "p2": 0.7346,
+  "final": 0.7282
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 7,
+  "score_date": "2026-10-29",
+  "title": "A good FDE engagement is one that's designed to end",
+  "url": "https://diginomica.com/good-fde-engagement-is-one-designed-to-end",
+  "p1": 0.6835,
+  "p2": 0.7317,
+  "final": 0.7172
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 8,
+  "score_date": "2026-10-29",
+  "title": "Distributed training with Ray Train DLCs and EFA on EKS",
+  "url": "https://aws.amazon.com/blogs/machine-learning/distributed-training-with-ray-train-dlcs-and-efa-on-eks/",
+  "p1": 0.652,
+  "p2": 0.7411,
+  "final": 0.7143
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 9,
+  "score_date": "2026-10-29",
+  "title": "Accelerating software delivery with agentic QA automation using Amazon Nova Act – Part 3",
+  "url": "https://aws.amazon.com/blogs/machine-learning/accelerating-software-delivery-with-agentic-qa-automation-using-amazon-nova-act-part-3/",
+  "p1": 0.6561,
+  "p2": 0.7284,
+  "final": 0.7067
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 10,
+  "score_date": "2026-10-29",
+  "title": "AI主播48小时赚4万打赏，你会为AI花钱吗?",
+  "url": "https://www.yunyingpai.com/news/1067760.html",
+  "p1": 0.7666,
+  "p2": 0.6417,
+  "final": 0.6792
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 11,
+  "score_date": "2026-10-29",
+  "title": "腾讯发布Buddy One：一个账号串起文档、会议、网盘和ima",
+  "url": "https://www.yunyingpai.com/news/1067771.html",
+  "p1": 0.6938,
+  "p2": 0.6567,
+  "final": 0.6678
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 12,
+  "score_date": "2026-10-29",
+  "title": "TRAE 全新上线开发者个人助理：开发界“越用越懂你”的 AI 来了！",
+  "url": "https://www.aixq.cc/79955.html",
+  "p1": 0.8018,
+  "p2": 0.6042,
+  "final": 0.6635
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 13,
+  "score_date": "2026-10-29",
+  "title": "腾讯推出AI大会员，还是熟悉的QQ味道",
+  "url": "https://www.aixq.cc/79787.html",
+  "p1": 0.5816,
+  "p2": 0.691,
+  "final": 0.6582
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 14,
+  "score_date": "2026-10-29",
+  "title": "Netlify-Deploy：一个 SKILL.md 如何接管你的 Netlify 上线流程",
+  "url": "https://www.aixq.cc/80095.html",
+  "p1": 0.6605,
+  "p2": 0.6467,
+  "final": 0.6508
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 15,
+  "score_date": "2026-10-29",
+  "title": "Tech Newsround – A Volatile Night",
+  "url": "https://www.radiofreemobile.com/tech-newsround-a-volatile-night/",
+  "p1": 0.6575,
+  "p2": 0.5842,
+  "final": 0.6062
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 16,
+  "score_date": "2026-10-29",
+  "title": "绕不开的下架潮与千万罚单！海外未成年人监管收紧，社交出海如何破局？",
+  "url": "https://www.yunyingpai.com/news/1067724.html",
+  "p1": 0.6234,
+  "p2": 0.5717,
+  "final": 0.5872
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 17,
+  "score_date": "2026-10-29",
+  "title": "AI and energy - can on-site power generation meet AI's voracious energy needs?",
+  "url": "https://diginomica.com/ai-and-energy-can-site-power-generation-meet-ais-voracious-energy-needs",
+  "p1": 0.6755,
+  "p2": 0.5289,
+  "final": 0.5729
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 18,
+  "score_date": "2026-10-29",
+  "title": "从场景到记忆：体验主题化的实战指南",
+  "url": "https://www.yunyingpai.com/extend/1067722.html",
+  "p1": 0.6492,
+  "p2": 0.5342,
+  "final": 0.5687
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 19,
+  "score_date": "2026-10-29",
+  "title": "大模型辅导作业？孩子用工具须有度_光明网",
+  "url": "https://edu.gmw.cn/2026-10/29/content_39072316.htm",
+  "p1": 0.7119,
+  "p2": 0.5025,
+  "final": 0.5653
+ },
+ {
+  "domain_id": 9,
+  "daily_rank": 20,
+  "score_date": "2026-10-29",
+  "title": "How Zurich is shaping the future of algorithms, 70 years in",
+  "url": "https://research.ibm.com/blog/celebrating-70-years-ibm-research-europe?utm_medium=rss&utm_source=rss",
+  "p1": 0.6764,
+  "p2": 0.5154,
+  "final": 0.5637
+ }
+]

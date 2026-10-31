@@ -480,6 +480,57 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
 调度任务不会被 fetch 积压挡住)。**别的调度项(scoring / discovery / monitor)
 原本就不在 fetch 队列,无需改。**
 
+### 2026-10-31 评分管道断链(阶段二选文丢了日期)
+
+**这是"每日 Top20"失效的根因,比数据积压更严重。**
+
+`daily_scoring_workflow` 把同一个 `date` 一路传下去 ——
+**stage1 用它写 `score_date`,top20 用它读 `score_date`,只有 stage2 把它扔了**:
+
+```
+score_stage1_task(domain_id, date)   → article.score_date = date      ✓
+score_stage2_task(domain_id, date)   → 候选 = 该域全部 stage1_completed  ✗ 断点
+generate_top20_task(domain_id, date) → 取 score_date == date 的前 20   ✓
+```
+
+stage2 的候选查询原本**不含任何日期条件**,只是"按 p1 分数降序取全局前 100 篇"。
+后果(全部实测):
+
+| 现象 | 数据 |
+|---|---|
+| LLM 日预算被历史文章吃掉 | 旧逻辑一天约 **125 篇配额(占 200 的 62%)**花在非当天的文章上 |
+| 老文章霸占精排 | 8 月的老文章覆盖率 **100%**;10-31 当天 **0%** |
+| Top20 停在历史 | 修复前 Top20 全部是 `score_date=10-29`,**当天发布 0 篇** |
+| 在制品堆积 | **5,470 / 7,339 篇(74.5%)**卡在 `stage1_completed`,没有 p2 也没有最终分 |
+
+**修法**:候选查询加 `Article.score_date == 目标日`,日期解析与 stage1/top20
+完全同口径(抽成 `_resolve_score_date`);候选条件抽成 `_stage2_candidate_filters`
+供选文与配额计数共用,避免两处口径漂移。
+
+**附带**:多域配额公平性 —— `scoring_daily_limit` 是**全局**预算,原按 domain id
+顺序处理会让候选最多的域吃光配额、小域一篇都精排不到;改为按该域在目标日的
+候选数**升序**处理。
+
+**验证(影子库 + 真库,两轮条件一致)**:
+
+| | LLM 配额 | Top20 篇数 | score_date 分布 |
+|---|---|---|---|
+| 旧逻辑 | 310 篇 | 23 篇 | {10-29: 23} |
+| 新逻辑 | **154 篇** | **42 篇** | {10-30: 42} |
+
+真库实跑(真实 LLM,目标日 10-31):Top20 **23 篇 → 44 篇**,按域
+{1: 3, 9: 20} → **{1: 20, 9: 20, 12: 4}**,score_date 全部变成 10-31。
+
+**新增 1 条契约断言**:有 `p1_raw_score` 必有 `score_date` —— 这是阶段二日期窗口的
+前提不变式(stage1 原子地写这两个字段,真库实测 0 例外),stage1 一旦改坏立刻变红。
+
+> ⚠️ **日期窗口的代价**:历史积压的 5,470 篇不再被自动精排(它们只能靠显式传日期
+> 回填)。这是有意的 —— 日预算 200 篇本来就喂不饱 5,470 篇,而 Top20 只需要
+> 每域 20 篇。日志里会打 `backlog_outside_date` 暴露这个规模。
+
+> ⚠️ **Top20 用的是 UTC 日期**,不是北京时间。实测:Top20 在 10-30 03:11(北京)
+> 被标记,`score_date=10-29` —— 那时 UTC 还是 10-29(19:11)。
+
 **验证**:全量 pytest **3513 passed / 1 skipped / 0 failed**,`ruff` 全绿,
 契约断言 13 条全过,`tsc --noEmit` + `eslint` 全绿,`runtime_health.py` 无 findings。
 
