@@ -295,9 +295,11 @@ alembic downgrade -1                                # 回滚
 | 项 | 状态 |
 |---|---|
 | Redis | ✅ Windows 原生 **Memurai 4.1.8** 服务(`D:\Memurai`),`127.0.0.1:6379`(**旧的 6380 是失效的 netsh portproxy,已删除**) |
-| PostgreSQL | ✅ Windows 原生 16,`localhost:5433`,Alembic head `a7b8c9d0e1f2` |
+| PostgreSQL | ✅ Windows 原生 16,`localhost:5433`,Alembic head **`f4a5b6c7d8e9`** |
 | Backend / Celery / Frontend | ✅ 一键启动后全部在线,PID 写入 `logs/*.pid` |
-| 测试 | 3396 用例全绿(7m46s → **3m05s**),`ruff check app/ tests/` 全绿,`tsc --noEmit` 全绿 |
+| 测试 | **3513 用例全绿**(6m31s),`ruff check app/ tests/` 全绿,`tsc --noEmit` 全绿,契约断言 13 条全过 |
+| 常驻内存 | 4 个真实进程 Private 合计 **3.07GB → 1.62GB**(重依赖懒加载后) |
+| 数据库 | 195MB → **125MB**(删除从未被查询的 70MB IVFFlat 向量索引) |
 
 ### 本轮修复(2026-10-27)
 
@@ -435,6 +437,48 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
    影响仅为这些文章会被重新评分(多花 LLM 费用),无数据丢失、无正确性影响。
 3. 探针每次从主库取"最新 10 篇" → 主库是活的,输入会漂移。已改为样本冻结入库。
 
+### 2026-10-31 瘦身(死代码见底后,空间转移到运行时/数据/队列)
+
+**先说一个反直觉的结论**:按真实生产入口(`app.main` + 14 个 router + 5 个 celery task)
+做导入图可达性分析,**129 个模块里 126 个可达,生产不可达代码只剩 44 行 / 0.17%**。
+死代码这口井已经见底 —— 想再瘦,空间不在代码可达性上,而在下面四处。
+
+> 踩过的坑:第一版扫描器报"9,849 行不可达(37%)",因为它不认**相对导入**
+> (`from .deduplicator import ...`),把 `content_fetcher` / `source_discovery`
+> 整棵子树误判成死代码;第二版补了父包连接,仍漏掉 `from pkg import submodule`。
+> **按那个数字动手会砍掉正在工作的四层去重。**
+
+| 改动 | 证据 | 结果 |
+|---|---|---|
+| **入队去重守卫** | `Source.last_fetch_at` 只在抓取**结束**时更新,调度器却按"超期"挑信源入队 → 每 15 分钟重复入队一次 | Redis `fetch` 队列 **43,457 → 940**;同一信源的排队副本 **26 份 → 1 份** |
+| **删 70MB 向量索引** | `pg_stat_user_indexes.idx_scan = 0`;`app/` 内**无任何** SQL 向量算子(`cosine_distance` / `<=>` / `ivfflat` 全无命中),相似度在 Python 侧算 | 真库 **195MB → 125MB**(-36%) |
+| **重依赖懒加载** | `celery_app.include` 无条件导入全部任务模块 → 每个进程都扛上 sklearn(+95MB,拖 scipy)、trafilatura(+32MB)、networkx(+21MB) | 常驻 Private **3.07GB → 1.62GB**(-47%) |
+| **清理任务修复** | `cleanup_old_articles` 排在被塞满的 `fetch` 队列后面;且只匹配 `processing_status='completed'` | 回收 **735 篇文章 + 617 行快照**;`fetch_error` 类归零 |
+
+**入队去重怎么实现的**(改 `backend/app/tasks/fetch_tasks.py`):
+
+- 入队时预建一条 `status='pending'` 的 `FetchTask` **锚点行**,调度器据此跳过
+  已在队列/执行中的信源。DB 是权威源 —— Redis 不可用时也不会重复入队。
+- 任务入口 `fetch_source_task` 复用该行(`pending → running`),同一信源不再产生第二条记录。
+- 超过 `STALE_TASK_AFTER`(2 小时)仍未推进的行由调度器回收成 `failed`,
+  避免消息丢失的信源被永久跳过 —— **上线即回收了 16 条卡了 4 天的僵尸行**。
+- 顺带修好可观测性:入队但尚未开始的任务**此前在库里完全查不到**
+  (43,457 个待处理任务,`fetch_tasks` 表里一行都没有)。
+
+**懒加载用的是代理对象,不是 PEP 562 的模块 `__getattr__`**(`backend/app/utils/lazy_import.py`):
+模块级 `__getattr__` **不参与函数体内的全局名查找** —— 照那样改会让 `nx.DiGraph`
+变成 `NameError`(实测 25 个 link_analyzer 用例挂掉)。代理是 `__dict__` 里的普通名字,
+`patch("module.heavy_dep")` 照常能替换它,原有 334 个相关测试全绿。
+
+**验证**:全量 pytest **3513 passed / 1 skipped / 0 failed**,`ruff` 全绿,
+契约断言 13 条全过,`tsc --noEmit` + `eslint` 全绿,`runtime_health.py` 无 findings。
+
+**复现工具**(`backend/scripts/`,只读诊断):
+`_reachability_scan.py`(可达性)、`_data_weight.py`(表/索引体积)、`_import_weight.py`
+与 `_entrypoint_weight.py`(import 内存)、`_queue_weight.py` / `_queue_backlog.py`
+(队列与 TTL)、`_throughput.py`(去重倍数)、`_cleanup_audit.py`(清理为何无效)、
+`_db_state.py`、`_verify_dedup.py`、`_verify_scoring.py`、`_run_cleanups.py`、`_purge_fetch_queue.py`。
+
 ### 已知遗留
 
 - `mypy app/` 仍有约 370 个历史报错(strict 配置),多为缺返回类型注解。
@@ -444,9 +488,14 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
   两个地产 domain(`房产科技 PropTech` / `地产科技化`)回填原词表 → **行为完全等价**
   (等价性探针:changed=0、max|delta|=0.0000);其余 domain 不再被地产词表污染
   (实测变化 ≤0.045,即修复本身)。**还差的一步**:给非地产 domain 各配专属语义分组。
-- 信源池 1661 个信源全部标 `active`,但只有 51 个被真正抓取过、近 30 天只有 9 个有活动。
+- 信源池 1661 个信源全部标 `active`,但只有 **527** 个被真正抓取过(`last_crawl_at` 非空),
+  1,134 个从未抓过;其中 **1,170 个 `consecutive_failures > 0`**。
+  ⚠️ 2026-10-31 更正:此前文档里写的"只有 51 个被真正抓取过"是把 `last_fetch_at`
+  当成了抓取标志 —— 那一列 1,661 个信源**全都**有值(失败时也会写),
+  真正的抓取标志是 `last_crawl_at`,只有 527 个非空。
 - `source_links` 表恒为空 —— 出链扩散从未写出链接关系(`link_analyzer` 零调用)。
   `FrequencyEvaluator` 同样零调用,导致 `sources.update_frequency` 恒为 NULL。
+  (2026-10-31:networkx 已改为懒加载代理,这 21MB 只在真调用时才付。)
 - 测试跑在 SQLite 上,PostgreSQL 专有行为无覆盖。
 - 数据库里残留 4 个历史测试账号(`tester` / `isolation_test_*` / `test_isolation_user` / `final_*`)。
 - ~~**应用栈没有守护**~~ **已修(S6, 2026-10-28)**:历史死因 = WSL 发行版空闲自毁(无活动会话时整机关停,

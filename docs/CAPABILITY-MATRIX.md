@@ -504,6 +504,67 @@ Redis(在 WSL 内)断  →  backend/celery 断连
 **实测**:杀掉全部 keeper 后,看门狗一轮 `all_ok=True`(全程未连 WSL),
 `runtime_health.py` findings 为空。
 
+### 6.2 死代码见底之后:空间转移到队列/内存/数据(2026-10-31)
+
+**先修正一个差点酿成事故的测量错误**:第一版可达性扫描报"9,849 行生产不可达(37%)",
+差了两处 Python 导入语义 ——
+
+| 漏掉的语义 | 后果 | 修正后 |
+|---|---|---|
+| **相对导入**(`from .deduplicator import ...`) | `content_fetcher` / `source_discovery` 整棵子树被误判为死代码 | 加入父包解析 |
+| `from pkg import submodule` | `monitoring.checks` 被误判为死代码 | 解析 `node.names` |
+
+三轮修正后的真实结论:**129 个模块里 126 个可达,生产不可达只剩 44 行 / 0.17%**
+(其中 36 行 `app/utils/console.py` 只被 `scripts/archive/` 引用)。
+
+> **如果按第一版数字动手,会砍掉正在工作的四层去重。** 这是本轮最重要的方法论教训:
+> 可达性分析必须用**真实入口**(FastAPI app + 全部 router + 全部 celery task + beat 调度)
+> 且解析**相对导入**,否则数字是错的。
+
+结论:**按可达性做代码瘦身,空间已经没了。** 真正的空间在下面四处,每条都有一手证据。
+
+| # | 靶子 | 一手证据 | 前 | 后 |
+|---|---|---|---|---|
+| 1 | **入队自我放大** | `Source.last_fetch_at` 只在抓取**结束**时更新(`fetch_tasks.py:399/422`),调度器却按"超期"挑信源入队(`:726`),且**无"已在队列"守卫**;beat 每 15 分钟一次 | Redis `fetch` 队列 **43,457 条 / 1,656 个信源 = 26 份副本** | **940 条 / 940 个信源 = 1 份** |
+| 2 | **只写不读的向量资产** | `pg_stat_user_indexes.idx_scan = 0`;`app/` 内无任何 SQL 向量算子(ripgrep `cosine_distance\|<=>\|ivfflat\|hnsw` 只命中 `models/` 里的 `Vector(...)` 类型声明);相似度在 Python 侧算(`scoring_tasks.py:281/296`) | `ix_articles_embedding` **70MB**,占全库 36% | **已删**(迁移 `f4a5b6c7d8e9`),真库 195MB → **125MB** |
+| 3 | **每个进程都在为用不到的依赖买单** | `celery_app.include` 无条件导入全部 5 个任务模块 → sklearn(+95MB,拖 scipy)、trafilatura(+32MB)、networkx(+21MB) | 4 进程 Private **3.07GB** | **1.62GB**(-47%) |
+| 4 | **清理任务是摆设** | `cleanup_old_articles` 排在被塞满的 `fetch` 队列后面;且只匹配 `processing_status='completed'`,`stage1_completed`/`fetch_error` 在任何保留策略之外 | 一条也删不掉 | **735 篇文章 + 617 行快照** |
+
+**靶子 1 的机制(队列怎么自我放大的)**:
+
+```
+调度器每 15 分钟挑「last_fetch_at 超期」的信源
+        ↓
+但 last_fetch_at 只在任务**跑完**时才写
+        ↓
+还在队列里的信源 → 看起来一直"超期" → 每 15 分钟被重新入队一次
+        ↓
+队列越堵 → 信源越超期 → 入队越多 → 越堵
+```
+
+**修法**:入队时预建 `status='pending'` 的 `FetchTask` **锚点行**当去重闸门
+(DB 权威,Redis 挂了也不重复),任务入口复用该行(`pending → running`),
+超过 2 小时未推进的行由调度器回收成 `failed`(上线即回收 **16 条卡了 4 天的僵尸行**)。
+
+> 顺带修好可观测性:入队但尚未开始的任务**此前在库里完全查不到**
+> —— 43,457 个待处理任务,`fetch_tasks` 表里一行都没有。
+
+**靶子 3 的一个坑**:懒加载**不能用 PEP 562 的模块 `__getattr__`** ——
+它不参与函数体内的全局名查找,照那样改会让 `nx.DiGraph` 变成 `NameError`
+(实测 25 个 link_analyzer 用例挂掉)。正确做法是**模块级代理对象**
+(`backend/app/utils/lazy_import.py` 的 `LazyModule` / `LazyAttr`):
+它是 `__dict__` 里的普通名字,`patch("module.heavy_dep")` 照常能替换,
+原有 334 个相关测试全绿。
+
+**验证**:全量 pytest **3513 passed / 1 skipped / 0 failed**;`ruff` 全绿;
+契约断言 13 条全过;`tsc --noEmit` + `eslint` 全绿;`runtime_health.py` findings 为空;
+实跑 domain 9 阶段一打分 `embedding_used_count=1`(证明删索引没伤到向量链路)。
+
+**复现**:`backend/scripts/_reachability_scan.py` / `_data_weight.py` /
+`_import_weight.py` / `_entrypoint_weight.py` / `_queue_weight.py` /
+`_queue_backlog.py` / `_throughput.py` / `_cleanup_audit.py` / `_db_state.py` /
+`_verify_dedup.py` / `_verify_scoring.py` / `_run_cleanups.py` / `_purge_fetch_queue.py`
+
 
 
 ---
