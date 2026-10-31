@@ -470,6 +470,16 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
 变成 `NameError`(实测 25 个 link_analyzer 用例挂掉)。代理是 `__dict__` 里的普通名字,
 `patch("module.heavy_dep")` 照常能替换它,原有 334 个相关测试全绿。
 
+**调度器不能和它创建的工作同队列**(第 1 步暴露的第二个问题):
+`schedule_fetch_task` 与 `cleanup_old_articles` 原本都排在 `fetch` 队列 ——
+也就是**排在它们自己创建的工作后面**。实测 beat 每 15 分钟确实派发了调度任务
+(18:30 / 18:45 / 19:00 各一次),但 worker 日志里**一次都没执行到**:
+调度消息要等整条 43,457 条的队列排空才轮得到。
+`cleanup_old_articles` 同样如此 —— 这才是它从来没回收过数据的真正原因。
+现改挂 `default` 队列(同一个 worker 按 round-robin 消费多队列,`default` 是空的,
+调度任务不会被 fetch 积压挡住)。**别的调度项(scoring / discovery / monitor)
+原本就不在 fetch 队列,无需改。**
+
 **验证**:全量 pytest **3513 passed / 1 skipped / 0 failed**,`ruff` 全绿,
 契约断言 13 条全过,`tsc --noEmit` + `eslint` 全绿,`runtime_health.py` 无 findings。
 

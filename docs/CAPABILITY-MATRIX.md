@@ -549,6 +549,27 @@ Redis(在 WSL 内)断  →  backend/celery 断连
 > 顺带修好可观测性:入队但尚未开始的任务**此前在库里完全查不到**
 > —— 43,457 个待处理任务,`fetch_tasks` 表里一行都没有。
 
+**靶子 1 还牵出第二个问题:调度器与它创建的工作同队列 → 自我饿死**
+
+`schedule_fetch_task` 与 `cleanup_old_articles` 都排在 `fetch` 队列,
+也就是**排在它们自己创建的工作后面**。实测 beat 每 15 分钟确实派发了调度任务
+(18:30 / 18:45 / 19:00 各一次),但 worker 日志里**一次都没执行到** ——
+调度消息要等整条队列排空才轮得到。
+`cleanup_old_articles` 同样如此,**这才是它从来没回收过数据的真正原因**
+(不是删除条件写错了;条件写错是第二层原因,见靶子 4)。
+
+修法:两者改挂 `default` 队列 —— 同一个 worker 按 round-robin 消费多个队列,
+`default` 是空的,调度任务不会被 fetch 积压挡住。
+**其它调度项(scoring / discovery / monitor)原本就不在 fetch 队列,无需改。**
+
+效果(手动触发模拟一次 beat tick):
+
+```
+第 1 次: sources_queued=5   skipped_already_queued=927
+第 2 次: sources_queued=0   skipped_already_queued=932
+          "All 932 due sources are already queued or running"
+```
+
 **靶子 3 的两个数字要分清**:
 
 - **import 期**(进程刚起、还没干活):`app.main` 182.9 → **106.3MB**,
