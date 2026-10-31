@@ -6,6 +6,7 @@ Uses Playwright for JavaScript rendering and trafilatura for content extraction.
 
 import asyncio
 import re
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 import httpx
@@ -20,6 +21,51 @@ from ..parsers import ArticleParser
 from ..parsers.robots_checker import RobotsChecker
 
 logger = get_logger(__name__)
+
+
+def _find_local_chromium() -> Path | None:
+    """Find a chromium build already installed on this machine.
+
+    Playwright pins an exact browser revision, and the pip package drifts
+    away from whatever ``playwright install`` downloaded earlier. When the
+    pinned revision is missing, any recent chromium on the box will do --
+    playwright only speaks CDP to it.
+
+    Returns the newest chromium executable found, or None.
+    """
+    roots = [
+        Path.home() / "AppData" / "Local" / "ms-playwright",
+        Path.home() / ".cache" / "ms-playwright",
+        Path("/ms-playwright"),
+    ]
+    patterns = (
+        "chromium-*/chrome-win64/chrome.exe",
+        "chromium-*/chrome-linux/chrome",
+        "chromium-*/chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+        "chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe",
+        "chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
+    )
+    found: list[Path] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for pattern in patterns:
+            try:
+                found.extend(p for p in root.glob(pattern) if p.is_file())
+            except OSError:
+                continue
+    if not found:
+        return None
+    # Newest revision wins: sort by the numeric build id in the directory name.
+    def _rev(p: Path) -> int:
+        for part in p.parts:
+            if part.startswith(("chromium-", "chromium_headless_shell-")):
+                tail = part.rsplit("-", 1)[-1]
+                if tail.isdigit():
+                    return int(tail)
+        return 0
+
+    return max(found, key=_rev)
 
 
 class WebWorker:
@@ -143,15 +189,39 @@ class WebWorker:
             self._playwright = await async_playwright().start()
 
             # Use chromium for better compatibility
-            self._browser: Browser = await self._playwright.chromium.launch(
-                headless=True,
-                args=[
-                    "--no-sandbox",
-                    "--disable-setuid-sandbox",
-                    "--disable-dev-shm-usage",
-                    "--disable-gpu",
-                ],
-            )
+            launch_args = [
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+            ]
+
+            try:
+                self._browser: Browser = await self._playwright.chromium.launch(
+                    headless=True,
+                    args=launch_args,
+                )
+            except Exception as bundled_error:
+                # The bundled browser revision can be missing (the pip package
+                # and the downloaded browser build drift apart), and the
+                # `playwright install` CDN download can be extremely slow.
+                # Fall back to a chromium that is already on this machine
+                # before giving up -- without it every web_scrape source
+                # silently degrades to plain HTTP.
+                local_exe = _find_local_chromium()
+                if local_exe is None:
+                    raise bundled_error
+                self._logger.warning(
+                    "Bundled playwright browser unavailable (%s); "
+                    "falling back to local chromium: %s",
+                    str(bundled_error).splitlines()[0][:200],
+                    local_exe,
+                )
+                self._browser: Browser = await self._playwright.chromium.launch(
+                    headless=True,
+                    executable_path=str(local_exe),
+                    args=launch_args,
+                )
 
             # Create browser context with consistent user agent
             self._browser_context = await self._browser.new_context(
