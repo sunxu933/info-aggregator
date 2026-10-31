@@ -709,12 +709,49 @@ def score_stage2_task(
         }
 
 
+def _stage2_candidate_filters(domain_id: int, score_date: datetime.date):
+    """阶段二候选的筛选条件。
+
+    选文与配额分配共用同一份条件, 避免两处口径漂移
+    (漂移的后果是: 计数说这个域有 10 篇, 选文却挑出别的域的文章)。
+    """
+    return and_(
+        Article.domain_id == domain_id,
+        Article.score_date == score_date,
+        Article.p1_raw_score.is_not(None),
+        Article.processing_status.in_([
+            ProcessingStatus.STAGE1_COMPLETED,
+            ProcessingStatus.STAGE2_FAILED,
+        ]),
+        Article.is_duplicate == False,  # noqa: E712
+        Article.is_deleted == False,  # noqa: E712
+    )
+
+
+def _resolve_score_date(date: str | None) -> datetime.date:
+    """解析目标评分日 —— 与 stage1 写入、top20 读取用完全相同的口径。"""
+    if date:
+        target_date = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=None)
+    else:
+        target_date = datetime.now(UTC).replace(
+            tzinfo=None, hour=0, minute=0, second=0, microsecond=0
+        )
+    return target_date.date()
+
+
 async def _score_stage2_all_domains(
     date: str | None, candidate_count: int
 ) -> dict[str, Any]:
     """
     Stage2 all-domains dispatch (beat schedule 入口).
+
+    配额公平性: ``scoring_daily_limit`` 是**全局**日预算(默认 200 篇/天),
+    被所有域共享。如果按 domain id 顺序处理, 候选最多的域会先把预算吃光,
+    后面的小域一 篇都精排不到 —— 它们的 Top20 也就永远出不来。
+    因此先按"该域在目标日的候选数"升序处理: 小域先满足, 大域用剩余配额。
     """
+    score_date = _resolve_score_date(date)
+
     async with get_db_context() as db:
         domains_result = await db.execute(
             select(Domain).where(Domain.status == "active").order_by(Domain.id)
@@ -722,13 +759,43 @@ async def _score_stage2_all_domains(
         domains = domains_result.scalars().all()
         domain_meta = [(d.id, d.name) for d in domains]
 
+        if domain_meta:
+            counts = (
+                await db.execute(
+                    select(
+                        Article.domain_id,
+                        func.count().label("n"),
+                    )
+                    .where(
+                        and_(
+                            Article.score_date == score_date,
+                            Article.p1_raw_score.is_not(None),
+                            Article.processing_status.in_([
+                                ProcessingStatus.STAGE1_COMPLETED,
+                                ProcessingStatus.STAGE2_FAILED,
+                            ]),
+                            Article.is_duplicate == False,  # noqa: E712
+                            Article.is_deleted == False,  # noqa: E712
+                        )
+                    )
+                    .group_by(Article.domain_id)
+                )
+            ).all()
+            count_by_domain = {row[0]: row[1] for row in counts}
+        else:
+            count_by_domain = {}
+
     if not domain_meta:
         return {
             "success": True,
             "date": date,
+            "score_date": str(score_date),
             "domains_processed": 0,
             "message": "No active domains",
         }
+
+    # 候选少的域先处理 —— 见上方 docstring 的配额公平性说明
+    domain_meta.sort(key=lambda item: (count_by_domain.get(item[0], 0), item[0]))
 
     per_domain = []
     for did, name in domain_meta:
@@ -751,9 +818,11 @@ async def _score_stage2_all_domains(
     return {
         "success": True,
         "date": date,
+        "score_date": str(score_date),
         "domains_processed": len(domain_meta),
         "domains_succeeded": succeeded,
         "domains_failed": len(domain_meta) - succeeded,
+        "candidates_per_domain": {str(did): count_by_domain.get(did, 0) for did, _ in domain_meta},
         "per_domain": per_domain,
     }
 
@@ -773,6 +842,9 @@ async def _score_stage2_async(
         评分结果字典
     """
 
+    # 解析目标日期 —— 必须与 stage1 (写入 score_date) 和
+    # generate_top20 (读取 score_date) 用完全相同的口径, 否则三步对不上。
+    score_date = _resolve_score_date(date)
 
     async with get_db_context() as db:
         # 获取领域
@@ -793,20 +865,22 @@ async def _score_stage2_async(
         # 关键：processing_status 必须是 stage1_completed 或 stage2_failed
         # 否则 aggregate_scores_task 已经把文章推到 completed 状态后, 下一次 stage2 tick
         # 会再次选中, 触发 Illegal transition 'completed' → 'stage2_completed'
+        #
+        # 关键二：必须按 score_date 限定在目标日。
+        #
+        # 之前这一条是缺失的, 于是候选集 = 该域**全部** stage1_completed 文章按
+        # p1 分数降序的前 N 篇 —— 与日期无关。后果是:
+        #   - LLM 日预算 (scoring_daily_limit, 默认 200 篇/天) 全被"历史 p1
+        #     高分"的老文章吃掉, 而当天抓的新文章永远排不进去
+        #     (实测: 8 月的老文章精排覆盖率 100%, 10-31 当天 0%);
+        #   - generate_top20 只取 score_date == 目标日 的文章, 于是当天内容
+        #     永远拿不到 final_rank_score, "每日 Top20" 实际反映的是历史存量
+        #     (实测 Top20 停在 score_date=10-29, 当天发布 0 篇);
+        #   - 每天 200 篇预算对 6 个域每天 20 篇 Top20 的需求本来是够的
+        #     (120 < 200), 是选文口径把预算花错了地方。
         candidates_query = (
             select(Article)
-            .where(
-                and_(
-                    Article.domain_id == domain_id,
-                    Article.p1_raw_score.is_not(None),
-                    Article.processing_status.in_([
-                        ProcessingStatus.STAGE1_COMPLETED,
-                        ProcessingStatus.STAGE2_FAILED,  # 允许重试
-                    ]),
-                    Article.is_duplicate == False,  # noqa: E712
-                    Article.is_deleted == False,  # noqa: E712
-                )
-            )
+            .where(_stage2_candidate_filters(domain_id, score_date))
             .order_by(desc(Article.p1_raw_score))
             .limit(candidate_count)
         )
@@ -815,18 +889,52 @@ async def _score_stage2_async(
         candidates = candidates_result.scalars().all()
 
         if not candidates:
-            logger.info(f"No candidates for Stage 2 scoring in domain {domain_id} on {date}")
+            logger.info(
+                f"No candidates for Stage 2 scoring in domain {domain_id} on {score_date}"
+            )
+            # 该域的日期窗口内没有候选 —— 把"历史积压有多大"一并打出来,
+            # 否则日期窗口生效后, 老文章不再被选中这件事在日志里是看不见的。
+            backlog = (
+                await db.execute(
+                    select(func.count())
+                    .select_from(Article)
+                    .where(
+                        and_(
+                            Article.domain_id == domain_id,
+                            Article.p1_raw_score.is_not(None),
+                            Article.processing_status.in_([
+                                ProcessingStatus.STAGE1_COMPLETED,
+                                ProcessingStatus.STAGE2_FAILED,
+                            ]),
+                            Article.is_duplicate == False,  # noqa: E712
+                            Article.is_deleted == False,  # noqa: E712
+                        )
+                    )
+                )
+            ).scalar_one()
+            if backlog:
+                logger.warning(
+                    "Domain %s has %s articles waiting for Stage 2 outside score_date=%s "
+                    "(they will only be scored via an explicit date backfill)",
+                    domain_id,
+                    backlog,
+                    score_date,
+                )
             return {
                 "success": True,
                 "domain_id": domain_id,
                 "domain_name": domain.name,
                 "date": date,
+                "score_date": str(score_date),
                 "articles_scored": 0,
+                "candidates": 0,
+                "backlog_outside_date": int(backlog or 0),
                 "message": "No candidates found for Stage 2 scoring",
             }
 
         logger.info(
-            f"Starting Stage 2 LLM scoring for {len(candidates)} candidates in domain {domain.name}"
+            f"Starting Stage 2 LLM scoring for {len(candidates)} candidates "
+            f"in domain {domain.name} (score_date={score_date})"
         )
 
         # 准备批量评分数据
@@ -929,6 +1037,7 @@ async def _score_stage2_async(
                 "domain_id": domain_id,
                 "domain_name": domain.name,
                 "date": date,
+                "score_date": str(score_date),
                 "articles_scored": scored_count,
                 "candidate_count": len(candidates),
                 "parse_failed": parse_failed_count,

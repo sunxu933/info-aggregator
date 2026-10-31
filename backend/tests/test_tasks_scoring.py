@@ -6,7 +6,7 @@ feedback collection, and task result storage.
 """
 
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
@@ -24,6 +24,7 @@ from app.tasks.scoring_tasks import (
     _cleanup_old_top20_async,
     _generate_top20_async,
     _score_stage1_async,
+    _score_stage2_all_domains,
     _score_stage2_async,
     aggregate_scores_task,
     batch_daily_workflow,
@@ -468,6 +469,169 @@ class TestStage2ScoringAsync:
 
             # Should successfully score valid articles
             assert result["success"] is True
+
+
+@pytest.mark.unit
+class TestStage2ScoreDateWindow:
+    """阶段二选文的日期窗口。
+
+    背景: 候选查询此前**不含任何日期条件**, 只是"该域全部 stage1_completed
+    文章按 p1 分数降序的前 N 篇"。后果是 LLM 日预算(默认 200 篇/天)被历史
+    高分老文章吃掉, 而当天抓的新文章永远排不进去 —— 实测 8 月的老文章精排
+    覆盖率 100%, 而 10-31 当天 0%; Top20 因此停在 score_date=10-29。
+
+    这里锁住三件事:
+    1. 选文严格限定在目标日 (与 stage1 写入、top20 读取同口径);
+    2. 多域配额公平性: 候选少的域先处理, 不被大域吃光预算;
+    3. 日期窗口生效后, 窗口外的积压规模仍然可见 (可观测性)。
+    """
+
+    @staticmethod
+    def _make_article(source_id: int, domain_id: int, score_date, p1: float, idx: int) -> Article:
+        return Article(
+            title=f"Article {idx}",
+            content=f"AI and machine learning content {idx}. " * 20,
+            url=f"https://example.com/{idx}",
+            source_id=source_id,
+            domain_id=domain_id,
+            p1_raw_score=p1,
+            processing_status="stage1_completed",
+            is_duplicate=False,
+            is_deleted=False,
+            score_date=score_date,
+        )
+
+    async def test_candidates_are_limited_to_the_target_score_date(
+        self, db_session: AsyncSession, sample_domain: Domain
+    ) -> None:
+        """只有 score_date 等于目标日的文章才会进入候选。"""
+        from app.models.source import Source
+
+        source = Source(
+            name="S", url="https://s.example.com", source_type="rss", domain_id=sample_domain.id
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        target = date(2026, 10, 29)
+        other = date(2026, 10, 27)
+        # 目标日 2 篇 (p1 分数较低), 窗口外 2 篇 (p1 分数更高)
+        db_session.add_all([
+            self._make_article(source.id, sample_domain.id, target, 0.40, 1),
+            self._make_article(source.id, sample_domain.id, target, 0.50, 2),
+            self._make_article(source.id, sample_domain.id, other, 0.99, 3),
+            self._make_article(source.id, sample_domain.id, other, 0.98, 4),
+        ])
+        await db_session.commit()
+
+        captured: list[Article] = []
+
+        with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)), \
+             patch("app.tasks.scoring_tasks.create_llm_client") as mock_create_client, \
+             patch("app.tasks.scoring_tasks.BatchScorer") as mock_batch_scorer_cls:
+
+            async def _capture(articles_data, domain_data, batch_size=10, use_cache=True):
+                captured.extend(articles_data)
+                return [
+                    {"depth_score": 0.8, "uniqueness_score": 0.7, "relevance_score": 0.9}
+                    for _ in articles_data
+                ]
+
+            mock_scorer = AsyncMock()
+            mock_scorer.batch_score = AsyncMock(side_effect=_capture)
+            mock_batch_scorer_cls.return_value = mock_scorer
+            mock_create_client.return_value = AsyncMock()
+
+            result = await _score_stage2_async(
+                domain_id=sample_domain.id, date="2026-10-29", candidate_count=10
+            )
+
+        assert result["success"] is True
+        assert result["score_date"] == "2026-10-29"
+        # 只处理了目标日的 2 篇, 窗口外那两篇 p1 更高但没被选中
+        assert result["candidate_count"] == 2
+        assert result["articles_scored"] == 2
+
+    async def test_all_domains_serves_small_domains_first(
+        self, db_session: AsyncSession, sample_domain: Domain
+    ) -> None:
+        """候选少的域先处理 —— 否则大域会把全局日预算吃光, 小域一篇都精排不到。"""
+        from app.models.source import Source
+
+        big_domain = Domain(name="Big", status="active")
+        small_domain = Domain(name="Small", status="active")
+        db_session.add_all([big_domain, small_domain])
+        await db_session.flush()
+
+        source = Source(
+            name="S", url="https://s2.example.com", source_type="rss",
+            domain_id=sample_domain.id,
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        target = date(2026, 10, 29)
+        # 大域 5 篇, 小域 1 篇
+        db_session.add_all(
+            [self._make_article(source.id, big_domain.id, target, 0.5, 100 + i) for i in range(5)]
+            + [self._make_article(source.id, small_domain.id, target, 0.5, 200)]
+        )
+        await db_session.commit()
+
+        with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)), \
+             patch("app.tasks.scoring_tasks.create_llm_client") as mock_create_client, \
+             patch("app.tasks.scoring_tasks.BatchScorer") as mock_batch_scorer_cls:
+
+            mock_scorer = AsyncMock()
+
+            async def _score(articles_data, domain_data, batch_size=10, use_cache=True):
+                return [
+                    {"depth_score": 0.8, "uniqueness_score": 0.7, "relevance_score": 0.9}
+                    for _ in articles_data
+                ]
+
+            mock_scorer.batch_score = AsyncMock(side_effect=_score)
+            mock_batch_scorer_cls.return_value = mock_scorer
+            mock_create_client.return_value = AsyncMock()
+
+            result = await _score_stage2_all_domains(date="2026-10-29", candidate_count=10)
+
+        assert result["success"] is True
+        order = [r["domain_id"] for r in result["per_domain"]]
+        # 小域(id 更大)必须排在大域前面
+        assert order.index(small_domain.id) < order.index(big_domain.id)
+        assert result["candidates_per_domain"][str(small_domain.id)] == 1
+        assert result["candidates_per_domain"][str(big_domain.id)] == 5
+
+    async def test_backlog_outside_the_window_stays_visible(
+        self, db_session: AsyncSession, sample_domain: Domain
+    ) -> None:
+        """日期窗口生效后, 窗口外的积压规模仍然要能被看见。"""
+        from app.models.source import Source
+
+        source = Source(
+            name="S", url="https://s3.example.com", source_type="rss", domain_id=sample_domain.id
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        # 三篇都在旧日期, 目标日没有文章
+        db_session.add_all([
+            self._make_article(source.id, sample_domain.id, date(2026, 10, 27), 0.9, i)
+            for i in range(3)
+        ])
+        await db_session.commit()
+
+        with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)):
+            result = await _score_stage2_async(
+                domain_id=sample_domain.id, date="2026-10-29", candidate_count=10
+            )
+
+        assert result["success"] is True
+        assert result["articles_scored"] == 0
+        assert result["candidates"] == 0
+        # 窗口外还有 3 篇在等精排 —— 这个数字必须看得见
+        assert result["backlog_outside_date"] == 3
 
 
 @pytest.mark.unit
@@ -1693,9 +1857,18 @@ def _build_article_with_state(
     p1_score: float | None = 0.7,
     p2_score: float | None = None,
     final_score: float | None = None,
+    score_date: date | None = None,
 ) -> Article:
-    """工厂函数: 创建指定 processing_status 的 Article, 不走真实状态机。"""
+    """工厂函数: 创建指定 processing_status 的 Article, 不走真实状态机。
+
+    ``score_date`` 默认取今天 —— 生产不变式是"有 p1_raw_score 就一定有
+    score_date"(stage1 原子地写这两个字段, 真库实测 0 例外), 而阶段二的
+    候选查询正是按 score_date 限定日期窗口的。不给默认值的��测试数据
+    会因为缺 score_date 而选不中候选, 掩盖真正要测的断言。
+    """
     now = datetime.now(UTC).replace(tzinfo=None)
+    if score_date is None and p1_score is not None:
+        score_date = now.date()
     article = Article(
         title=title,
         content="Test content " * 100,
@@ -1711,6 +1884,7 @@ def _build_article_with_state(
         processing_status=status,
         is_duplicate=False,
         is_deleted=False,
+        score_date=score_date,
     )
     db_session.add(article)
     return article

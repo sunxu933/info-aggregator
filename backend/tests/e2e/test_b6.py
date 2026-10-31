@@ -318,6 +318,9 @@ async def test_stage2_llm_scoring_and_aggregation_with_mocked_llm(
             p1_importance_score=0.75,
             p1_raw_score=0.78 - i * 0.05,
             p1_raw_confidence=0.7,
+            # 生产不变式: stage1 原子地写入 p1_raw_score 与 score_date,
+            # 阶段二的候选查询按 score_date 限定日期窗口, 所以这里必须带上。
+            score_date=target_date.date(),
         )
         for i in range(2)
     ]

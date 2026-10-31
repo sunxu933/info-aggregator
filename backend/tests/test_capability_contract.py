@@ -153,6 +153,27 @@ class TestTop20Invariants:
         )
         assert count == 0, f"{count} Top20 articles have no daily_rank"
 
+    @pytest.mark.asyncio
+    async def test_scored_articles_always_carry_a_scoring_day(self, db_session) -> None:
+        """有阶段一分的文章必须有 score_date。
+
+        这是阶段二日期窗口的**前提**: 候选查询按 ``score_date == 目标日``
+        选文, 如果某篇文章有 p1_raw_score 却没有 score_date, 它将永远
+        进不了阶段二, 也永远进不了 Top20 —— 而这正是修复前的症状。
+
+        stage1 原子地写入 p1_raw_score 与 score_date, 所以这条不变式
+        应当恒成立; 一旦 stage1 被改坏, 这里会立刻变红。
+        """
+        count = await db_session.scalar(
+            select(func.count())
+            .select_from(Article)
+            .where(Article.p1_raw_score.is_not(None), Article.score_date.is_(None))
+        )
+        assert count == 0, (
+            f"{count} articles have a stage-1 score but no score_date — "
+            "they would never be picked up by the Stage-2 date window"
+        )
+
 
 @pytest.mark.unit
 class TestScoreAggregationContract:
