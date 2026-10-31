@@ -417,7 +417,7 @@ domain 9: 84 篇,daily_rank 1..20 —— 每个 rank 值重复 4~5 次
 | `postgresql@16-main` | WSL systemd | 5432 | ❌ 后端从不连 → **已 mask**(注意:`systemctl disable` 不够,`postgresql.service` 这个元单元会 `Wants` 它,发行版一重启又被拉起 → 实测复现,必须 `systemctl mask`) |
 | `info-postgres` | WSL 容器 | **5433** | ❌ **与生产库同端口** → **已删除** |
 | `info-redis` | WSL 容器 | 6380 | ❌ 从未使用 → **已删除** |
-| `octo-*` ×12 | WSL 容器 | 多 | 第三方项目(不在本项目范围) |
+| `octo-*` ×15 | WSL 容器 | 多 | **已于 2026-10-31 按用户要求全部清除**(容器+6 卷+网络+7 镜像;属另一个项目,与本项目零代码/零端口关联) |
 | backend / frontend / celery | 进程 | 8000/3000 | ✅ |
 
 项目自身常驻进程 **10 个**:backend 2(uvicorn 的 spawn 壳 + 服务)、frontend 2、

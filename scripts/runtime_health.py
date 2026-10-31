@@ -159,10 +159,10 @@ def tcp_open(port: int, timeout: float = 2.0) -> bool:
 def wsl_redis_port_listeners() -> int:
     """Count the listeners on 6379 *inside* WSL.
 
-    The retired topology put the project Redis inside the distro. The distro
-    also hosts another project's containers, whose redis is published as
-    127.0.0.1:26379 -- so only a listener on exactly 6379 would mean the
-    old setup came back.
+    The retired topology put the project Redis inside the distro. If anything
+    listens on 6379 in there again, the old setup came back. (The other
+    project's redis on 127.0.0.1:26379 was removed on 2026-10-31 together
+    with that project, so 6379 is now the only number to watch.)
     """
     try:
         result = subprocess.run(

@@ -103,7 +103,11 @@ info-aggregator/
 > **2026-10-29 更正**:WSL 里其实**一直跑着**本项目旧 compose 的两个容器 ——
 > `info-postgres`(映射 **5433**,与生产库同端口)和 `info-redis`(映射 6380,从没被用过)。
 > 两者**已删除**(数据卷保留)。WSL 内另有 `postgresql@16-main` 单元占 5432,
-> 后端从不连它,**已停用**。WSL 里剩下的 12 个 `octo-*` 容器是**另一个项目**的,勿动。
+> 后端从不连它,**已 mask**。
+> **2026-10-31 更正**:原先在 WSL 里运行的 `octo-*`(另一个项目,Mininglamp 的
+> octo 部署,代码在 `E:\Github\minglamp\octo-deployment`)**已按用户要求全部清除**
+> —— 15 个容器 + 6 个数据卷 + 网络 + 7 个专属镜像全部删除;代码目录因在工作区外、
+> 删除通道只覆盖工作区,需手动删除。
 
 ### Redis 已迁到 Windows 原生 Memurai(2026-10-29)
 
@@ -122,8 +126,7 @@ Redis 断 → backend/celery 断连 → 最后一个 WSL 客户端离开 → 发
 迁移后:
 
 - WSL 内的 `redis-server` 单元**已 stop + disable**,宿主上不再有任何 6379 监听
-  (`ss -ltnH 'sport = :6379'` 返回 0 行);WSL 里剩下的 redis 是**第三方容器**
-  `octo-redis-1` 的,发布在 `127.0.0.1:26379`,**勿动**;
+  (`ss -ltnH 'sport = :6379'` 返回 0 行);
 - 看门狗的 Redis 检查改成**重启 Windows 服务**,不再有"WSL 转发隧道断了"这一类故障;
 - `runtime_health.py` 新增不变量:**6379 必须由 Windows 的 `memurai.exe` 持有**
   (WSL 端口在 netstat 里不是 LISTENING,这条同时证明旧拓扑真的没了);
