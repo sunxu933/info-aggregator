@@ -28,6 +28,53 @@ from app.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+async def _claim_fetch_task_row(
+    db: AsyncSession,
+    source_id: int,
+    *,
+    retry_count: int = 0,
+    max_retries: int = 3,
+) -> int:
+    """占用一条 FetchTask 行并置为 running，返回行 id。
+
+    优先复用调度器预建的 pending 锚点行（同一信源只留一条记录，
+    pending -> running）；没有 pending 行时（例如 API 直接触发的抓取）
+    才新建一条 running 行。
+    """
+    existing = (
+        await db.execute(
+            select(FetchTask)
+            .where(
+                FetchTask.source_id == source_id,
+                FetchTask.status == "pending",
+            )
+            .order_by(FetchTask.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        existing.retry_count = retry_count
+        existing.max_retries = max_retries
+        existing.record_start()
+        await db.flush()
+        return existing.id
+
+    source = await db.get(Source, source_id)
+    row = FetchTask(
+        source_id=source_id,
+        domain_id=source.domain_id if source else None,
+        task_type="incremental",
+        status="running",
+        scheduled_at=datetime.now(UTC).replace(tzinfo=None),
+        started_at=datetime.now(UTC).replace(tzinfo=None),
+        retry_count=retry_count,
+        max_retries=max_retries,
+    )
+    db.add(row)
+    await db.flush()
+    return row.id
+
+
 def _create_fetch_task_record(
     source_id: int,
     retry_count: int = 0,
@@ -41,20 +88,12 @@ def _create_fetch_task_record(
     try:
         async def _create() -> int:
             async with get_db_context() as db:
-                source = await db.get(Source, source_id)
-                row = FetchTask(
-                    source_id=source_id,
-                    domain_id=source.domain_id if source else None,
-                    task_type="incremental",
-                    status="running",
-                    scheduled_at=datetime.now(UTC).replace(tzinfo=None),
-                    started_at=datetime.now(UTC).replace(tzinfo=None),
+                return await _claim_fetch_task_row(
+                    db,
+                    source_id,
                     retry_count=retry_count,
                     max_retries=max_retries,
                 )
-                db.add(row)
-                await db.flush()
-                return row.id
 
         return asyncio.run(_create())
     except Exception as exc:
@@ -112,6 +151,84 @@ def _crawlable_filter():
             ),
         ),
     )
+
+
+# ---------------------------------------------------------------------------
+# 入队去重
+#
+# 背景: ``Source.last_fetch_at`` 只在抓取任务 **结束** 时更新, 而调度器按
+# "last_fetch_at 超期" 挑信源入队。任务还排在队列里时 last_fetch_at 仍是旧的,
+# 于是每 15 分钟就被重新入队一次 —— 队列越堵, 信源越"超期", 入队越多,
+# 自我放大到 43,484 个待处理任务 / 1,656 个信源 (平均每个信源 5.67 份副本)。
+#
+# 修法: 入队时预建一条 status='pending' 的 FetchTask 行作为 **去重锚点**。
+#   - DB 是权威源: Redis 不可用时也不会重复入队;
+#   - 顺带解决可观测性: 入队但尚未开始的任务此前在库里完全查不到。
+#
+# 僵尸兜底: 消息丢失/worker 被杀会让 pending 行永远停住, 该信源将被永久跳过。
+# 因此超过 STALE_TASK_AFTER 仍未推进的行由调度器回收成 failed。
+# ---------------------------------------------------------------------------
+
+# 未完成任务的存活上限：pending/running 超过此时长仍未推进即视为僵尸行。
+STALE_TASK_AFTER = timedelta(hours=2)
+
+
+async def _reap_stale_fetch_tasks(db: AsyncSession) -> int:
+    """把超时未推进的 pending/running 任务标记为 failed，返回回收条数。"""
+    cutoff = datetime.utcnow() - STALE_TASK_AFTER
+    rows = (
+        await db.execute(
+            select(FetchTask).where(
+                FetchTask.status.in_(["pending", "running"]),
+                FetchTask.created_at < cutoff,
+            )
+        )
+    ).scalars().all()
+    for row in rows:
+        row.record_completion(
+            success=False,
+            error_message=f"stale task reaped: no progress within {STALE_TASK_AFTER}",
+        )
+    if rows:
+        await db.flush()
+    return len(rows)
+
+
+async def _open_task_source_ids(db: AsyncSession) -> set[int]:
+    """仍在进行中（有效期内）的任务所占用的 source_id 集合。"""
+    cutoff = datetime.utcnow() - STALE_TASK_AFTER
+    ids = (
+        await db.execute(
+            select(FetchTask.source_id).where(
+                FetchTask.status.in_(["pending", "running"]),
+                FetchTask.created_at >= cutoff,
+            )
+        )
+    ).scalars().all()
+    return {i for i in ids if i is not None}
+
+
+async def _create_pending_fetch_task(db: AsyncSession, source: Source) -> int:
+    """为即将入队的信源预建一条 pending 任务行，返回该行 id。"""
+    row = FetchTask(
+        source_id=source.id,
+        domain_id=source.domain_id,
+        task_type="incremental",
+        status="pending",
+        scheduled_at=datetime.now(UTC).replace(tzinfo=None),
+    )
+    db.add(row)
+    await db.flush()
+    return row.id
+
+
+async def _mark_fetch_task_failed(db: AsyncSession, task_id: int, reason: str) -> None:
+    """把一条 pending 行标记为失败（入队失败时的回滚）。"""
+    row = await db.get(FetchTask, task_id)
+    if row is None:
+        return
+    row.record_completion(success=False, error_message=reason)
+    await db.flush()
 
 
 
@@ -548,6 +665,9 @@ async def _batch_fetch_async(
         Dictionary with batch fetch results
     """
     async with get_db_context() as db:
+        # 已在队列/执行中的信源不再重复入队
+        busy = await _open_task_source_ids(db)
+
         # Build query
         query = select(Source).where(
             and_(
@@ -566,7 +686,8 @@ async def _batch_fetch_async(
         query = query.order_by(Source.last_fetch_at.asc().nullsfirst())
 
         result = await db.execute(query)
-        sources = result.scalars().all()
+        candidates = result.scalars().all()
+        sources = [s for s in candidates if s.id not in busy]
 
         if not sources:
             return {
@@ -579,6 +700,11 @@ async def _batch_fetch_async(
             }
 
         logger.info(f"Starting batch fetch for {len(sources)} sources")
+
+        # 先落 pending 锚点行，再入队（与 schedule_fetch_task 同一套去重机制）
+        pending_row_ids = [
+            await _create_pending_fetch_task(db, source) for source in sources
+        ]
 
         # Dispatch individual fetch tasks
         from celery import group
@@ -594,7 +720,21 @@ async def _batch_fetch_async(
         # Strategy: dispatch all sub-tasks, then return immediately. The fetch
         # tasks update source/article records on success themselves. To get a
         # summary later, inspect the source rows' last_fetch_at / updated_at.
-        async_result = job.apply_async()
+        try:
+            async_result = job.apply_async()
+        except Exception as exc:
+            # 投递失败：锚点行必须回滚，否则这些信源会被误判为"已在队列"而跳过
+            for row_id in pending_row_ids:
+                await _mark_fetch_task_failed(db, row_id, f"batch enqueue failed: {exc}")
+            logger.error(f"Batch fetch dispatch failed for {len(sources)} sources: {exc}")
+            return {
+                "success": False,
+                "total_sources": len(sources),
+                "successful_fetches": 0,
+                "failed_fetches": len(sources),
+                "total_articles": 0,
+                "error": str(exc),
+            }
 
         logger.info(
             f"Batch fetch dispatched: {len(sources)} sub-tasks, group_id={async_result.id}"
@@ -681,6 +821,12 @@ async def _schedule_fetch_async() -> dict[str, Any]:
         today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
         one_hour_ago = datetime.utcnow() - timedelta(hours=1)
 
+        # 0) 回收僵尸任务行，并收集仍在进行中的信源（去重锚点）
+        reaped = await _reap_stale_fetch_tasks(db)
+        if reaped:
+            logger.warning(f"Reaped {reaped} stale fetch task rows")
+        busy = await _open_task_source_ids(db)
+
         query = select(Source).where(
             and_(
                 Source.is_active,
@@ -705,30 +851,50 @@ async def _schedule_fetch_async() -> dict[str, Any]:
         )
 
         result = await db.execute(query)
-        sources = result.scalars().all()
+        candidates = result.scalars().all()
+
+        # 已排队/执行中的信源不再重复入队 —— 这是队列自我放大的闸门
+        sources = [s for s in candidates if s.id not in busy]
+        skipped_queued = len(candidates) - len(sources)
 
         if not sources:
             return {
                 "success": True,
                 "sources_queued": 0,
-                "message": "No sources ready for fetching",
+                "skipped_already_queued": skipped_queued,
+                "message": (
+                    f"All {skipped_queued} due sources are already queued or running"
+                    if skipped_queued
+                    else "No sources ready for fetching"
+                ),
             }
 
         rss_count = sum(1 for s in sources if s.fetch_strategy == "rss")
         scrape_count = len(sources) - rss_count
         logger.info(
             f"Scheduling fetch for {len(sources)} sources "
-            f"(rss={rss_count}, web_scrape={scrape_count})"
+            f"(rss={rss_count}, web_scrape={scrape_count}, "
+            f"skipped_already_queued={skipped_queued})"
         )
 
-        # Dispatch fetch tasks
+        # Dispatch fetch tasks —— 先落 pending 锚点行，再入队
+        queued = 0
         for source in sources:
-            fetch_source_task.delay(source.id)
+            task_row_id = await _create_pending_fetch_task(db, source)
+            try:
+                fetch_source_task.delay(source.id)
+            except Exception as exc:
+                # 入队失败：把锚点行标记为失败，否则该信源会被误判为"已在队列"
+                await _mark_fetch_task_failed(db, task_row_id, f"enqueue failed: {exc}")
+                logger.error(f"Failed to enqueue fetch for source {source.id}: {exc}")
+                continue
+            queued += 1
 
         return {
             "success": True,
-            "sources_queued": len(sources),
-            "message": f"Queued {len(sources)} sources for fetching",
+            "sources_queued": queued,
+            "skipped_already_queued": skipped_queued,
+            "message": f"Queued {queued} sources for fetching",
         }
 
 
@@ -831,6 +997,9 @@ async def _recent_fetch_async(hours: int) -> dict[str, Any]:
     cutoff = datetime.utcnow() - timedelta(hours=hours)
 
     async with get_db_context() as db:
+        # 已在队列/执行中的信源不再重复入队
+        busy = await _open_task_source_ids(db)
+
         # Get sources with recent successful crawls
         query = select(Source).where(
             and_(
@@ -842,7 +1011,8 @@ async def _recent_fetch_async(hours: int) -> dict[str, Any]:
         ).order_by(Source.quality_score.desc())
 
         result = await db.execute(query)
-        sources = result.scalars().all()
+        candidates = result.scalars().all()
+        sources = [s for s in candidates if s.id not in busy]
 
         if not sources:
             return {
@@ -853,14 +1023,23 @@ async def _recent_fetch_async(hours: int) -> dict[str, Any]:
 
         logger.info(f"Scheduling recent fetch for {len(sources)} sources")
 
-        # Dispatch fetch tasks
-        for source in sources[:50]:  # Limit to 50 most recent
-            fetch_source_task.delay(source.id)
+        # Dispatch fetch tasks —— 先落 pending 锚点行，再入队
+        selected = sources[:50]  # Limit to 50 most recent
+        queued = 0
+        for source in selected:
+            task_row_id = await _create_pending_fetch_task(db, source)
+            try:
+                fetch_source_task.delay(source.id)
+            except Exception as exc:
+                await _mark_fetch_task_failed(db, task_row_id, f"enqueue failed: {exc}")
+                logger.error(f"Failed to enqueue recent fetch for source {source.id}: {exc}")
+                continue
+            queued += 1
 
         return {
             "success": True,
-            "sources_queued": len(sources[:50]),
-            "message": f"Queued {len(sources[:50])} recent sources for fetching",
+            "sources_queued": queued,
+            "message": f"Queued {queued} recent sources for fetching",
         }
 
 

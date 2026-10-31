@@ -13,9 +13,11 @@ from sqlalchemy import select
 
 from app.models.article import Article
 from app.models.domain import Domain
+from app.models.fetch_task import FetchTask
 from app.models.source import Source
 from app.tasks.fetch_tasks import (
     _batch_fetch_async,
+    _claim_fetch_task_row,
     _cleanup_old_articles_async,
     _fetch_source_async,
     _recent_fetch_async,
@@ -1194,3 +1196,187 @@ class TestTaskIntegration:
 
         assert result["success"] is True
         assert result["articles_deleted"] == 100
+
+
+@pytest.mark.unit
+class TestFetchEnqueueDedup:
+    """入队去重守卫。
+
+    背景: ``Source.last_fetch_at`` 只在抓取**结束**时更新，而调度器按
+    "last_fetch_at 超期" 挑信源入队 —— 任务还在队列里时它仍是旧的，于是每
+    15 分钟被重复入队一次，队列自我放大（实测 43,484 个待处理任务 / 1,656
+    个信源，单个信源最多 36 份副本）。
+
+    这些断言锁住三件事:
+    1. 已在队列/执行中的信源不再重复入队;
+    2. 入队时预建 pending 锚点行，让"排队中"的任务在库里可见;
+    3. 超时未推进的锚点行会被回收，信源不会��永久跳过。
+    """
+
+    @staticmethod
+    def _make_source(source_id: int, domain_id: int = 1) -> Source:
+        return Source(
+            id=source_id,
+            domain_id=domain_id,
+            name=f"Source {source_id}",
+            url=f"https://test.com/{source_id}",
+            source_type="rss",
+            status="active",
+            is_active=True,
+            consecutive_failures=0,
+            last_fetch_at=None,
+        )
+
+    @pytest.mark.asyncio
+    async def test_schedule_skips_source_with_pending_anchor(self, db_session):
+        """已有 pending 锚点行的信源不再入队。"""
+        domain = Domain(id=1, name="test.com")
+        db_session.add(domain)
+        await db_session.flush()
+
+        db_session.add_all([self._make_source(1), self._make_source(2)])
+        await db_session.commit()
+
+        # source 1 已在队列中
+        anchor = FetchTask(
+            source_id=1,
+            domain_id=1,
+            task_type="incremental",
+            status="pending",
+        )
+        db_session.add(anchor)
+        await db_session.commit()
+
+        with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
+             patch("app.tasks.fetch_tasks.fetch_source_task") as mock_task:
+            mock_task.delay = Mock()
+            result = await _schedule_fetch_async()
+
+        assert result["success"] is True
+        assert result["sources_queued"] == 1
+        assert result["skipped_already_queued"] == 1
+        # 只为 source 2 入队
+        assert [c.args[0] for c in mock_task.delay.call_args_list] == [2]
+
+    @pytest.mark.asyncio
+    async def test_schedule_creates_pending_anchor_row(self, db_session):
+        """入队时预建 pending 锚点行（队列可见性 + 去重锚点）。"""
+        domain = Domain(id=1, name="test.com")
+        db_session.add(domain)
+        await db_session.flush()
+        db_session.add(self._make_source(1))
+        await db_session.commit()
+
+        with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
+             patch("app.tasks.fetch_tasks.fetch_source_task") as mock_task:
+            mock_task.delay = Mock()
+            await _schedule_fetch_async()
+
+        rows = (await db_session.execute(select(FetchTask))).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].source_id == 1
+        assert rows[0].status == "pending"
+
+    @pytest.mark.asyncio
+    async def test_schedule_reaps_stale_anchor_and_requeues(self, db_session):
+        """超时的 pending 锚点行被回收成 failed，该信源重新变成候选。"""
+        domain = Domain(id=1, name="test.com")
+        db_session.add(domain)
+        await db_session.flush()
+        db_session.add(self._make_source(1))
+        await db_session.commit()
+
+        stale = FetchTask(
+            source_id=1,
+            domain_id=1,
+            task_type="incremental",
+            status="pending",
+        )
+        db_session.add(stale)
+        await db_session.flush()
+        # 伪造一个 3 小时前的锚点行（超过 STALE_TASK_AFTER）
+        stale.created_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=3)
+        await db_session.commit()
+
+        with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
+             patch("app.tasks.fetch_tasks.fetch_source_task") as mock_task:
+            mock_task.delay = Mock()
+            result = await _schedule_fetch_async()
+
+        assert result["sources_queued"] == 1
+        assert mock_task.delay.call_count == 1
+
+        rows = (await db_session.execute(select(FetchTask))).scalars().all()
+        # 旧锚点被回收成 failed，新锚点是 pending
+        statuses = sorted(r.status for r in rows)
+        assert statuses == ["failed", "pending"]
+
+    @pytest.mark.asyncio
+    async def test_claim_reuses_pending_anchor_row(self, db_session):
+        """任务入口复用 pending 锚点行，不为同一信源新建第二条记录。"""
+        domain = Domain(id=1, name="test.com")
+        db_session.add(domain)
+        await db_session.flush()
+        db_session.add(self._make_source(1))
+        await db_session.commit()
+
+        anchor = FetchTask(
+            source_id=1,
+            domain_id=1,
+            task_type="incremental",
+            status="pending",
+        )
+        db_session.add(anchor)
+        await db_session.commit()
+
+        task_id = await _claim_fetch_task_row(db_session, 1)
+
+        assert task_id == anchor.id
+        assert anchor.status == "running"
+        rows = (await db_session.execute(select(FetchTask))).scalars().all()
+        assert len(rows) == 1
+
+    @pytest.mark.asyncio
+    async def test_claim_creates_row_when_no_anchor(self, db_session):
+        """没有锚点行时（例如 API 直接触发）才新建一条 running 记录。"""
+        domain = Domain(id=1, name="test.com")
+        db_session.add(domain)
+        await db_session.flush()
+        db_session.add(self._make_source(1))
+        await db_session.commit()
+
+        task_id = await _claim_fetch_task_row(db_session, 1)
+
+        rows = (await db_session.execute(select(FetchTask))).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].id == task_id
+        assert rows[0].status == "running"
+
+    @pytest.mark.asyncio
+    async def test_recent_fetch_skips_busy_sources(self, db_session):
+        """recent_fetch_task 同样跳过已在队列中的信源。"""
+        domain = Domain(id=1, name="test.com")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = self._make_source(1)
+        source.last_crawl_at = datetime.now(UTC)
+        db_session.add(source)
+        await db_session.commit()
+
+        anchor = FetchTask(
+            source_id=1,
+            domain_id=1,
+            task_type="incremental",
+            status="pending",
+        )
+        db_session.add(anchor)
+        await db_session.commit()
+
+        with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
+             patch("app.tasks.fetch_tasks.fetch_source_task") as mock_task:
+            mock_task.delay = Mock()
+            result = await _recent_fetch_async(hours=24)
+
+        assert result["sources_queued"] == 0
+        mock_task.delay.assert_not_called()
