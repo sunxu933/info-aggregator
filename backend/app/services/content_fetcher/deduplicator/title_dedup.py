@@ -6,14 +6,18 @@ Uses Levenshtein distance and cosine similarity for title comparison.
 
 
 import numpy as np
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 
+from app.utils.lazy_import import LazyAttr
 from app.utils.logger import get_logger
 
 from ..models import ArticleData
 
 logger = get_logger(__name__)
+
+# scikit-learn drags scipy in with it (~95 MB resident). Only the title
+# comparison path needs it, so resolve it lazily instead of at import time.
+TfidfVectorizer = LazyAttr("sklearn.feature_extraction.text", "TfidfVectorizer")
+cosine_similarity = LazyAttr("sklearn.metrics.pairwise", "cosine_similarity")
 
 
 class TitleDeduplicator:

@@ -7,17 +7,23 @@ Provides tools for:
 - Analyzing influence patterns
 """
 
+from __future__ import annotations
+
 from typing import Any
 
-import networkx as nx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.source import Source
 from app.models.source_link import SourceLink
+from app.utils.lazy_import import LazyModule
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+# networkx costs ~21 MB resident and is only needed by the link-analysis
+# path; the proxy keeps it out of every worker's import-time footprint.
+nx = LazyModule("networkx")
 
 
 class LinkAnalyzer:

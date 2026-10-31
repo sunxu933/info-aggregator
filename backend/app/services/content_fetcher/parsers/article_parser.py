@@ -10,14 +10,17 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urljoin
 
-import trafilatura
 from bs4 import BeautifulSoup
 
+from app.utils.lazy_import import LazyModule
 from app.utils.logger import get_logger
 
 from ..models import ArticleData
 
 logger = get_logger(__name__)
+
+# trafilatura costs ~32 MB resident and is only needed on the fetch path.
+trafilatura = LazyModule("trafilatura")
 
 
 class ArticleParser:

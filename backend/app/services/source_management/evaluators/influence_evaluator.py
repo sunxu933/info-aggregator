@@ -6,17 +6,22 @@ Evaluates the influence of a source based on internal citation graph:
 - Quality of sources citing this source
 """
 
+from __future__ import annotations
+
 from typing import Any
 
-import networkx as nx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.source import Source
 from app.models.source_link import SourceLink
+from app.utils.lazy_import import LazyModule
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+# networkx costs ~21 MB resident and is only needed by the PageRank path.
+nx = LazyModule("networkx")
 
 
 class InfluenceEvaluator:
