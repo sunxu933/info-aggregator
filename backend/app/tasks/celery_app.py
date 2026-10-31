@@ -159,10 +159,16 @@ if settings.celery_beat_schedule_enabled:
             "options": {"queue": "discovery"},
         },
         # Content fetching - every N minutes (settings.content_fetch_interval_minutes)
+        # NOTE: this runs on the "default" queue, NOT "fetch".
+        # The scheduler used to share the queue with the work it creates, so
+        # every tick landed *behind* thousands of pending fetch tasks and the
+        # scheduler was starved (it only ran once the backlog drained). The
+        # "default" queue is served round-robin by the same worker, so the
+        # scheduler stays responsive regardless of the fetch backlog depth.
         "fetch-content-hourly": {
             "task": "app.tasks.fetch_tasks.schedule_fetch_task",
             "schedule": crontab(minute=f"*/{settings.content_fetch_interval_minutes}"),
-            "options": {"queue": "fetch"},
+            "options": {"queue": "default"},
         },
         # Quality scoring - every N minutes (settings.quality_score_interval_minutes)
         "score-quality-items": {
@@ -189,10 +195,12 @@ if settings.celery_beat_schedule_enabled:
             "options": {"queue": "discovery"},
         },
         # Cleanup old articles - weekly on Sunday at 4 AM
+        # Same reason as fetch-content-hourly: a maintenance task must not
+        # queue behind the work it maintains.
         "cleanup-old-articles": {
             "task": "app.tasks.fetch_tasks.cleanup_old_articles",
             "schedule": crontab(hour=4, minute=0, day_of_week=0),
-            "options": {"queue": "fetch"},
+            "options": {"queue": "default"},
         },
         # Stage 2 scoring - every 2 hours
         "score-stage2-hourly": {
