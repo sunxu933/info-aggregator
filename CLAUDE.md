@@ -506,6 +506,15 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
 - `source_links` 表恒为空 —— 出链扩散从未写出链接关系(`link_analyzer` 零调用)。
   `FrequencyEvaluator` 同样零调用,导致 `sources.update_frequency` 恒为 NULL。
   (2026-10-31:networkx 已改为懒加载代理,这 21MB 只在真调用时才付。)
+- ~~**playwright 从未初始化成功**~~ **已修(2026-10-31)**:`playwright` pip 包是 1.60.0,
+  钉的浏览器修订号是 **1223**,而本机装的是 **1243** —— 版本对不上,每次启动都报
+  `Executable doesn't exist`。实测日志里 **初始化成功 0 次 / 失败 7,084 次**
+  (最早 2026-10-27 23:57),**1,398/1,661 个 web_scrape 信源一直处于降级状态**
+  (退化成纯 HTTP,抓不到 JS 渲染内容,日志清一色 `0 found, status=partial`)。
+  修法:`web_worker.init()` 启动失败时回退到本机已存在的 chromium
+  (`_find_local_chromium()`,按修订号取最新)—— 实测 playwright 1.60 能正常驱动
+  chromium-1243。`python -m playwright install chromium` 也能修,但实测 CDN 只有
+  ~1.7MB/分钟,完整装完要 2 小时以上,不可靠。
 - 测试跑在 SQLite 上,PostgreSQL 专有行为无覆盖。
 - 数据库里残留 4 个历史测试账号(`tester` / `isolation_test_*` / `test_isolation_user` / `final_*`)。
 - ~~**应用栈没有守护**~~ **已修(S6, 2026-10-28)**:历史死因 = WSL 发行版空闲自毁(无活动会话时整机关停,
