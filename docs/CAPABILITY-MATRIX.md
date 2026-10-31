@@ -527,7 +527,7 @@ Redis(在 WSL 内)断  →  backend/celery 断连
 |---|---|---|---|---|
 | 1 | **入队自我放大** | `Source.last_fetch_at` 只在抓取**结束**时更新(`fetch_tasks.py:399/422`),调度器却按"超期"挑信源入队(`:726`),且**无"已在队列"守卫**;beat 每 15 分钟一次 | Redis `fetch` 队列 **43,457 条 / 1,656 个信源 = 26 份副本** | **940 条 / 940 个信源 = 1 份** |
 | 2 | **只写不读的向量资产** | `pg_stat_user_indexes.idx_scan = 0`;`app/` 内无任何 SQL 向量算子(ripgrep `cosine_distance\|<=>\|ivfflat\|hnsw` 只命中 `models/` 里的 `Vector(...)` 类型声明);相似度在 Python 侧算(`scoring_tasks.py:281/296`) | `ix_articles_embedding` **70MB**,占全库 36% | **已删**(迁移 `f4a5b6c7d8e9`),真库 195MB → **125MB** |
-| 3 | **每个进程都在为用不到的依赖买单** | `celery_app.include` 无条件导入全部 5 个任务模块 → sklearn(+95MB,拖 scipy)、trafilatura(+32MB)、networkx(+21MB) | 4 进程 Private **3.07GB** | **1.62GB**(-47%) |
+| 3 | **每个进程都在为用不到的依赖买单** | `celery_app.include` 无条件导入全部 5 个任务模块 → sklearn(+95MB,拖 scipy)、trafilatura(+32MB)、networkx(+21MB) | 4 进程 Private **3.07GB → 1.62GB(空闲)/ 2.12GB(稳态)** |
 | 4 | **清理任务是摆设** | `cleanup_old_articles` 排在被塞满的 `fetch` 队列后面;且只匹配 `processing_status='completed'`,`stage1_completed`/`fetch_error` 在任何保留策略之外 | 一条也删不掉 | **735 篇文章 + 617 行快照** |
 
 **靶子 1 的机制(队列怎么自我放大的)**:
@@ -548,6 +548,19 @@ Redis(在 WSL 内)断  →  backend/celery 断连
 
 > 顺带修好可观测性:入队但尚未开始的任务**此前在库里完全查不到**
 > —— 43,457 个待处理任务,`fetch_tasks` 表里一行都没有。
+
+**靶子 3 的两个数字要分清**:
+
+- **import 期**(进程刚起、还没干活):`app.main` 182.9 → **106.3MB**,
+  `app.tasks.fetch_tasks` ~213 → **86MB**,且 sklearn/scipy/trafilatura/networkx/playwright
+  在 import 期**一次都没出现**;
+- **稳态**(worker 真的开始抓取后):合计 3.07GB → **2.12GB**。
+  降幅集中在**不用**这些依赖的进程:backend -47%、beat -48%、discovery -35%;
+  **fetch worker 只省 -4%** —— 因为标题去重确实要用 TF-IDF(sklearn),
+  懒加载只是把这笔开销推迟到第一次调用,不是消灭它。
+
+> ⚠️ 中途我按"刚重启"的读数报过 -47%。那个数是真的,但只是**空闲态**;
+> 稳态是 -31%。写进 commit message 的是空闲态数字,以本节为准。
 
 **靶子 3 的一个坑**:懒加载**不能用 PEP 562 的模块 `__getattr__`** ——
 它不参与函数体内的全局名查找,照那样改会让 `nx.DiGraph` 变成 `NameError`

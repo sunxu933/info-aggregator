@@ -298,7 +298,7 @@ alembic downgrade -1                                # 回滚
 | PostgreSQL | ✅ Windows 原生 16,`localhost:5433`,Alembic head **`f4a5b6c7d8e9`** |
 | Backend / Celery / Frontend | ✅ 一键启动后全部在线,PID 写入 `logs/*.pid` |
 | 测试 | **3513 用例全绿**(6m31s),`ruff check app/ tests/` 全绿,`tsc --noEmit` 全绿,契约断言 13 条全过 |
-| 常驻内存 | 4 个真实进程 Private 合计 **3.07GB → 1.62GB**(重依赖懒加载后) |
+| 常驻内存 | 4 个真实进程 Private 合计 **3.07GB → 1.62GB(空闲)/2.12GB(稳态)**(重依赖懒加载后;稳态更高是因为 fetch worker 真的在用 sklearn/trafilatura) |
 | 数据库 | 195MB → **125MB**(删除从未被查询的 70MB IVFFlat 向量索引) |
 
 ### 本轮修复(2026-10-27)
@@ -452,7 +452,7 @@ Redis 不可用时后者是 `{}` → zip 静默截断 → **整批文章被丢�
 |---|---|---|
 | **入队去重守卫** | `Source.last_fetch_at` 只在抓取**结束**时更新,调度器却按"超期"挑信源入队 → 每 15 分钟重复入队一次 | Redis `fetch` 队列 **43,457 → 940**;同一信源的排队副本 **26 份 → 1 份** |
 | **删 70MB 向量索引** | `pg_stat_user_indexes.idx_scan = 0`;`app/` 内**无任何** SQL 向量算子(`cosine_distance` / `<=>` / `ivfflat` 全无命中),相似度在 Python 侧算 | 真库 **195MB → 125MB**(-36%) |
-| **重依赖懒加载** | `celery_app.include` 无条件导入全部任务模块 → 每个进程都扛上 sklearn(+95MB,拖 scipy)、trafilatura(+32MB)、networkx(+21MB) | 常驻 Private **3.07GB → 1.62GB**(-47%) |
+| **重依赖懒加载** | `celery_app.include` 无条件导入全部任务模块 → 每个进程都扛上 sklearn(+95MB,拖 scipy)、trafilatura(+32MB)、networkx(+21MB) | 常驻 Private **3.07GB → 1.62GB(空闲)/ 2.12GB(稳态)**;降幅集中在 backend(-47%)、beat(-48%)、discovery(-35%),fetch worker 只省 -4% |
 | **清理任务修复** | `cleanup_old_articles` 排在被塞满的 `fetch` 队列后面;且只匹配 `processing_status='completed'` | 回收 **735 篇文章 + 617 行快照**;`fetch_error` 类归零 |
 
 **入队去重怎么实现的**(改 `backend/app/tasks/fetch_tasks.py`):
