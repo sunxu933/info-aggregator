@@ -79,22 +79,23 @@ PROCESS_BUDGET = {
 
 POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 
+# netstat is resolved by ABSOLUTE path on purpose. It used to be invoked as a
+# bare "netstat" through shell=True, which silently produced no output
+# whenever System32 was missing from PATH -- and the "6379 must be held by
+# memurai.exe" invariant then reported a FALSE FAIL against a perfectly
+# healthy Redis. A guard that can misfire is worse than no guard.
+NETSTAT = r"C:\Windows\System32\netstat.exe"
 
-def port_owners(port: int) -> list[tuple[int, str]]:
-    """Return (pid, process name) for every LISTENER on ``port``.
 
-    Note: this is only a hint. A WSL port is NOT reported as a Windows
-    LISTENING socket -- it is proxied by the WSL relay, so the port can be
-    perfectly reachable while ``netstat`` shows nothing. Reachability is
-    therefore decided by an actual TCP connect (see :func:`tcp_open`), and
-    this function only explains *who* is on the port.
-    """
+def _port_owners_netstat(port: int) -> list[tuple[int, str]]:
+    if not Path(NETSTAT).is_file():
+        return []
     result = subprocess.run(
-        ["netstat", "-ano"], capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=60, shell=True,
+        [NETSTAT, "-ano"], capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=60,
     )
     owners: list[tuple[int, str]] = []
-    for line in result.stdout.splitlines():
+    for line in (result.stdout or "").splitlines():
         if "LISTENING" not in line:
             continue
         parts = line.split()
@@ -105,6 +106,38 @@ def port_owners(port: int) -> list[tuple[int, str]]:
             continue
         owners.append((int(pid_text), process_name(int(pid_text))))
     return owners
+
+
+def _port_owners_powershell(port: int) -> list[tuple[int, str]]:
+    """Fallback that does not depend on netstat existing at all."""
+    result = subprocess.run(
+        [POWERSHELL, "-NoProfile", "-NonInteractive", "-Command",
+         "Get-NetTCPConnection -LocalPort " + str(port) + " -State Listen "
+         "-ErrorAction SilentlyContinue | ForEach-Object { "
+         "\"$($_.OwningProcess)\" }"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+    )
+    owners: list[tuple[int, str]] = []
+    for line in (result.stdout or "").splitlines():
+        line = line.strip()
+        if line.isdigit():
+            owners.append((int(line), process_name(int(line))))
+    return owners
+
+
+def port_owners(port: int) -> list[tuple[int, str]]:
+    """Return (pid, process name) for every LISTENER on ``port``.
+
+    Note: this is only a hint. A WSL port is NOT reported as a Windows
+    LISTENING socket -- it is proxied by the WSL relay, so the port can be
+    perfectly reachable while ``netstat`` shows nothing. Reachability is
+    therefore decided by an actual TCP connect (see :func:`tcp_open`), and
+    this function only explains *who* is on the port.
+    """
+    owners = _port_owners_netstat(port)
+    if owners:
+        return owners
+    return _port_owners_powershell(port)
 
 
 def process_name(pid: int) -> str:
