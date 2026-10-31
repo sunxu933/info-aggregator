@@ -130,7 +130,14 @@ Redis 断 → backend/celery 断连 → 最后一个 WSL 客户端离开 → 发
 - 看门狗的 Redis 检查改成**重启 Windows 服务**,不再有"WSL 转发隧道断了"这一类故障;
 - `runtime_health.py` 新增不变量:**6379 必须由 Windows 的 `memurai.exe` 持有**
   (WSL 端口在 netstat 里不是 LISTENING,这条同时证明旧拓扑真的没了);
-- keeper 会话保留,但**只为同一发行版里第三方容器兜底**,与本栈存活无关。
+- **2026-10-31:WSL keeper 会话已从看门狗里移除**。本栈**不再依赖 WSL 的任何部分**
+  (Redis=Windows 服务、PG=Windows 服务、应用=Windows 原生进程),看门狗与体检脚本
+  都**不再调用 `wsl.exe`** —— 因为任何 `wsl -d ...` 调用都会把发行版重新拉起来,
+  等于一个隐形的 keeper。WSL 现在只为同发行版里 MiniMax Codex 代理链
+  (`ambient-fix` / `mimo2codex-8788` / `mimo2codex-8789`)而存在,
+  空闲时发行版可能被拆除、那套代理链会随之中断 —— **那是那套链路自己的事,与本栈无关**。
+- 同日 WSL 内的 docker/containerd 已 `disable --now`(octo 清除后 0 容器,纯闲置,
+  白占 132MB 内存与 8.7GB 镜像层,已 prune 回收 4.5GB)。
 
 **Memurai Developer Edition 的限制(官网表格明载)**:10 天后自动关机、最多 10 个
 连接主机、内存上限 50%、禁止用于生产。对策:

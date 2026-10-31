@@ -484,6 +484,26 @@ Redis(在 WSL 内)断  →  backend/celery 断连
 **影子差分**(`scripts/frontend_shadow_diff.py`):11 个路由,dev 与 prod 的状态码
 与标题全部一致(含 404)—— 能力等价,只有编译开销被去掉。
 
+### 与 WSL 的关系:**已彻底断开**(2026-10-31)
+
+| 项 | 前 | 后 |
+|---|---|---|
+| keeper 会话(常驻 `wsl.exe ... sleep infinity`) | 3 个,只为撑住共享发行版 | **0** —— 看门狗已移除整个机制 |
+| 看门狗是否连 WSL | 每轮 `wsl -d Ubuntu -e ...` | **完全不连** |
+| 体检脚本是否连 WSL | 是(探测发行版内 6379) | **完全不连** |
+| WSL 内 docker/containerd | running,132MB 内存,8.7GB 镜像 | **disable --now**,内存 0MB,镜像/缓存已 prune 4.5GB |
+| 本项目对 WSL 的依赖 | Redis 住在里面 | **无** —— Redis=Windows 服务、PG=Windows 服务、应用=Windows 原生进程 |
+
+**为什么连体检脚本里的探针也删了**:任何 `wsl -d ...` 调用都会**把发行版拉起来**,
+等于一个隐形的 keeper —— 留着它就等于没断开。
+
+**代价(已知且已接受)**:WSL 发行版现在只为同发行版里的 MiniMax Codex 代理链
+(`ambient-fix` / `mimo2codex-8788` / `mimo2codex-8789`)存在,空闲时可能被拆除,
+那套代理链会随之中断 —— **与本栈无关**,本栈已不依赖它。
+
+**实测**:杀掉全部 keeper 后,看门狗一轮 `all_ok=True`(全程未连 WSL),
+`runtime_health.py` findings 为空。
+
 
 
 ---

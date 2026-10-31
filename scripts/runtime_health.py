@@ -17,11 +17,13 @@ expectation into assertions:
   retired WSL relay -- a WSL port is proxied by the WSL relay and never
   shows up as a Windows LISTENING socket;
 * Redis answers a real PING and the Memurai service is Running;
-* nothing in WSL listens on 6379 any more (the old topology stays dead);
-* the number of resident processes stays inside a budget;
-* no keeper sessions are left over (the keeper mechanism was removed: the
-  watchdog's own every-5-minutes WSL round trip is what keeps the distro
-  alive, a keeper was a second, redundant way to do the same job);
+* ports 5432 and 6380 stay closed (the WSL PostgreSQL and the retired
+  compose redis are gone);
+* the number of resident processes stays inside a budget.
+
+This script does NOT talk to WSL on purpose: any `wsl -d ...` call would
+start the distro, which is the implicit keeper this project removed on
+2026-10-31.
 
 Usage:
     python scripts\\runtime_health.py            # human readable report
@@ -73,11 +75,6 @@ PROCESS_BUDGET = {
     "backend uvicorn": 2,  # pythonw -m spawns a shell + the server itself
     "frontend next": 2,  # next dev wrapper + server (1 after a prod build)
     "celery": 6,  # 3 roles x (spawned shell + worker)
-    # Keeper sessions (wsl.exe ... sleep infinity) hold the WSL distro open.
-    # They are redundant while the application keeps its own Redis
-    # connections open, but killing them in bulk tears the distro down
-    # (measured 2026-10-29), so a small surplus is tolerated on purpose.
-    "keeper sessions": 3,
 }
 
 POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -127,16 +124,10 @@ def project_process_counts() -> dict[str, int]:
          "\"$($_.ProcessId)|$($_.CommandLine)\" }"],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
     )
-    counts = {"backend uvicorn": 0, "frontend next": 0, "celery": 0,
-              "keeper sessions": 0}
+    counts = {"backend uvicorn": 0, "frontend next": 0, "celery": 0}
     for line in (result.stdout or "").splitlines():
         cmd = line.split("|", 1)[1] if "|" in line else ""
         low = cmd.lower()
-        # A keeper is a wsl.exe client session; its command line does not
-        # contain the project path, so it is counted separately.
-        if "wsl.exe" in low and "sleep infinity" in low:
-            counts["keeper sessions"] += 1
-            continue
         if "info-aggregator" not in low:
             continue
         if "uvicorn" in low:
@@ -154,26 +145,6 @@ def tcp_open(port: int, timeout: float = 2.0) -> bool:
             return True
     except OSError:
         return False
-
-
-def wsl_redis_port_listeners() -> int:
-    """Count the listeners on 6379 *inside* WSL.
-
-    The retired topology put the project Redis inside the distro. If anything
-    listens on 6379 in there again, the old setup came back. (The other
-    project's redis on 127.0.0.1:26379 was removed on 2026-10-31 together
-    with that project, so 6379 is now the only number to watch.)
-    """
-    try:
-        result = subprocess.run(
-            ["wsl", "-d", "Ubuntu", "-e", "bash", "-lc",
-             "ss -ltnH 'sport = :6379' 2>/dev/null | wc -l"],
-            capture_output=True, timeout=60,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return -1
-    out = (result.stdout or b"").decode("utf-8", errors="replace").strip()
-    return int(out) if out.isdigit() else -1
 
 
 def main() -> int:
@@ -241,13 +212,6 @@ def main() -> int:
         findings.append(
             f"port {REDIS_PORT} has no Windows LISTENING socket -- it is not "
             f"held by {REDIS_OWNER}.exe"
-        )
-
-    wsl_listeners = wsl_redis_port_listeners()
-    if wsl_listeners > 0:
-        findings.append(
-            f"{wsl_listeners} listener(s) on 6379 inside WSL -- the retired "
-            f"WSL Redis is back and fights Memurai for the port"
         )
 
     report = {

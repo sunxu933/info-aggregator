@@ -5,25 +5,23 @@ info-aggregator 应用栈看门狗 (Windows 原生; 只启动, 不杀进程).
 观察期内已多次自行倒下且无人拉起。本脚本按 check-services.bat 的端口探测
 思路逐个体检, 谁死了就把谁拉起来:
 
-  1. WSL keeper session       hidden `wsl.exe -d Ubuntu -e sleep infinity`
-  2. Redis (Memurai 服务)      127.0.0.1:6379  -> Windows 服务 Memurai
-  3. PostgreSQL (Windows 服务) 127.0.0.1:5433  -> Windows 服务 postgresql-x64-16
-  4. backend uvicorn          127.0.0.1:8000  -> scripts/launch_backend.py
-  5. celery fetch/discovery   PID+命令行校验   -> scripts/launch_worker.py
-  6. celery beat              PID+命令行校验   -> scripts/launch_beat.py
-  7. frontend                 127.0.0.1:3000  -> scripts/launch_frontend.py
+  1. Redis (Memurai 服务)      127.0.0.1:6379  -> Windows 服务 Memurai
+  2. PostgreSQL (Windows 服务) 127.0.0.1:5433  -> Windows 服务 postgresql-x64-16
+  3. backend uvicorn          127.0.0.1:8000  -> scripts/launch_backend.py
+  4. celery fetch/discovery   PID+命令行校验   -> scripts/launch_worker.py
+  5. celery beat              PID+命令行校验   -> scripts/launch_beat.py
+  6. frontend                 127.0.0.1:3000  -> scripts/launch_frontend.py
 
-Redis 已于 2026-10-29 从 WSL 迁到 Windows 原生 Memurai (D:\\Memurai)。迁移前
-Redis 住在 WSL 里, 整个栈最脆弱的一环是这条因果链:
+**本栈已完全不依赖 WSL**。Redis 于 2026-10-29 从 WSL 迁到 Windows 原生
+Memurai (D:\\Memurai); PostgreSQL 一直是 Windows 服务; 应用进程全是
+Windows 原生。此前最脆弱的那条链已经断了:
 
-    Redis 断 -> backend/celery 断连 -> 最后一个 WSL 客户端离开 -> 发行版被拆除
-    -> Redis 再无人拉起 -> 死循环
+    Redis 断 -> backend/celery 断连 -> 最后一个 WSL 客户端离开
+             -> 发行版被拆除 -> Redis 再无人拉起 -> 死循环
 
-Redis 现在是 Windows 服务, 这条链断了: 栈不再依赖 WSL, 也不再依赖任何端口
-转发隧道。keeper 会话仍然保留, 因为同一个 WSL 发行版里还跑着别的常驻服务
-(ambient-fix / mimo2codex-8788 / mimo2codex-8789 / wsl-pro, 供 MiniMax
-Codex 代理链使用)。2026-10-31 起那套 octo-* 容器已全部清除, 但这四个
-服务还在, 所以发行版仍然不能空闲自毁, keeper 仍需保留 —— 与本栈的存活无关。
+2026-10-31 起 WSL keeper 会话也从看门狗里移除(见下),本脚本不再连接
+WSL,连体检脚本 runtime_health.py 也不再探测发行版内部 —— 因为任何
+`wsl -d ...` 调用都会把发行版重新拉起来,等于一个隐形的 keeper。
 
 设计约束:
   - 只 start 不 kill: 停止一律用 stop_all.py; 停止后看门狗会在下一个
@@ -89,9 +87,10 @@ from start_redis import (  # noqa: E402
     service_state,
 )
 
-# The keeper only exists to hold the WSL distro open for the third-party
-# containers that share it; this stack itself no longer needs WSL.
-WSL_DISTRO = "Ubuntu"
+# The stack itself no longer needs WSL for anything (Redis is a Windows
+# service, PostgreSQL is a Windows service, the app processes are native).
+# The watchdog therefore never invokes wsl.exe: such a call would START the
+# distro, which is exactly the implicit keeper this project no longer wants.
 
 CREATE_NO_WINDOW = 0x08000000
 DETACHED_PROCESS = 0x00000008
@@ -104,7 +103,6 @@ PORT_WAIT_SECONDS = 20  # 刚拉起后等待端口就绪的上限
 # is generous because the scheduler may also be busy starting the next pass.
 REDIS_WAIT_SECONDS = 45
 PASS_TIMEOUT_SECONDS = 240  # 单轮硬时限; 超时即自杀 (见模块 docstring)
-KEEPER_MARK = "sleep infinity"  # 常驻 wsl.exe 会话的命令行标记
 CELERY_READY_SECONDS = 60  # 拉起 celery 后等待进程出现的上限
 PG_PORT = 5433
 PG_SERVICE = "postgresql-x64-16"  # Windows 原生 PostgreSQL 服务
@@ -272,102 +270,10 @@ def restart_if_due(
         return
     state[name] = {"t": now}
     save_state(state)
-    if launcher in {"__keeper__", "__service__"}:
+    if launcher == "__service__":
         return  # the caller performs the actual start
     log(f"{name}: DOWN -> launching {launcher}")
     run_launcher(name, launcher)
-
-
-def keeper_sessions(
-    rows: list[tuple[int, int, int, str]] | None = None,
-) -> list[tuple[int, int]]:
-    """Return (pid, creation_ticks) of every live keeper session.
-
-    A keeper is a hidden ``wsl.exe ... sleep infinity`` client. Only ONE is
-    needed to hold the distro up; every extra one is a wasted Windows
-    process that keeps a client session registered against the distro.
-    """
-    if rows is None:
-        rows = process_snapshot()
-    found: list[tuple[int, int]] = []
-    for pid, _ppid, ticks, cmdline in rows:
-        low = cmdline.lower()
-        if "wsl.exe" in low and KEEPER_MARK in low:
-            found.append((pid, ticks))
-    found.sort(key=lambda item: item[1])
-    return found
-
-
-def keeper_alive(rows: list[tuple[int, int, int, str]] | None = None) -> bool:
-    """True when a hidden ``wsl.exe ... sleep infinity`` keeper session runs.
-
-    WSL 3.x on this box decides a distro is idle from the number of *Windows
-    side* client sessions: once the last wsl.exe client exits, the whole
-    distro is torn down (every service stopped, containers killed). A process
-    inside the distro does NOT count -- the boot-command keeper
-    (``[boot] command = /bin/sleep infinity``) was measured to be useless
-    here, while one long-lived Windows-side client is enough to hold the
-    distro up.
-
-    Since Redis moved to Memurai this stack no longer depends on the keeper.
-    It is kept because the same distro hosts another project's containers,
-    which would otherwise be torn down whenever the machine goes idle.
-    """
-    if rows is None:
-        rows = process_snapshot()
-    for pid, _ppid, _ticks, cmdline in rows:
-        low = cmdline.lower()
-        if "wsl.exe" in low and KEEPER_MARK in low:
-            return True
-    return False
-
-
-def start_keeper() -> None:
-    """Spawn a hidden keeper session so the distro is never torn down."""
-    try:
-        subprocess.Popen(
-            ["wsl.exe", "-d", WSL_DISTRO, "-e", "sleep", "infinity"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
-            close_fds=True,
-        )
-    except OSError as exc:
-        log(f"keeper: failed to spawn: {exc!r}")
-        return
-    log("keeper: started hidden wsl.exe sleep infinity session")
-
-
-def check_keeper(
-    state: dict[str, dict[str, float]],
-    now: float,
-    rows: list[tuple[int, int, int, str]] | None = None,
-) -> None:
-    """Keep exactly ONE WSL client session alive so the distro survives idle.
-
-    Extra keepers are not harmless: each one is a Windows process holding a
-    client session against the distro (six were found on 2026-10-29). The
-    oldest is kept -- it is the most likely to be the one the user started
-    deliberately -- and the rest are killed.
-    """
-    sessions = keeper_sessions(rows)
-    if len(sessions) > 1:
-        # Do NOT kill the extras here. Measured 2026-10-29: killing keeper
-        # sessions in bulk tears the distro down (the last client leaving
-        # triggers the WSL teardown), which takes the third-party containers
-        # in that distro down with it. The extras are harmless as long as
-        # one keeper stays; report them instead of creating an outage.
-        log(f"keeper: {len(sessions)} sessions alive (extras left alone on "
-            f"purpose -- killing them risks tearing WSL down)")
-    if sessions:
-        log(f"keeper: OK ({len(sessions)} session)")
-        return
-    log("keeper: MISSING -> distro would be torn down when idle")
-    restart_if_due("keeper", "__keeper__", state, now)
-    start_keeper()
-    time.sleep(2)
-    log(f"keeper: now alive = {keeper_alive()}")
 
 
 def heal_redis(state: dict[str, dict[str, float]], now: float) -> None:
@@ -562,11 +468,6 @@ def run_once() -> bool:
         log("process snapshot unavailable (WMI timeout?) - relying on ports only")
     else:
         log(f"process snapshot: {len(rows)} processes")
-
-    # The keeper must be checked *first*: it holds the shared WSL distro
-    # open for the third-party containers that live there.
-    with guard("keeper"):
-        check_keeper(state, now, rows)
 
     # PostgreSQL first: without it the API, the workers and the tasks all
     # fail with connection errors, and the rest of the healing is pointless.
