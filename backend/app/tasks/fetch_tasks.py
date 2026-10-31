@@ -936,13 +936,27 @@ async def _cleanup_old_articles_async(days: int) -> dict[str, Any]:
 
     cutoff = datetime.utcnow() - timedelta(days=days)
 
+    # An article is reclaimable once it reached a terminal state of its
+    # pipeline:
+    #   completed       -- fully scored, kept for the retention window only;
+    #   stage1_completed-- stage 1 ran but stage 2 never did. These used to be
+    #                      unreachable by the cleanup (it only matched
+    #                      'completed'), so they accumulated forever -- 5,335
+    #                      rows sat there with a p1 score and no final score,
+    #                      outside the reach of any retention policy;
+    #   fetch_error     -- the fetch permanently failed.
+    # Still preserved: 'pending' articles (the pipeline may still pick them
+    # up) and duplicates (they are the duplicate_of target of other rows and
+    # form the dedup audit trail).
+    reclaimable_statuses = ("completed", "stage1_completed", "fetch_error")
+
     async with get_db_context() as db:
         # Delete old articles that are not duplicates
         stmt = delete(Article).where(
             and_(
                 Article.fetched_at < cutoff,
                 Article.is_duplicate.is_not(True),
-                Article.processing_status == "completed",
+                Article.processing_status.in_(reclaimable_statuses),
             )
         )
 
@@ -957,6 +971,7 @@ async def _cleanup_old_articles_async(days: int) -> dict[str, Any]:
             "success": True,
             "articles_deleted": deleted_count,
             "days_threshold": days,
+            "reclaimable_statuses": list(reclaimable_statuses),
         }
 
 

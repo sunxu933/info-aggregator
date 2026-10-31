@@ -964,6 +964,73 @@ class TestCleanupOldArticles:
 
         assert result["articles_deleted"] == 0
 
+    @pytest.mark.asyncio
+    async def test_cleanup_reclaims_terminal_stage1_and_error_articles(self, db_session):
+        """Old articles in a terminal pipeline state are reclaimed.
+
+        Before this, the cleanup only matched ``processing_status='completed'``,
+        so articles stuck at ``stage1_completed`` (stage 1 ran, stage 2 never
+        did) and ``fetch_error`` were outside the reach of any retention
+        policy and accumulated forever -- 5,335 such rows were sitting in the
+        database.
+        """
+        domain = Domain(id=1, name="test.com")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = Source(id=1, domain_id=1, name="Source", url="https://test.com")
+        db_session.add(source)
+        await db_session.flush()
+
+        old = datetime.utcnow() - timedelta(days=100)
+        stage1_article = Article(
+            id=1,
+            source_id=1,
+            domain_id=1,
+            title="Old Stage1",
+            url="https://test.com/old-stage1",
+            fetched_at=old,
+            processing_status="stage1_completed",
+            is_duplicate=False,
+        )
+        error_article = Article(
+            id=2,
+            source_id=1,
+            domain_id=1,
+            title="Old Error",
+            url="https://test.com/old-error",
+            fetched_at=old,
+            processing_status="fetch_error",
+            is_duplicate=False,
+        )
+        # Recent article in the same state must survive
+        recent_stage1 = Article(
+            id=3,
+            source_id=1,
+            domain_id=1,
+            title="Recent Stage1",
+            url="https://test.com/recent-stage1",
+            fetched_at=datetime.utcnow(),
+            processing_status="stage1_completed",
+            is_duplicate=False,
+        )
+
+        db_session.add_all([stage1_article, error_article, recent_stage1])
+        await db_session.commit()
+
+        with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)):
+            result = await _cleanup_old_articles_async(days=90)
+
+        assert result["articles_deleted"] == 2
+        assert set(result["reclaimable_statuses"]) == {
+            "completed",
+            "stage1_completed",
+            "fetch_error",
+        }
+
+        remaining = (await db_session.execute(select(Article))).scalars().all()
+        assert [a.title for a in remaining] == ["Recent Stage1"]
+
 
 @pytest.mark.unit
 class TestFetchSourceTaskErrorPaths:
