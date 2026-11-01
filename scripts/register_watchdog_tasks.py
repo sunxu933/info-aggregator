@@ -5,10 +5,14 @@ alive (idempotent: /F overwrites existing definitions).
   InfoAggregatorWatchdog        every 5 minutes   -> scripts/watchdog.py --once
   InfoAggregatorWatchdogLogon   at user logon     -> scripts/watchdog.py --once
 
-Both run in the interactive user token, so they only fire while the user is
-logged on -- the supported topology of this box. The watchdog brings up
-Redis (Memurai), PostgreSQL, backend, celery and frontend, so one task per
-trigger point is enough.
+Both run as S4U (``Run whether user is logged on or not``, no stored
+password), so they fire even with nobody logged on and never flash a
+console window in the user's session -- the previous InteractiveToken
+registration popped a visible python.exe console every 5 minutes.
+The watchdog brings up Redis (Memurai), PostgreSQL, backend, celery and
+frontend, so one task per trigger point is enough. S4U runs the process in
+session 0 with no desktop access; the watchdog only does local TCP checks,
+``Start-Service`` and process listing, so that restriction is harmless.
 
 The task is registered from an XML template instead of the ``schtasks /SC``
 shorthand, because the shorthand cannot express the settings that decide
@@ -91,7 +95,9 @@ def _task_xml(trigger_xml: str, sid: str) -> str:
   <Principals>
     <Principal id="Author">
       <UserId>{escape(sid)}</UserId>
-      <LogonType>InteractiveToken</LogonType>
+      <!-- S4U = run whether user is logged on or not, no password stored.
+           Runs in session 0: no console window flash every 5 minutes. -->
+      <LogonType>S4U</LogonType>
       <RunLevel>HighestAvailable</RunLevel>
     </Principal>
   </Principals>
