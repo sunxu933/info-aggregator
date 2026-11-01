@@ -28,12 +28,16 @@ from app.db.base import get_db_context  # noqa: E402
 
 # --- the off-topic category table (reviewable, printed with the output) ---
 OFFTOPIC_RULES: list[tuple[str, list[str]]] = [
-    ("彩票/博彩", ["caipiao", "lottery", "体彩", "足彩", "彩票"]),
-    ("体育赛事", ["sports.", "sports.sina", "体育", "nba", "足球", "cba"]),
-    ("生活时尚/美食", ["life.gmw", "life.", "生活", "时尚", "美食", "旅游", "星座"]),
+    ("彩票/博彩", ["caipiao", "lottery", "体彩", "足彩", "彩票", "大乐透", "双色球"]),
+    ("体育赛事", ["sports.", "sports.sina", "体育", "nba", "足球", "cba", "赛事"]),
+    ("生活时尚/美食", ["life.gmw", "life.", "生活频道", "时尚", "美食", "旅游", "星座",
+                        "菜谱", "情感", "婚恋"]),
     ("法治/司法/检察", ["legal.", "法治", "检察", "法院", "司法", "jcy.gov.cn", "普法",
-                        "jcrb.com", "正义网", "检察日报"]),
-    ("地方政务/经信厅", [".gov.cn", "工信", "经信", "管委会", "政务", "政府"]),
+                        "jcrb.com", "正义网", "检察日报", "公安", "海关"]),
+    ("地方政务/经信厅", [".gov.cn", "工信", "经信", "管委会", "政务", "政府",
+                          "工业和信息化厅", "信息化厅", "发展改革", "应急管理",
+                          "教育厅", "财政厅", "审批局"]),
+    ("地方新闻门户", ["齐鲁网", "地方门户", "地市新闻", "民生频道"]),
     ("电商/消费促销", ["mall.", "shop.", "商城", "双十一", "618", "导购"]),
     ("论坛/个人主页", ["bbs.", "forum", "个人主页", "antirez", "thinger.io", "oneusefulthing"]),
     ("资讯聚合/通用门户", ["m.163.com/touch/story", "story?from", "toutiao", "sina.com.cn/roll"]),
@@ -248,4 +252,5 @@ async def main() -> None:
         print(f"  按单次抓取 ~30 秒估算, 每轮可省 {dropped_arts * 30 // 3600} 小时 worker 时间")
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

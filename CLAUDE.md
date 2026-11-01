@@ -540,6 +540,92 @@ stage2 的候选查询原本**不含任何日期条件**,只是"按 p1 分数降
 (队列与 TTL)、`_throughput.py`(去重倍数)、`_cleanup_audit.py`(清理为何无效)、
 `_db_state.py`、`_verify_dedup.py`、`_verify_scoring.py`、`_run_cleanups.py`、`_purge_fetch_queue.py`。
 
+### 2026-10-31 信源池清理(管道修好之后, 内容仍然不对题)
+
+管道修好后 Top20 格式对了(23→44 篇, 全部当天内容), 但**内容仍然不对题**:
+domain 1「房产科技」的 Top20 是「正义网」的法律新闻, domain 9 的 Top20 里有
+「网易彩票」「光明网生活频道」。
+
+**根因(不是信源脏, 是打分没在区分)**:
+
+| 域 | 有 semantic_config | 均相关 | 标准差 |
+|---|---|---|---|
+| 1 房产科技 | 是(地产词表) | 0.322 | **0.070** |
+| 9 AI企业应用 | **否** | 0.327 | 0.129 |
+| 12 AI热点资讯 | 否 | 0.567 | **0.217** |
+
+标尺(domain 9): 对题的 nature.com 0.331 / tech.gmw.cn 0.445 vs 跑题的
+sports.163.com 0.291 / legal.gmw.cn 0.326 —— **只差 0.03~0.05, 纯噪声**。
+
+**清理结果**(软删除 `is_active=false`, 数据与历史全部保留, 可用
+`restore_dropped_sources.py` 一条命令回滚; 整表快照在 `backups/sources-pre-drop.sql`):
+
+| 批次 | 停用数 | 依据 |
+|---|---|---|
+| 第一批 | **1,235** | A 级 1,144(连续失败≥3 且近30天零产出)+ B 级 91(跑题但零 Top20 命中) |
+| 第二批 | **25** | 第一批后仍 active 的跑题源(含 12 个齐鲁网地方新闻站) |
+
+- 信源池 **1,661 → 401 active**(1,260 inactive)
+- 调度器每天要挑的信源 **1,497 → 399(-73%)**
+- 被剔源近 7 天抓了 **7,689 次(占全池 78%)**, 按实测单次耗时 30.9s 算
+  **每天占 9.4 小时 worker 时间** —— worker 是 solo 单线程(每天上限 24 小时),
+  这一项就吃掉 **39% 的抓取带宽**
+- 预检: 目标集合涉及的当前 Top20 源数 = **0** → 零能力损失
+
+**Top20 的实际变化**(真库实跑, 真实 LLM):
+
+| | 修复前 | 清理后 |
+|---|---|---|
+| Top20 篇数 | 44 | 21 |
+| 按域 | {1: 20, 9: 20, 12: 4} | {1: 1, 9: 20} |
+| domain 1 的内容 | 正义网法律新闻 | 「英国房产与 AI 的访谈」 |
+| domain 9 的内容 | 含网易彩票/生活频道 | 大厂减AI预算、WorkBuddy、元宝开放平台、Claude Code |
+
+### 2026-10-31 semantic_config 从来没生效过(S5 遗留缺陷)
+
+`_calculate_relevance` 的结构是:
+
+```python
+if domain_embedding is not None and article.embedding is not None:
+    return (embedding_relevance, confidence)      # ← 直接返回
+# 回退策略：无 embedding 时才用关键词+语义分组
+```
+
+**全部 6 个域与 100% 的文章都有 embedding** → S5 迁移进来的
+`domains.semantic_config`(tech_groups / news_groups / off_topic_groups)
+**从来没有被读取过**, domain 1 的 PropTech 词表形同虚设。
+
+已修: 语义信号以**乘性**方式合并进余弦路径
+`relevance = cosine × (0.7 + 0.3 × 命中组数/组总数)`, 离题组再乘一个衰减。
+
+> ⚠️ 早期版本写成 `0.7*cosine + 0.3*ratio` —— 结果 cosine=1.0 时命中组
+> 反而比一个组都不命中**更低**, 语义变成了"惩罚没命中"。单测当场抓到了。
+
+**实测收益有限, 如实记录**: 语义信号在最终分里的总权重只有
+0.3(relevance 权重) × 0.4(p1 权重) × 0.3(final 权重) ≈ **3.6%**,
+而 p2(LLM) 占 **70%** 主导排序。给 domain 9 配词表后模拟 Top20 **重合 20/20**,
+即对 Top20 没有实质影响 → **没有给 domain 9 写词表**。
+要让词表真正起作用, 需要接进 **LLM prompt**(p2 那 70% 权重), 那是更大的改动。
+
+### 2026-10-31 beat 补跑 + 作废标记
+
+**Celery beat 不补跑错过的任务**。实测 10-31 22:05 → 11-01 09:09 beat 停了
+11 小时(机器睡眠, 非崩溃 —— watchdog 22:05 那轮 all_ok=True, 09:07 唤醒后
+2 分钟内把全套拉起), 期间丢掉 5 次 stage2、1 次 Top20、1 次每日工作流,
+Top20 因此停在 10-31, 当天的 LLM 配额一次都没用掉。
+
+已加 `beat_init` 处理器: beat 启动后检查 Redis 里的
+`scoring:daily_workflow:last_date`, 今天没跑过就补发一次每日工作流
+(各阶段幂等, 不需要重放每一次 tick; LLM 日预算也会兜住重复触发)。
+实测 beat 10:42:31 启动 → 10:44:33 补跑 → 各域 workflow 依次执行。
+
+**作废标记**: 锚点行超过 `STALE_TASK_AFTER`(2 小时)会被回收成 failed,
+该信源重新入队 —— 但队列里那条旧消息还在, 两次执行就会抓两遍。
+实测队列深度 1,978 而 active 信源只有 401 → **约 80% 的队列是重复**。
+修法: 回收时给信源打 Redis 标记 `fetch:stale:{id}`, worker 消费到该消息时
+直接跳过(并清标记), 新消息照常执行。
+
+
 ### 已知遗留
 
 - `mypy app/` 仍有约 370 个历史报错(strict 配置),多为缺返回类型注解。
