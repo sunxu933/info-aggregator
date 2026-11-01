@@ -626,6 +626,64 @@ Top20 因此停在 10-31, 当天的 LLM 配额一次都没用掉。
 直接跳过(并清标记), 新消息照常执行。
 
 
+### 2026-10-31 source_links 链路:有读无写的半截实现
+
+`source_links` 表**恒空**(0 行)。查清后发现是**只有读方、没有写方**:
+
+| 读方 | 用途 |
+|---|---|
+| `link_analyzer`(9 个方法) | 引用图、PageRank、中心性、关键中介、孤立源、引用路径 |
+| `influence_evaluator` | `calculate_influence_score` → 写入 `sources.authority_score` |
+| `source_service` | `get_source_links` / `get_influence_metrics` / `get_network_stats` |
+
+**全项目没有任何一处构造/插入 `SourceLink`** —— 模型、索引、9 个分析方法都在,唯独没有写入者。
+而 `calculate_influence_score` 完全由两个 source_links 派生指标组成
+(`citation_count` + `quality_weighted`),表空 → **影响力分恒为 0** →
+`authority_score` 永远缺"被引用"这一维 → "谁被引用、谁更权威"从未进过打分。
+
+**修法**: `link_diffusion` 本来就在提取页面出站链接,顺手把它们记成关系即可,
+**零额外 HTTP 请求**。同一批链接两用: 一条是"这个页面链接到了那里"(关系),
+一条是"那里可能是个值得收录的信源"(候选)。
+
+配套: `target_source_id` 的解析做成两级 —— 完整归一化 URL 精确匹配,再按域名回退
+(信源主页是 `https://www.nature.com/` 而出站链接是 `https://www.nature.com/articles/xxx`,
+精确匹配不上但属于同一个信源;一个域名下有多个信源时不猜)。
+
+**验证**(真库实跑 12 个 domain 9 的源): `source_links` 2 → **118 条**,
+引用图边数 **0 → 22**,被引用最多的信源各 20 次引用。
+
+### 2026-10-31 候选池里 92% 是"别人的文章页"
+
+查「发现→提升」转化率只有 2.2% 的原因,挖出三层:
+
+```
+link_diffusion.validate_source 只做可达性验证(URL 格式/HTTP 200/内容类型/标题)
+  → 从不跑 QualityValidator → quality_estimate 恒 NULL
+    → discoverer 存库时用 discovery_dict.get("quality_score", 0.5) 读 confidence
+      → confidence 恒 0.5,而 batch_promote 要求 >= 0.6
+        → 6,611 条已验证的候选永远不会被提升
+```
+
+**这不是 bug,是缺失的能力,而且门槛在保护我们** —— 这些候选确实没被质量评估过。
+但候选池的成分值得看: domain 1 的 6,064 条卡住候选里,大量是
+`thepaper.cn/newsDetail_forward_...`、`new.qq.com/rain/a/...`、`informat.cn/qa/...`
+这类**别人的文章页**,以及「分享到微博」「发送给QQ好友和群组」这类**社交分享组件**。
+
+**根因是源而不是过滤器**: domain 1 原本的信源池是正义网/检察院/工信厅(泛资讯),
+从它们扩散出来的必然是泛资讯。**上一轮清理信源池正是为了这个** ——
+domain 1 现在只剩 42 个 active 源(电子发烧友/Red Hat/智能建筑网),
+下一轮扩散出来的就会是 IoT/建筑科技内容。
+
+仍然要修的过滤器缺口(纯过滤、零风险):
+
+- 共享黑名单 `backend/app/config/discovery_blacklist.yaml` 补上**中国的社交分享平台**
+  (weibo / qzone.qq.com / connect.qq.com / weixin.qq.com / tieba.baidu.com /
+  douban.com / renren.com / jyshare.com)与分享组件路径
+  (`/widget/` `/qzshare/` `/oneclick/` `/plugin/` `/share.php`)
+  → 33 主机名 / 14 路径模式(search_supplement、url_validator、link_diffusion 三处共用)
+- `link_diffusion.EXCLUDED_DOMAINS` 同步补上这些社交平台
+- 存量清理: 停用 4 个仍 active 的「菜鸟工具」在线工具站源,删除 394 条命中黑名单的候选发现
+
 ### 已知遗留
 
 - `mypy app/` 仍有约 370 个历史报错(strict 配置),多为缺返回类型注解。
