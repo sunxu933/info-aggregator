@@ -54,6 +54,12 @@ hostname_blacklist:
   - renren.com                # 人人网
   - www.jyshare.com            # 菜鸟工具 (在线工具站, 非内容源)
 
+  # 假冒/typosquat 站点 (2026-11-01 六域实测发现)
+  # deepseeek.org: 三个 e 的 DeepSeek typosquat, 页面自称「DeepSeek 下载 - 深度求索官网」,
+  # 官方域名是 deepseek.com。曾被 promote bug 提升为信源 (discovery 27731 / source 3550,
+  # 已下线), 加黑名单防止未来任何搜索策略再次把它带回来。
+  - deepseeek.org              # DeepSeek 假官网 (官方: deepseek.com)
+
 # URL path pattern blacklist — substring match on path component only
 # Conservative: excludes /blog/ to keep legit blogs (e.g. bair.berkeley.edu/blog)
 # 5 patterns cover 26 URL-pattern quarantined sources in Phase 0

@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import requests
 
 from app.services.source_discovery.strategies.search_supplement import (
     URL_BLACKLIST_HOSTS,
@@ -283,7 +284,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_with_keywords_only(self, strategy, mock_session):
         """Test discover builds queries from keywords when no queries provided."""
-        with patch.object(strategy, "_search_baidu") as mock_search:
+        with patch.object(strategy, "_search_web") as mock_search:
             mock_search.return_value = []
             mock_session.execute.return_value = MagicMock(
                 scalar_one_or_none=MagicMock(return_value=None)
@@ -297,7 +298,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_with_prebuilt_queries(self, strategy, mock_session):
         """Test discover with pre-built queries."""
-        with patch.object(strategy, "_search_baidu") as mock_search:
+        with patch.object(strategy, "_search_web") as mock_search:
             mock_search.return_value = [
                 SearchResult(
                     url="https://example.com",
@@ -319,7 +320,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_queries_take_priority_over_keywords(self, strategy, mock_session):
         """Test that when both keywords and queries are provided, queries are used directly."""
-        with patch.object(strategy, "_search_baidu") as mock_search, \
+        with patch.object(strategy, "_search_web") as mock_search, \
              patch.object(strategy, "_build_queries") as mock_build:
             mock_search.return_value = []
             mock_session.execute.return_value = MagicMock(
@@ -339,7 +340,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_respects_limit(self, strategy, mock_session):
         """Test discover respects the limit parameter."""
-        with patch.object(strategy, "_search_baidu") as mock_search:
+        with patch.object(strategy, "_search_web") as mock_search:
             mock_search.return_value = [
                 SearchResult(url=f"https://result{i}.com", title=f"Result {i}", query="test", rank=i)
                 for i in range(5)
@@ -355,7 +356,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_stops_when_limit_reached_mid_query(self, strategy, mock_session):
         """Test discover stops processing when limit is reached during a query's results."""
-        with patch.object(strategy, "_search_baidu") as mock_search:
+        with patch.object(strategy, "_search_web") as mock_search:
             mock_search.return_value = [
                 SearchResult(
                     url=f"https://result{i}.com",
@@ -391,7 +392,7 @@ class TestDiscover:
         """Test discover skips already discovered URLs."""
         strategy._discovered_urls.add("https://example.com")
 
-        with patch.object(strategy, "_search_baidu") as mock_search:
+        with patch.object(strategy, "_search_web") as mock_search:
             mock_search.return_value = [
                 SearchResult(url="https://example.com", title="Example", query="test", rank=1),
                 SearchResult(url="https://other.com", title="Other", query="test", rank=2),
@@ -408,7 +409,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_skips_existing_in_db(self, strategy, mock_session):
         """Test discover skips URLs already in database and adds to cache."""
-        with patch.object(strategy, "_search_baidu") as mock_search:
+        with patch.object(strategy, "_search_web") as mock_search:
             mock_search.return_value = [
                 SearchResult(url="https://existing.com", title="Existing", query="test", rank=1),
             ]
@@ -425,7 +426,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_with_site_filter(self, strategy, mock_session):
         """Test discover passes site_filter to _build_queries."""
-        with patch.object(strategy, "_search_baidu") as mock_search, \
+        with patch.object(strategy, "_search_web") as mock_search, \
              patch.object(strategy, "_build_queries") as mock_build:
             mock_search.return_value = []
             mock_build.return_value = ["site:github.com python rss"]
@@ -440,7 +441,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_with_discovered_by_id(self, strategy, mock_session):
         """Test that discovered_by_id is included in discovery_data."""
-        with patch.object(strategy, "_search_baidu") as mock_search:
+        with patch.object(strategy, "_search_web") as mock_search:
             mock_search.return_value = [
                 SearchResult(
                     url="https://example.com",
@@ -465,7 +466,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_discovery_data_fields(self, strategy, mock_session):
         """Test that discovery_data contains all expected fields."""
-        with patch.object(strategy, "_search_baidu") as mock_search:
+        with patch.object(strategy, "_search_web") as mock_search:
             mock_search.return_value = [
                 SearchResult(
                     url="https://example.com/article",
@@ -473,7 +474,7 @@ class TestDiscover:
                     description="A description",
                     query="test query",
                     rank=3,
-                    metadata={"display_link": "example.com"},
+                    metadata={"backend": "bing", "display_link": "example.com"},
                 )
             ]
             mock_session.execute.return_value = MagicMock(
@@ -488,9 +489,9 @@ class TestDiscover:
             assert discovery["title"] == "Test Article"
             assert discovery["description"] == "A description"
             assert discovery["discovery_method"] == "search_supplement"
-            # Phase 2 (2026-07-01): discovery_source is now "search_supplement"
-            # (Baidu HTML scraping). Previously was "google_search" when we
-            # used the Google Custom Search API.
+            # Phase 2 (2026-07-01): discovery_source is "search_supplement".
+            # 2026-11-01: the concrete engine lives in discovery_metadata.
+            # "source" (bing / sogou / so360) instead of the dead baidu path.
             assert discovery["discovery_source"] == "search_supplement"
             assert discovery["confidence"] == 0.4
             assert discovery["is_validated"] is False
@@ -498,13 +499,14 @@ class TestDiscover:
             assert "last_checked" in discovery
             assert discovery["discovery_metadata"]["query"] == "test query"
             assert discovery["discovery_metadata"]["rank"] == 3
+            assert discovery["discovery_metadata"]["source"] == "bing"
             assert discovery["discovery_metadata"]["display_link"] == "example.com"
 
     @pytest.mark.asyncio
     async def test_discover_continues_after_search_exception(self, strategy, mock_session):
-        """Test discover continues to next query when _search_baidu raises an exception.
+        """Test discover continues to next query when _search_web raises an exception.
 
-        Note: _search_baidu is a sync method (HTML scrape). The side_effect
+        Note: _search_web is a sync method (HTML scrape). The side_effect
         here is therefore a plain (non-async) function — it's called from
         a sync context inside ``discover``.
         """
@@ -525,7 +527,7 @@ class TestDiscover:
                 )
             ]
 
-        with patch.object(strategy, "_search_baidu", side_effect=side_effect):
+        with patch.object(strategy, "_search_web", side_effect=side_effect):
             mock_session.execute.return_value = MagicMock(
                 scalar_one_or_none=MagicMock(return_value=None)
             )
@@ -540,7 +542,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_normalizes_urls(self, strategy, mock_session):
         """Test that discover normalizes URLs before checking cache/db."""
-        with patch.object(strategy, "_search_baidu") as mock_search:
+        with patch.object(strategy, "_search_web") as mock_search:
             mock_search.return_value = [
                 SearchResult(url="HTTPS://EXAMPLE.COM/path/", title="Example", query="test", rank=1),
             ]
@@ -556,7 +558,7 @@ class TestDiscover:
     @pytest.mark.asyncio
     async def test_discover_passes_num_results_to_search(self, strategy, mock_session):
         """Test that discover passes correct num_results to search_google based on limit."""
-        with patch.object(strategy, "_search_baidu") as mock_search:
+        with patch.object(strategy, "_search_web") as mock_search:
             mock_search.return_value = []
             mock_session.execute.return_value = MagicMock(
                 scalar_one_or_none=MagicMock(return_value=None)
@@ -1095,20 +1097,40 @@ class TestBlacklistHits:
         assert blacklist_strategy._blacklist_hits == {}
 
 
-class TestSearchBaiduBlacklistIntegration:
-    """Test that ``_search_baidu`` actually applies the blacklist to results."""
+class TestSearchWebBlacklistIntegration:
+    """Test that ``_search_web`` applies the blacklist to backend results.
 
-    def test_baidu_html_filters_blacklisted_results(self, blacklist_strategy, monkeypatch):
-        """Blacklisted data-url values in Baidu HTML must be filtered out."""
-        # Fake HTML containing 3 data-url entries: 1 allowed, 2 blacklisted
-        fake_html = '''
-        <div class="result" data-url="https://www.example.com/feed.xml"></div>
-        <div class="result" data-url="https://baijiahao.baidu.com/s?id=1"></div>
-        <div class="result" data-url="https://example.com/p/quarantine"></div>
-        '''
+    Backend parsers return raw results; the discovery-time gates (blacklist +
+    single-article heuristic) live in ``_filter_results`` inside
+    ``_search_web``. So a Bing SERP containing quarantined URLs must come out
+    clean. Fake HTML mimics Bing's real ``<li class="b_algo">`` structure
+    (verified 2026-11-01 via scripts/_probe_search_backends.py).
+    """
+
+    @staticmethod
+    def _bing_block(url: str, title: str) -> str:
+        return (
+            '<li class="b_algo"><div class="b_title"><h2>'
+            f'<a href="{url}">{title}</a></h2></div>'
+            '<div class="b_caption"><p class="b_lineclamp4">Snippet text</p></div></li>'
+        )
+
+    @staticmethod
+    def _bing_page(blocks: list[str]) -> str:
+        return '<html><body><ol id="b_results">' + "".join(blocks) + "</ol></body></html>"
+
+    def test_bing_html_filters_blacklisted_results(self, blacklist_strategy, monkeypatch):
+        """Blacklisted URLs in Bing HTML must be filtered out."""
+        # Fake SERP containing 3 b_algo blocks: 1 allowed, 2 blacklisted
+        fake_html = self._bing_page([
+            self._bing_block("https://www.example.com/feed.xml", "Example feed"),
+            self._bing_block("https://baijiahao.baidu.com/s?id=1", "Baijiahao post"),
+            self._bing_block("https://example.com/p/quarantine", "Quarantine"),
+        ])
 
         class _FakeResp:
             text = fake_html
+            url = "https://cn.bing.com/search?q=test"
             def raise_for_status(self): pass
 
         monkeypatch.setattr(
@@ -1116,7 +1138,7 @@ class TestSearchBaiduBlacklistIntegration:
             lambda *_a, **_kw: _FakeResp(),
         )
 
-        results = blacklist_strategy._search_baidu(query="test", num_results=10)
+        results = blacklist_strategy._search_web(query="test", num_results=10)
         urls = [r.url for r in results]
 
         assert "https://www.example.com/feed.xml" in urls
@@ -1129,15 +1151,16 @@ class TestSearchBaiduBlacklistIntegration:
         assert hits.get("hostname:baijiahao.baidu.com") == 1
         assert hits.get("pattern:/p/") == 1
 
-    def test_baidu_html_keeps_legit_blog_path(self, blacklist_strategy, monkeypatch):
-        """Baidu results pointing to ``bair.berkeley.edu/blog/...`` must NOT be filtered."""
-        fake_html = '''
-        <div class="result" data-url="https://bair.berkeley.edu/blog/2024/01/post"></div>
-        <div class="result" data-url="https://www.example.com/feed"></div>
-        '''
+    def test_bing_html_keeps_legit_blog_path(self, blacklist_strategy, monkeypatch):
+        """Bing results pointing to ``bair.berkeley.edu/blog/...`` must NOT be filtered."""
+        fake_html = self._bing_page([
+            self._bing_block("https://bair.berkeley.edu/blog/2024/01/post", "BAIR blog"),
+            self._bing_block("https://www.example.com/feed", "Example feed"),
+        ])
 
         class _FakeResp:
             text = fake_html
+            url = "https://cn.bing.com/search?q=ai+research"
             def raise_for_status(self): pass
 
         monkeypatch.setattr(
@@ -1145,10 +1168,395 @@ class TestSearchBaiduBlacklistIntegration:
             lambda *_a, **_kw: _FakeResp(),
         )
 
-        results = blacklist_strategy._search_baidu(query="ai research", num_results=10)
+        results = blacklist_strategy._search_web(query="ai research", num_results=10)
         urls = [r.url for r in results]
         assert "https://bair.berkeley.edu/blog/2024/01/post" in urls
         assert "https://www.example.com/feed" in urls
         assert len(results) == 2
         assert blacklist_strategy._blacklist_hits == {}
+
+
+class TestBackendChain:
+    """Test ``_search_web`` orchestration: order, fallback, dead-marking."""
+
+    def test_prefers_first_backend(self, strategy):
+        """First backend with results wins; later backends are not called."""
+        with patch.object(strategy, "_search_bing") as mock_bing, \
+             patch.object(strategy, "_search_sogou") as mock_sogou:
+            mock_bing.return_value = [
+                SearchResult(url="https://bing-result.com", title="B", query="q", rank=1,
+                             metadata={"backend": "bing"})
+            ]
+            results = strategy._search_web("q", 10)
+
+            assert len(results) == 1
+            assert results[0].url == "https://bing-result.com"
+            assert results[0].metadata["backend"] == "bing"
+            mock_sogou.assert_not_called()
+
+    def test_falls_back_when_primary_empty(self, strategy):
+        """Primary parsing to zero results falls through to the next backend."""
+        with patch.object(strategy, "_search_bing") as mock_bing, \
+             patch.object(strategy, "_search_sogou") as mock_sogou, \
+             patch.object(strategy, "_search_so360") as mock_360:
+            mock_bing.return_value = []
+            mock_sogou.return_value = [
+                SearchResult(url="https://sogou-result.com", title="S", query="q", rank=1,
+                             metadata={"backend": "sogou"})
+            ]
+            results = strategy._search_web("q", 10)
+
+            assert [r.url for r in results] == ["https://sogou-result.com"]
+            mock_360.assert_not_called()
+            assert strategy._backend_failures["bing"] == 1
+
+    def test_marks_backend_dead_after_threshold(self, strategy):
+        """After BACKEND_FAILURE_THRESHOLD consecutive failures the backend is skipped."""
+        with patch.object(strategy, "_search_bing") as mock_bing, \
+             patch.object(strategy, "_search_sogou") as mock_sogou:
+            mock_bing.return_value = []
+            mock_sogou.return_value = [
+                SearchResult(url="https://s.com", title="S", query="q", rank=1)
+            ]
+            assert strategy.BACKEND_FAILURE_THRESHOLD == 2
+            strategy._search_web("q1", 10)
+            strategy._search_web("q2", 10)  # second consecutive failure → dead
+
+            assert strategy._dead_backends == {"bing"}
+
+            mock_bing.reset_mock()
+            results = strategy._search_web("q3", 10)
+            assert mock_bing.call_count == 0  # skipped: marked dead
+            assert results[0].url == "https://s.com"
+
+    def test_success_resets_failure_counter(self, strategy):
+        """A success resets the consecutive failure counter."""
+        with patch.object(strategy, "_search_bing") as mock_bing:
+            mock_bing.return_value = []
+            strategy._search_web("q1", 10)
+            assert strategy._backend_failures["bing"] == 1
+
+            mock_bing.return_value = [
+                SearchResult(url="https://ok.com", title="OK", query="q2", rank=1)
+            ]
+            strategy._search_web("q2", 10)
+            assert strategy._backend_failures["bing"] == 0
+
+    def test_request_exception_falls_back(self, strategy):
+        """A network error on the primary falls through to the next backend."""
+        with patch.object(strategy, "_search_bing", side_effect=requests.ConnectionError("boom")), \
+             patch.object(strategy, "_search_sogou") as mock_sogou:
+            mock_sogou.return_value = [
+                SearchResult(url="https://s.com", title="S", query="q", rank=1)
+            ]
+            results = strategy._search_web("q", 10)
+            assert len(results) == 1
+            assert strategy._backend_failures["bing"] == 1
+
+    def test_parser_error_falls_back(self, strategy):
+        """A non-network parser bug on the primary also falls through."""
+        with patch.object(strategy, "_search_bing", side_effect=RuntimeError("regex bug")), \
+             patch.object(strategy, "_search_sogou") as mock_sogou:
+            mock_sogou.return_value = [
+                SearchResult(url="https://s.com", title="S", query="q", rank=1)
+            ]
+            results = strategy._search_web("q", 10)
+            assert len(results) == 1
+            assert strategy._backend_failures["bing"] == 1
+
+    def test_filters_blacklist_in_orchestrator(self, strategy):
+        """Blacklist + single-article gates run inside ``_search_web`` for all backends."""
+        with patch.object(strategy, "_search_bing") as mock_bing:
+            mock_bing.return_value = [
+                SearchResult(url="https://www.example.com/feed.xml", title="OK", query="q", rank=1),
+                SearchResult(url="https://baijiahao.baidu.com/s?id=1", title="BJH", query="q", rank=2),
+                SearchResult(url="https://example.com/p/xyz", title="P", query="q", rank=3),
+                SearchResult(url="https://baike.baidu.com/item/smart-building", title="Wiki", query="q", rank=4),
+            ]
+            results = strategy._search_web("q", 10)
+
+            assert [r.url for r in results] == ["https://www.example.com/feed.xml"]
+            hits = strategy.blacklist_hits()
+            assert hits.get("hostname:baijiahao.baidu.com") == 1
+            assert hits.get("pattern:/p/") == 1
+
+    def test_truncates_to_num_results_after_filter(self, strategy):
+        """Results are truncated to num_results after filtering."""
+        with patch.object(strategy, "_search_bing") as mock_bing:
+            mock_bing.return_value = [
+                SearchResult(url=f"https://r{i}.com", title=f"R{i}", query="q", rank=i)
+                for i in range(5)
+            ]
+            results = strategy._search_web("q", 3)
+            assert len(results) == 3
+
+    def test_all_backends_dead_returns_empty(self, strategy):
+        """When every backend is marked dead, ``_search_web`` returns empty."""
+        strategy._dead_backends.update({"bing", "sogou", "so360"})
+        assert strategy._search_web("q", 10) == []
+
+    def test_clear_cache_resets_backend_health(self, strategy):
+        """``clear_cache`` resets dead marking and failure counters."""
+        strategy._dead_backends.add("bing")
+        strategy._backend_failures["sogou"] = 1
+        strategy.clear_cache()
+        assert strategy._dead_backends == set()
+        assert strategy._backend_failures == {}
+        assert strategy.backend_health() == {"dead": set(), "failures": {}}
+
+
+class TestBingParser:
+    """Test ``_search_bing`` HTML parsing (direct + tracking URLs)."""
+
+    @staticmethod
+    def _bing_page(blocks: list[str]) -> str:
+        return '<html><body><ol id="b_results">' + "".join(blocks) + "</ol></body></html>"
+
+    @staticmethod
+    def _ck_href(target: str) -> str:
+        import base64 as _b64
+        encoded = _b64.urlsafe_b64encode(target.encode()).decode().rstrip("=")
+        return f"https://www.bing.com/ck/a?!&&p=42&u=a1{encoded}&ntb=1"
+
+    def _patch_serp(self, monkeypatch, html: str) -> None:
+        class _FakeResp:
+            text = html
+            url = "https://cn.bing.com/search?q=q"
+            def raise_for_status(self): pass
+
+        monkeypatch.setattr(
+            "app.services.source_discovery.strategies.search_supplement.requests.get",
+            lambda *_a, **_kw: _FakeResp(),
+        )
+
+    def test_parses_direct_and_tracking_urls(self, strategy, monkeypatch):
+        """Direct hrefs and bing.com/ck tracking URLs both yield real targets."""
+        tracked_target = "https://www.glodon.com/news"
+        fake_html = self._bing_page([
+            '<li class="b_algo"><h2><a href="https://www.example.com/feed">'
+            'Example Feed</a></h2><p class="b_lineclamp4">Industry news site</p></li>',
+            f'<li class="b_algo"><h2><a href="{self._ck_href(tracked_target)}">'
+            'Tracked Result</a></h2><p>Snippet text</p></li>',
+            '<li class="b_algo"><h2><a href="https://www.bing.com/maps">'
+            'Bing Maps</a></h2><p>Engine internal</p></li>',
+        ])
+        self._patch_serp(monkeypatch, fake_html)
+
+        results = strategy._search_bing("q", 10)
+
+        assert [r.url for r in results] == ["https://www.example.com/feed", tracked_target]
+        assert results[0].title == "Example Feed"
+        assert results[0].description == "Industry news site"
+        assert results[0].metadata["backend"] == "bing"
+        assert results[0].rank == 1
+        assert results[1].title == "Tracked Result"
+
+    def test_resolve_bing_url_direct_passthrough(self, strategy):
+        """Non-bing URLs pass through unchanged."""
+        url = "https://example.com/x?a=1&b=2"
+        assert strategy._resolve_bing_url(url) == url
+
+    def test_resolve_bing_url_decodes_tracking_wrapper(self, strategy):
+        """``u=a1<base64url>`` decodes to the real target."""
+        target = "https://news.example.org/tech"
+        ck = self._ck_href(target)
+        assert strategy._resolve_bing_url(ck) == target
+
+    def test_resolve_bing_url_garbage_payload_passthrough(self, strategy):
+        """Non-base64 ``u`` payloads pass through instead of raising."""
+        ck = "https://www.bing.com/ck/a?!&&p=1&u=a1@@@@@@@&ntb=1"
+        assert strategy._resolve_bing_url(ck).startswith("https://www.bing.com/ck/a")
+
+
+class TestRedirectEngineBackends:
+    """Test Sogou/360 parsing and redirect resolution."""
+
+    SERP_HTML = (
+        '<html><body>'
+        '<div class="vrwrap"><h3 class="vr-title"><a '
+        'href="/link?url=abc" target="_blank">广联达新闻</a></h3></div>'
+        '<div class="vrwrap"><h3 class="vr-title"><a '
+        'href="https://direct.example.com/feed" target="_blank">Direct</a></h3></div>'
+        '</body></html>'
+    )
+
+    def _patch_dispatch(self, monkeypatch):
+        """Stub requests.get: SERP fetch + redirect-page resolution."""
+        calls: list[str] = []
+
+        def fake_get(url, **_kw):
+            calls.append(str(url))
+            target = str(url)
+            if "/link?url=" in target:
+                class _LinkResp:
+                    url = target  # stays on-engine: tiny JS page, not a 302
+                    text = (
+                        '<meta content="always" name="referrer">'
+                        '<script>window.location.replace("https://www.glodon.com/news")</script>'
+                        '<noscript><META http-equiv="refresh" '
+                        "content=\"0;URL='https://www.glodon.com/news'\"></noscript>"
+                    )
+                    def raise_for_status(self): pass
+                return _LinkResp()
+
+            class _SerpResp:
+                url = "https://www.sogou.com/web?query=x"
+                text = self.SERP_HTML
+                def raise_for_status(self): pass
+            return _SerpResp()
+
+        monkeypatch.setattr(
+            "app.services.source_discovery.strategies.search_supplement.requests.get",
+            fake_get,
+        )
+        return calls
+
+    def test_sogou_resolves_link_redirects(self, strategy, monkeypatch):
+        """/link?url= hrefs resolve to real URLs; direct hrefs pass through."""
+        calls = self._patch_dispatch(monkeypatch)
+
+        results = strategy._search_sogou("q", 10)
+
+        urls = [r.url for r in results]
+        assert urls == ["https://www.glodon.com/news", "https://direct.example.com/feed"]
+        assert results[0].metadata["backend"] == "sogou"
+        assert results[0].title == "广联达新闻"
+        # One SERP request + one redirect-resolution request
+        assert len(calls) == 2
+
+    def test_360_uses_q_param(self, strategy, monkeypatch):
+        """``_search_so360`` issues the q= query param and tags metadata."""
+        captured: dict = {}
+
+        def fake_get(url, **kw):
+            captured["url"] = str(url)
+            captured["params"] = kw.get("params")
+            class _Resp:
+                url = "https://www.so.com/s?q=q"
+                text = "<html><body></body></html>"
+                def raise_for_status(self): pass
+            return _Resp()
+
+        monkeypatch.setattr(
+            "app.services.source_discovery.strategies.search_supplement.requests.get",
+            fake_get,
+        )
+
+        results = strategy._search_so360("智慧建筑", 10)
+        assert results == []
+        assert captured["params"] == {"q": "智慧建筑"}
+
+    def test_unresolvable_redirect_skipped(self, strategy, monkeypatch):
+        """Results whose redirect cannot be resolved are dropped, not kept."""
+        html = '<html><body><h3><a href="/link?url=broken">Broken</a></h3></body></html>'
+
+        def fake_get(url, **_kw):
+            target = str(url)
+            if "/link?url=" in target:
+                class _LinkResp:
+                    url = target
+                    text = "<html><body>no redirect info</body></html>"
+                    def raise_for_status(self): pass
+                return _LinkResp()
+            class _SerpResp:
+                url = "https://www.sogou.com/web?query=x"
+                text = html
+                def raise_for_status(self): pass
+            return _SerpResp()
+
+        monkeypatch.setattr(
+            "app.services.source_discovery.strategies.search_supplement.requests.get",
+            fake_get,
+        )
+        assert strategy._search_sogou("q", 10) == []
+
+    def test_resolve_redirect_page_follows_302(self, strategy, monkeypatch):
+        """A server-side redirect chain lands off-engine → return the final URL."""
+        def fake_get(url, **_kw):
+            class _Resp:
+                url = "https://www.example.org/real"
+                text = ""
+                def raise_for_status(self): pass
+            return _Resp()
+
+        monkeypatch.setattr(
+            "app.services.source_discovery.strategies.search_supplement.requests.get",
+            fake_get,
+        )
+        assert strategy._resolve_redirect_page(
+            "https://www.sogou.com/link?url=x"
+        ) == "https://www.example.org/real"
+
+    def test_resolve_redirect_page_request_failure_returns_none(self, strategy, monkeypatch):
+        """Network errors during resolution yield None (result skipped)."""
+        def fake_get(url, **_kw):
+            raise requests.ConnectionError("down")
+
+        monkeypatch.setattr(
+            "app.services.source_discovery.strategies.search_supplement.requests.get",
+            fake_get,
+        )
+        assert strategy._resolve_redirect_page(
+            "https://www.sogou.com/link?url=x"
+        ) is None
+
+    def test_resolve_engine_redirect_href_forms(self, strategy, monkeypatch):
+        """Relative /link?url= and /link?m= route to the right engine base."""
+        resolved: list[str] = []
+
+        def fake_get(url, **_kw):
+            resolved.append(str(url))
+            class _Resp:
+                url = "https://www.example.org/ok"
+                text = ""
+                def raise_for_status(self): pass
+            return _Resp()
+
+        monkeypatch.setattr(
+            "app.services.source_discovery.strategies.search_supplement.requests.get",
+            fake_get,
+        )
+        assert strategy._resolve_engine_redirect("/link?url=abc") == "https://www.example.org/ok"
+        assert strategy._resolve_engine_redirect("/link?m=xyz") == "https://www.example.org/ok"
+        assert resolved == [
+            "https://www.sogou.com/link?url=abc",
+            "https://www.so.com/link?m=xyz",
+        ]
+        # Anything else is unusable
+        assert strategy._resolve_engine_redirect("/other/path") is None
+
+
+class TestEngineHostFilter:
+    """Test the module-level engine-internal host check."""
+
+    def test_engine_hosts(self):
+        from app.services.source_discovery.strategies.search_supplement import (
+            _is_engine_host,
+        )
+        assert _is_engine_host("https://www.bing.com/maps")
+        assert _is_engine_host("https://cn.bing.com/search?q=x")
+        assert _is_engine_host("https://www.so.com/link?m=1")
+        assert _is_engine_host("https://www.sogou.com/link?url=1")
+
+    def test_baidu_hosts_are_not_engine_hosts(self):
+        """baidu.com is not scraped anymore; its hosts must reach the blacklist gate.
+
+        Regression guard 2026-11-01: baijiahao.baidu.com results from Bing used
+        to be silently dropped at parse time, bypassing the blacklist hit
+        counter that the Phase 0 audit relies on.
+        """
+        from app.services.source_discovery.strategies.search_supplement import (
+            _is_engine_host,
+        )
+        assert not _is_engine_host("https://baijiahao.baidu.com/s?id=1")
+        assert not _is_engine_host("https://wappass.baidu.com/static/captcha")
+
+    def test_non_engine_hosts(self):
+        from app.services.source_discovery.strategies.search_supplement import (
+            _is_engine_host,
+        )
+        assert not _is_engine_host("https://www.example.com")
+        assert not _is_engine_host("https://bing.com.evil.example.com")
+        assert not _is_engine_host("")
+        assert not _is_engine_host("not a url")
 

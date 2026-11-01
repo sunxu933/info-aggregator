@@ -812,8 +812,12 @@ HTTP(URL 校验含重定向链,最多 6 次请求,每次 10 秒超时)。实测�
 新信源里有 Kimi API 开放平台、阿里云百炼 CLI、NVIDIA Blog、AI+Science
 (UC Berkeley),这些对 PropTech 只是擦边。要收紧的话,删掉 domain 1 的 `AI`
 关键词即可(一行 SQL,`domains.keywords` 是 JSONB)。
+六域实测(2026-11-01)补充证据:当天域 1 经搜索新提升 10 个源,明确 PropTech 的
+只有智慧建筑评价系统 1 个;bibsonomy API 端点已撤销;机器人新闻网靠「机器人」
+关键词(建筑机器人纵向,擦边);其余(NVIDIA Blog、百炼 CLI、Berkeley AI+Science、
+新华三、Postman Blog、Kimi 等)全是靠 `AI` 等宽泛关键词放行的泛 AI/ICT 站。
 
-**发现:`search_supplement` 这条搜索路径在当前网络下已经抓不到结果了**
+**发现:`search_supplement` 这条搜索路径在当前网络下已经抓不到结果了**(**已解决,见下节「2026-11-01 搜索后端修复」**)
 (2026-11-01 实测,探针脚本 `backend/scripts/_probe_baidu_endpoints.py`):
 
 | 入口 | 响应 |
@@ -830,6 +834,61 @@ HTTP(URL 校验含重定向链,最多 6 次请求,每次 10 秒超时)。实测�
 
 要恢复搜索能力,得换搜索源(Bing/Sogou/360 的 HTML 端点,或百度开放平台
 API 带 key),而不是改解析器。
+
+### 2026-11-01 搜索后端修复:百度 → Bing 主 + 搜狗/360 备(六域实测全链路打通,顺带抓出 promote 真 bug)
+
+**新搜索链路**(`strategies/search_supplement.py` 整体重写,百度路径整条移除):
+
+```
+SEARCH_BACKENDS = ("bing", "sogou", "so360")   # 按序尝试,首个非空者胜
+```
+
+| 后端 | 端点 | 真实 URL 还原 |
+|---|---|---|
+| bing(主) | `cn.bing.com/search` | 多数结果直出真实 URL;`bing.com/ck/a?...&u=a1<base64url>` 追踪链接**本地解码**,解不出才发 HTTP |
+| sogou | `www.sogou.com/web` | 真实 URL 藏在 `/link?url=` 后:非 302,是 ~220-290 字节 JS/meta 小页,正则提取 `window.location.replace("REAL_URL")` |
+| so360 | `www.so.com/s` | 同搜狗(`/link?m=`) |
+
+要点:
+
+- **健康熔断**:网络异常或 SERP 解析 0 条记一次失败,连续 2 次拉黑该后端(实例级,成功清零);单次合法无结果查询不熔断。`backend_health()` 可观测。
+- 黑名单/文章页过滤**上移到 `_search_web` 编排层**统一做;后端存活判定只看原始解析产出。
+- `_ENGINE_HOST_SUFFIXES` **故意不含 baidu.com**——顺带修掉一个真 bug:`baijiahao.baidu.com` 会被引擎 host 过滤器在解析期静默丢掉、绕过黑名单命中计数。
+- DDG(`html.duckduckgo.com`)本网络 ConnectTimeout,不采用;百度验证页是反爬,解析器没问题,**整条移除而非留作末位回退**(留着只会白付每次查询的超时)。
+
+**探针/冒烟证据**(脚本入库 `backend/scripts/_probe_search_backends.py` / `_probe_redirect_resolve.py` / `_probe_redirect_body.py` / `_smoke_search_backend.py` / `_time_search_legs.py`):
+Bing 主路径 0.8-0.9s/查询、8-10 条/查询;强制熔断 Bing 后搜狗回退成功还原 sohu/海康/B 站等真实 URL(~4s/查询)。质量门槛:全量 pytest **3635 passed / 1 skipped / 0 failed**(新增约 24 条用例:后端链/解析器/跳转还原/引擎 host 过滤 + rejected-promote 回归),ruff 全绿。
+
+**六域实测「搜索→验证→提升」**(2026-11-01,真库真搜索,入口 `backend/scripts/_discovery_loop.py`;引擎签名取证:270 条新候选 `discovery_metadata->>'backend'='bing'`):
+
+| 域 | 搜索新候选 | 验证 | 提升 |
+|---|---|---|---|
+| 12 AI热点资讯 | 96+7 | 53 评估 / 57 相关 | **8**(aihub.caict.ac.cn、open.bigmodel.cn、lamda.nju.edu.cn/yehj/ml2026 等) |
+| 9 AI企业应用 | 10 | 0——10 条全跑题(8 条企查查类 SEO 污染 + 1 文章页) | 0(正确拒绝) |
+| 10 智能家居 | 49 | 23 验证 / 26 相关 | **2**(ThingsCloud、BladeX 物联网平台) |
+| 13 科技AI | 15 | 3 验证 / 8 相关 | **1**,但抓出假官网(见下) |
+| 1 房产科技 PropTech | 93 | 16 验证 / 17 相关 | **1**(robotnews.com.cn) |
+| 20 地产科技化 | 115 | 23 验证 / 23 相关 | **1**(上海市绿色建筑协会 shgbc.org,q=0.64) |
+
+六轮合计:搜索新增 **385 条候选**、提升 **13 个信源**;加上同日更早批次,当天搜索链路共新建 23 个信源,其中 3 个误提升已撤销(bug 见下),现役 +20。
+
+**实测抓出 promote 真 bug:`batch_promote` 不看 `rejection_reason`**。
+
+`mark_rejected` 会把 `is_validated` 置回 True,而质量/相关性分数在拒绝前可能已经写入——没有这道过滤,**被拒行照样满足全部三个数值门槛**。实测 3 条已拒行被提升成信源:
+
+1. **deepseeek.org**(域 13)——三个 e 的 DeepSeek **typosquat 假官网**(标题自称「DeepSeek 下载-深度求索官网」,官方域名是 deepseek.com),其 discovery 上还挂着 `Feed validation failed` 的拒绝记录;
+2. `ideas.darden.virginia.edu` 文章页(域 12,`Feed validation failed`);
+3. bibsonomy.org API 端点(域 1)——**复核停用之后又被同一查询重提**(`Deactivated after review`)。
+
+修法(`discoverer.batch_promote`):查询补 `rejection_reason.is_(None)`——拒绝是终态,与 validate 的查询口径对齐。附带收益:此前每轮 promote 对同一批「过数值门槛但结构不合格」的存量候选重复拦截 31 条、重复 mark_rejected 的日志噪声随之消失(修后实测 0 条)。回归测试:`test_discovery_quality_wiring.py::test_rejected_candidate_is_not_promoted`。
+
+**数据清理**(全部软操作,可恢复):3 个 source 置 `status='deleted'` + `is_active=false`(id 3531/3534/3550);3 条 discovery 撤销 `is_promoted`、保留原拒绝理由并加撤销备注;`deepseeek.org` 加入 `app/config/discovery_blacklist.yaml`(已验证 `_is_blacklisted` 命中)。
+
+**成本/预算观测**:
+
+- `_build_queries` 给每个关键词生成 6-7 条模板变体:域 1(8 关键词)= 52 条查询 ≈ 12 分钟(含逐条跳转还原/校验 HTTP 与入库);域 20(20 关键词)≈ 140 条查询,超出 `search_daily_limit` 默认 **100/进程** → 查询循环按预算熔断(日志 `Rate limit reached for search API`),单轮只覆盖 ~70% 关键词。要么调大预算,要么给关键词多的域分轮跑——待定。
+- `run_search` 的 commit 在整个域的搜索结束后一次性发生:中途被杀 = 该域整轮搜索白跑(域 20 首跑就因后台任务被外部取消丢了全部候选)。分域 commit 粒度仍是遗留问题。
+- 结尾的 `asyncpg AsyncEngine.dispose ... attached to a different loop` traceback 是脚本退出时的连接清理噪音,无害(每域日志都有,可忽略)。
 
 - `mypy app/` 仍有约 370 个历史报错(strict 配置),多为缺返回类型注解。
 - ~~**相关性算法里硬编码了 8 组 PropTech 语义词**,但对**所有领域**生效~~ **已修(S5, 2026-10-28)**:

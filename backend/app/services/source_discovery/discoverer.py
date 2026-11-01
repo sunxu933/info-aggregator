@@ -536,6 +536,17 @@ class SourceDiscoverer:
                 and_(
                     SourceDiscovery.is_validated,
                     SourceDiscovery.is_promoted.is_not(True),
+                    # 拒绝是终态：验证阶段 mark_rejected 过的行（URL 死链、
+                    # feed 太短、off-topic、host 已覆盖、文章页、复核下线……）
+                    # 一律不再提升。
+                    #
+                    # 为什么必须有这道过滤：mark_rejected 会把 is_validated
+                    # 置回 True，而质量/相关性分数在拒绝前可能已经写入 ——
+                    # 没有这道过滤，被拒行照样满足全部三个数值门槛。
+                    # 实测后果（2026-11-01 六域实测）：deepseeek.org
+                    # （DeepSeek typosquat 假官网）、darden.virginia.edu 文章页、
+                    # bibsonomy.org API 端点三条已拒行被提升成信源。
+                    SourceDiscovery.rejection_reason.is_(None),
                     SourceDiscovery.confidence >= min_confidence,
                     SourceDiscovery.quality_estimate >= min_quality,
                     SourceDiscovery.domain_relevance >= min_relevance,

@@ -1,25 +1,30 @@
 """
 Phase 2 (2026-07-01) e2e smoke test: Verify discovery-time blacklist actually
-filters real Baidu HTML responses, before any URL gets persisted to DB.
+filters real search-engine HTML responses, before any URL gets persisted to DB.
 
-Simulates 6 realistic URLs returned from Baidu HTML result containers:
+2026-11-01: the backend chain moved off Baidu (dead: wappass captcha page, see
+scripts/_probe_baidu_endpoints.py) to Bing primary (scripts/
+_probe_search_backends.py). The fixtures below mimic Bing's real SERP
+structure:
+
+  <li class="b_algo">
+    <h2><a href="REAL_OR_TRACKING_URL">TITLE</a></h2>
+    <p>snippet</p>
+  </li>
+
+Simulates 6 realistic URLs returned from Bing result blocks:
   1. baijiahao.baidu.com            -> BLOCKED  (top quarantine offender, 37 sources)
   2. blog.csdn.net                  -> BLOCKED  (24 sources)
   3. www.php.cn                     -> BLOCKED  (8 sources, also has /article/ path)
-  4. www.iot-cas.com/article/123    -> ALLOWED  (whitelisted brand)
+  4. www.iot-cas.com/article/123    -> ALLOWED  (whitelisted brand, via bing.com/ck
+                                                tracking URL — exercises u=a1 decode)
   5. mohurd.gov.cn                  -> ALLOWED  (whitelisted brand)
   6. example.com/p/12345            -> BLOCKED  (path pattern /p/)
 
 Expected: 4 blocked, 2 allowed.
-
-NOTE: We mimic Baidu's actual result structure (2026):
-  <div class="result c-container" data-url="REAL_URL">
-    <h3 class="t ..."><a href="...">TITLE</a></h3>
-  </div>
-The strategy's _search_baidu() uses re.finditer on data-url= attributes,
-NOT <a href> tags, so the fake HTML must use the data-url container format.
 """
 
+import base64
 from unittest.mock import MagicMock, patch
 
 from app.services.source_discovery.strategies.search_supplement import (
@@ -29,29 +34,31 @@ from app.services.source_discovery.strategies.search_supplement import (
     SearchSupplementStrategy,
 )
 
-# Fake Baidu HTML response — uses real result container structure (data-url attr).
-FAKE_BAIDU_HTML = """
-<html><body>
-<div class="result c-container xpath-log new-pmd" data-url="https://baijiahao.baidu.com/s?id=123">
-  <h3 class="t _sc-title_a"><a href="//www.baidu.com/link?url=enc1" data-module="title">百度百家号文章标题</a></h3>
-</div>
-<div class="result c-container xpath-log new-pmd" data-url="https://blog.csdn.net/u/123/article/details/456">
-  <h3 class="t _sc-title_b"><a href="//www.baidu.com/link?url=enc2" data-module="title">CSDN博客文章</a></h3>
-</div>
-<div class="result c-container xpath-log new-pmd" data-url="https://www.php.cn/php-tutorials-789.html">
-  <h3 class="t _sc-title_c"><a href="//www.baidu.com/link?url=enc3" data-module="title">PHP教程</a></h3>
-</div>
-<div class="result c-container xpath-log new-pmd" data-url="https://www.iot-cas.com/article/123">
-  <h3 class="t _sc-title_d"><a href="//www.baidu.com/link?url=enc4" data-module="title">智能家居新品</a></h3>
-</div>
-<div class="result c-container xpath-log new-pmd" data-url="https://mohurd.gov.cn/gongkai/zhengce/zhengcefilelib/202601">
-  <h3 class="t _sc-title_e"><a href="//www.baidu.com/link?url=enc5" data-module="title">住建部文件</a></h3>
-</div>
-<div class="result c-container xpath-log new-pmd" data-url="https://example.com/p/12345">
-  <h3 class="t _sc-title_f"><a href="//www.baidu.com/link?url=enc6" data-module="title">某个第三方文章</a></h3>
-</div>
-</body></html>
-"""
+
+def _bing_block(url: str, title: str) -> str:
+    """One Bing result block (b_algo)."""
+    return (
+        '<li class="b_algo"><div class="b_title"><h2>'
+        f'<a href="{url}">{title}</a></h2></div>'
+        '<div class="b_caption"><p class="b_lineclamp4">Snippet text</p></div></li>'
+    )
+
+
+def _bing_tracking_href(target: str) -> str:
+    """bing.com/ck/a tracking wrapper encoding `target` in u=a1<base64url>."""
+    encoded = base64.urlsafe_b64encode(target.encode()).decode().rstrip("=")
+    return f"https://www.bing.com/ck/a?!&&p=99&u=a1{encoded}&ntb=1"
+
+
+# Fake Bing SERP — uses the real result block structure (b_algo + h2>a).
+FAKE_BING_HTML = "<html><body><ol id=\"b_results\">" + "".join([
+    _bing_block("https://baijiahao.baidu.com/s?id=123", "百度百家号文章标题"),
+    _bing_block("https://blog.csdn.net/u/123/article/details/456", "CSDN博客文章"),
+    _bing_block("https://www.php.cn/php-tutorials-789.html", "PHP教程"),
+    _bing_block(_bing_tracking_href("https://www.iot-cas.com/article/123"), "智能家居新品"),
+    _bing_block("https://mohurd.gov.cn/gongkai/zhengce/zhengcefilelib/202601", "住建部文件"),
+    _bing_block("https://example.com/p/12345", "某个第三方文章"),
+]) + "</ol></body></html>"
 
 EXPECTED_BLOCKED = {
     "https://baijiahao.baidu.com/s?id=123": "hostname:baijiahao.baidu.com",
@@ -66,7 +73,7 @@ EXPECTED_ALLOWED = {
 
 
 def test_phase2_blacklist_filters_quarantined_urls():
-    """Verify Baidu HTML responses are filtered before reaching the database."""
+    """Verify Bing HTML responses are filtered before reaching the database."""
     # Sanity check the blacklist is loaded with expected entries.
     assert "baijiahao.baidu.com" in URL_BLACKLIST_HOSTS
     assert "blog.csdn.net" in URL_BLACKLIST_HOSTS
@@ -84,14 +91,15 @@ def test_phase2_blacklist_filters_quarantined_urls():
     )
     s.clear_cache()
 
-    # Stub the network: patch requests.get used inside _search_baidu
+    # Stub the network: patch requests.get used inside _search_web → _search_bing
     fake_resp = MagicMock()
     fake_resp.status_code = 200
-    fake_resp.text = FAKE_BAIDU_HTML
-    fake_resp.content = FAKE_BAIDU_HTML.encode("utf-8")
+    fake_resp.text = FAKE_BING_HTML
+    fake_resp.url = "https://cn.bing.com/search?q=x"
+    fake_resp.content = FAKE_BING_HTML.encode("utf-8")
 
     with patch("requests.get", return_value=fake_resp) as mock_get:
-        results = s._search_baidu(query="智慧建筑 行业", num_results=10)
+        results = s._search_web(query="智慧建筑 行业", num_results=10)
 
     got_urls = {r.url for r in results}
 
@@ -105,13 +113,16 @@ def test_phase2_blacklist_filters_quarantined_urls():
     print(f"  Blacklist hits counter: {s.blacklist_hits()}")
     print(f"  requests.get called: {mock_get.call_count} time(s)")
 
-    # Whitelisted brands must pass
+    # Whitelisted brands must pass (iot-cas via the bing.com/ck tracking URL)
     for url, reason in EXPECTED_ALLOWED.items():
         assert url in got_urls, f"Expected ALLOW but blocked: {url} ({reason})"
 
     # Quarantined sources must NOT pass
     for url, reason in EXPECTED_BLOCKED.items():
         assert url not in got_urls, f"Expected BLOCK but allowed: {url} ({reason})"
+
+    # Backend metadata must be tagged with the serving backend
+    assert all(r.metadata["backend"] == "bing" for r in results)
 
     # Hit counter must record each quarantine reason exactly once
     hits = s.blacklist_hits()

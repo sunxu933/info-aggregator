@@ -1,22 +1,41 @@
-"""
-Search Supplement Strategy for source discovery.
+"""Search Supplement Strategy for source discovery.
 
-Uses Baidu search (https://www.baidu.com/s) HTML scraping to discover
-additional sources beyond those found by other strategies.
+Uses keyless HTML search engines to discover additional sources beyond those
+found by other strategies.
 
-Baidu is chosen because:
+Backend chain (2026-11-01, in order):
+1. **Bing China** (https://cn.bing.com/search) — primary. SERP pages carry the
+   real target URLs directly: either plain ``href`` values or
+   ``bing.com/ck/a?...&u=a1<base64url>`` tracking wrappers (decoded back to the
+   target by :meth:`SearchSupplementStrategy._resolve_bing_url`).
+2. **Sogou** (https://www.sogou.com/web) — fallback. Organic results hide the
+   real URL behind ``/link?url=...`` redirects; one extra small GET per result
+   resolves them (302 follow, or a tiny JS/meta page containing the real URL in
+   plain text — verified by ``scripts/_probe_redirect_body.py``).
+3. **360** (https://www.so.com/s) — last resort, same redirect scheme via
+   ``/link?m=...``.
+
+Baidu (https://www.baidu.com/s) was removed on 2026-11-01: it consistently
+serves its ``wappass`` anti-bot captcha page to this deployment (1,488 bytes,
+zero parseable results — see ``scripts/_probe_baidu_endpoints.py`` and
+``scripts/_probe_search_backends.py``), so the old HTML path produced ~0
+candidates. DuckDuckGo is unreachable from this network (connect timeout).
+
+Keyless engines are chosen because:
 - No API key required (HTML scraping)
 - Directly accessible from corporate networks (no proxy needed)
 - Chinese search results are ideal for the 房产科技 PropTech domain
 """
 
+import base64
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import requests
 import yaml
@@ -86,6 +105,27 @@ URL_WHITELIST_HOSTS: set[str] = {
     "stanford.edu", "mit.edu", "harvard.edu",
 }
 
+# Hosts that belong to the search engines' own SERP/portal surfaces. Results
+# pointing here are never content pages — dropped at parse time. NOTE:
+# ``baidu.com`` is intentionally NOT in this list. We no longer scrape Baidu,
+# so baidu.com URLs surfacing in Bing/Sogou results (e.g. baijiahao content
+# pages) are exactly what the discovery blacklist exists to catch and count —
+# they must reach ``_filter_results``, not die silently here.
+_ENGINE_HOST_SUFFIXES = (
+    "bing.com", "microsoft.com", "sogou.com", "so.com", "360.cn",
+)
+
+
+def _is_engine_host(url: str) -> bool:
+    """True when *url* points at one of the search engines themselves."""
+    if not url:
+        return False
+    try:
+        hostname = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return any(hostname == h or hostname.endswith("." + h) for h in _ENGINE_HOST_SUFFIXES)
+
 
 @dataclass(frozen=True)
 class SearchResult:
@@ -112,11 +152,18 @@ class SearchResult:
 
 class SearchSupplementStrategy:
     """
-    Source discovery strategy using Baidu HTML search.
+    Source discovery strategy using keyless HTML search engines.
 
-    No API key required. Uses GET requests to https://www.baidu.com/s
-    and parses the HTML result page. Works directly from corporate
-    networks that block DuckDuckGo but allow Baidu.
+    Primary backend is Bing China; Sogou and 360 act as fallbacks (see module
+    docstring for the evidence-backed backend chain). Backends are tried in
+    :data:`SEARCH_BACKENDS` order per query; the first backend that parses at
+    least one raw result wins. A backend is marked dead for the lifetime of
+    this strategy instance after :data:`BACKEND_FAILURE_THRESHOLD` consecutive
+    failures (network error, or a SERP that parsed to zero results — the
+    captcha/block-page signature).
+
+    No API key required. Works directly from corporate networks that block
+    DuckDuckGo but allow Bing/Sogou/360.
 
     Unlike rss_directory (which searches known RSS directories/registries),
     this strategy searches for domain-relevant content sources: industry sites,
@@ -128,12 +175,27 @@ class SearchSupplementStrategy:
     English keywords → English query patterns (news, industry, blog...)
     """
 
-    # Baidu search endpoint (HTML, no API key needed)
-    BAIDU_SEARCH_URL = "https://www.baidu.com/s"
+    # Backend chain: tried in this order per query. Names map to
+    # ``_search_<name>`` methods below.
+    SEARCH_BACKENDS: tuple[str, ...] = ("bing", "sogou", "so360")
+
+    # Keyless HTML search endpoints
+    BING_SEARCH_URL = "https://cn.bing.com/search"
+    SOGOU_SEARCH_URL = "https://www.sogou.com/web"
+    SO360_SEARCH_URL = "https://www.so.com/s"
 
     # Default rate limits
     DEFAULT_DAILY_LIMIT = 100
     DEFAULT_RESULTS_PER_QUERY = 10
+
+    # Timeouts (seconds): SERP fetch vs. per-result redirect resolution
+    REQUEST_TIMEOUT = 30
+    REDIRECT_RESOLVE_TIMEOUT = 15
+
+    # Consecutive failures before a backend is marked dead for this instance.
+    # "Failure" = RequestException OR a SERP that parsed to zero results (the
+    # captcha signature). Threshold 2 tolerates a single legit no-result query.
+    BACKEND_FAILURE_THRESHOLD = 2
 
     # User agent for search requests
     USER_AGENT = (
@@ -151,12 +213,12 @@ class SearchSupplementStrategy:
         results_per_query: int = DEFAULT_RESULTS_PER_QUERY,
     ) -> None:
         """
-        Initialize the search supplement strategy (Baidu only).
+        Initialize the search supplement strategy (keyless HTML engines).
 
         Note: ``api_key`` and ``search_engine_id`` are accepted for backwards
         compatibility with callers/tests built around the old Google Custom
-        Search API path. They are unused — the strategy now scrapes Baidu HTML
-        directly and requires no API credentials.
+        Search API path. They are unused — the strategy scrapes keyless HTML
+        search endpoints directly and requires no API credentials.
 
         Args:
             session: Async database session
@@ -174,8 +236,14 @@ class SearchSupplementStrategy:
         self._discovered_urls: set[str] = set()
         # Phase 2: per-strategy blacklist hit counter (key = "hostname:foo" or "pattern:/p/")
         self._blacklist_hits: dict[str, int] = {}
+        # Backend health tracking (per instance, typically one Celery task)
+        self._dead_backends: set[str] = set()
+        self._backend_failures: dict[str, int] = {}
 
-        logger.info("Initialized SearchSupplementStrategy (Baidu) — direct connect, no proxy needed")
+        logger.info(
+            "Initialized SearchSupplementStrategy "
+            f"(backends: {' → '.join(self.SEARCH_BACKENDS)}) — direct connect, no proxy needed"
+        )
 
     @property
     def name(self) -> str:
@@ -194,10 +262,12 @@ class SearchSupplementStrategy:
         return self._discovered_urls.copy()
 
     def clear_cache(self) -> None:
-        """Clear internal URL cache."""
+        """Clear internal URL cache, blacklist counters and backend health."""
         self._discovered_urls.clear()
         self._blacklist_hits.clear()
-        logger.info("Cleared URL cache + blacklist hit counters")
+        self._backend_failures.clear()
+        self._dead_backends.clear()
+        logger.info("Cleared URL cache + blacklist hit counters + backend health state")
 
     def blacklist_hits(self) -> dict[str, int]:
         """Return a copy of per-key blacklist hit counts for observability.
@@ -207,6 +277,18 @@ class SearchSupplementStrategy:
         instance (typically one Celery task).
         """
         return dict(self._blacklist_hits)
+
+    def backend_health(self) -> dict[str, Any]:
+        """Return backend health state for observability.
+
+        Keys: ``dead`` (backends marked dead this instance) and
+        ``failures`` (consecutive failure counts per backend). Reset on
+        :meth:`clear_cache`.
+        """
+        return {
+            "dead": set(self._dead_backends),
+            "failures": dict(self._backend_failures),
+        }
 
     def _is_blacklisted(self, url: str) -> tuple[bool, str]:
         """Check whether a URL hits the discovery-time blacklist.
@@ -328,7 +410,7 @@ class SearchSupplementStrategy:
         discovered_by_id: int | None = None,
     ) -> list[dict[str, Any]]:
         """
-        Discover sources using Baidu search queries.
+        Discover sources using keyless HTML search queries.
 
         Uses domain-relevant queries (e.g. "智慧建筑 行业", "PropTech news")
         to find industry content sources. The strategy is not looking for
@@ -364,15 +446,15 @@ class SearchSupplementStrategy:
                 logger.warning("Rate limit reached for search API")
                 break
 
-            # Run Baidu search (sync wrapped — quick HTML scrape)
+            # Run web search (sync wrapped — quick HTML scrape)
             try:
                 remaining = (limit - len(discoveries)) if limit else self._results_per_query
-                results = self._search_baidu(
+                results = self._search_web(
                     query=query,
                     num_results=remaining,
                 )
             except Exception as e:
-                logger.warning(f"Baidu search failed for '{query}': {e}")
+                logger.warning(f"Search failed for '{query}': {e}")
                 results = []
 
             # Process search results
@@ -412,7 +494,7 @@ class SearchSupplementStrategy:
                     "discovery_metadata": {
                         "query": result.query,
                         "rank": result.rank,
-                        "source": "baidu_search",
+                        "source": result.metadata.get("backend", "search"),
                         **result.metadata,
                     },
                     # 搜索结果的置信度天然低: 只知道"搜到了", 还没验证过
@@ -421,7 +503,8 @@ class SearchSupplementStrategy:
                     "confidence": 0.4,
                     "quality_estimate": None,
                     "is_validated": False,
-                    "last_checked": datetime.utcnow(),
+                    # last_checked 列为 TIMESTAMP WITHOUT TIME ZONE，写 naive UTC
+                    "last_checked": datetime.now(UTC).replace(tzinfo=None),
                 }
 
                 discoveries.append(discovery_data)
@@ -429,143 +512,416 @@ class SearchSupplementStrategy:
 
         return discoveries
 
-    def _search_baidu(
+    # ------------------------------------------------------------------
+    # Backend chain orchestration
+    # ------------------------------------------------------------------
+
+    def _search_web(
         self,
         query: str,
         num_results: int = 10,
     ) -> list[SearchResult]:
-        """
-        Search using Baidu HTML endpoint (no API key required).
+        """Run one query through the backend chain and return filtered results.
 
-        Parses the HTML result page, extracting:
-        - Real URL from `data-url` attribute on result containers
-        - Title from `<h3 class="t ...">` → `<a>` tags
-        - Description from text content following the title
+        Backends are tried in :data:`SEARCH_BACKENDS` order, skipping backends
+        marked dead earlier in this instance. The first backend yielding at
+        least one raw result wins; its results pass through the discovery-time
+        blacklist / single-article filter (:meth:`_filter_results`).
+
+        Failure handling: a backend that raises ``requests.RequestException``
+        (network/HTTP error) or parses a SERP to zero results (the captcha /
+        block-page signature) records one failure. After
+        :data:`BACKEND_FAILURE_THRESHOLD` consecutive failures the backend is
+        marked dead for this instance and skipped. Any success resets the
+        failure counter.
 
         Args:
             query: Search query string
             num_results: Number of results to return
 
         Returns:
-            List of SearchResult objects
+            Filtered list of SearchResult objects (possibly empty).
         """
         self._queries_today += 1
-        results: list[SearchResult] = []
 
-        try:
-            resp = requests.get(
-                self.BAIDU_SEARCH_URL,
-                params={"wd": query},
-                headers={
-                    "User-Agent": self.USER_AGENT,
-                    "Accept": "text/html,application/xhtml+xml",
-                    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-                },
-                timeout=30,
-            )
-            resp.raise_for_status()
+        for backend in [b for b in self.SEARCH_BACKENDS if b not in self._dead_backends]:
+            searcher = self._backend_searcher(backend)
+            if searcher is None:
+                logger.error(f"Unknown search backend '{backend}' in SEARCH_BACKENDS")
+                continue
 
-            html = resp.text
+            try:
+                raw_results = searcher(query, num_results)
+            except requests.RequestException as e:
+                logger.warning(f"Search backend '{backend}' request failed for '{query}': {e}")
+                self._record_backend_failure(backend)
+                continue
+            except Exception as e:
+                # Parser bug — log and let the next backend serve this query.
+                logger.error(f"Search backend '{backend}' error for '{query}': {e}")
+                self._record_backend_failure(backend)
+                continue
 
-            # Strategy: find all result container divs and extract from each
-            # Baidu result structure (as of 2026):
-            #   <div class="result c-container xpath-log new-pmd" data-url="REAL_URL">
-            #     <h3 class="t _sc-title_... title_...">
-            #       <a href="//www.baidu.com/link?url=..." data-module="title">TITLE</a>
-            #     </h3>
-            #   </div>
+            if not raw_results:
+                self._record_backend_failure(backend)
+                continue
 
-            # Find each result container by its data-url attribute.
-            # Baidu result structure (as of 2026):
-            #   <div class="result c-container xpath-log new-pmd" data-url="REAL_URL">
-            #     ...
-            #     <h3 class="t _sc-title_... title_...">
-            #       <a href="//www.baidu.com/link?url=..." data-module="title">TITLE</a>
-            #     </h3>
-            #     ...
-            #   </div>
-            #
-            # Strategy: find ALL data-url attributes first, then for each, locate
-            # the nearest preceding/following title tag.
-
-            idx = 0
-            for du_match in re.finditer(r'data-url\s*=\s*"([^"]+)"', html):
-                if len(results) >= num_results:
-                    break
-
-                url = du_match.group(1)
-                url = url.replace("&amp;", "&")
-
-                # Phase 2: discovery-time blacklist (host + path pattern).
-                # Note: Baidu baijiahao / zhidao are now in hostname_blacklist,
-                # so the legacy "skip non-baijiahao/zhidao baidu.com" allow-rule
-                # is gone — anything baidu.com (link.baidu, baike.baidu, etc.)
-                # is dropped unless it has its own positive result. Since
-                # baidu.com itself is NOT in the blacklist, the actual Baidu
-                # internal pages simply don't match and fall through normally.
-                # _is_blacklisted() also updates self._blacklist_hits internally.
-                is_blocked, reason = self._is_blacklisted(url)
-                if is_blocked:
-                    logger.info(
-                        f"Blacklisted discovery result: reason={reason} url={url} query='{query}'"
-                    )
-                    continue
-
-                # Skip single-article / encyclopedia landing pages: the HTML
-                # fetcher needs list/channel pages to harvest multiple articles.
-                # See MEMORY: "source URL must be a list/blog index, not a single
-                # article URL". These were the root cause of 34 suspended sources.
-                if self._is_single_article_url(url):
-                    logger.info(
-                        f"Skip single-article URL (not a list page): {url} query='{query}'"
-                    )
-                    continue
-
-                # Find the containing <div> start by scanning backwards from
-                # the data-url position. The <h3> title may appear either
-                # before or after data-url in the HTML, so we need the full
-                # container block.
-                div_start = html.rfind("<div", 0, du_match.start())
-                if div_start < 0:
-                    continue
-                block = html[div_start:div_start + 4000]
-
-                title_match = re.search(
-                    r'<h3[^>]*class="t[^"]*"[^>]*>.*?<a[^>]*href="[^"]*"[^>]*>(.*?)</a>',
-                    block,
-                    re.DOTALL,
-                )
-                title = ""
-                if title_match:
-                    title = re.sub(r"<[^>]+>", "", title_match.group(1)).strip()
-
-                if not title:
-                    title = url
-
-                idx += 1
-
-                results.append(
-                    SearchResult(
-                        url=url,
-                        title=title,
-                        description=title,
-                        query=query,
-                        rank=idx,
-                    )
-                )
-
+            self._record_backend_success(backend)
+            results = self._filter_results(raw_results, query)[:num_results]
             logger.info(
-                f"Baidu search for '{query}' returned {len(results)} results"
+                f"Search backend '{backend}' for '{query}' returned {len(results)} results"
                 f" (blacklist_hits so far: {sum(self._blacklist_hits.values())})"
             )
+            return results
 
-        except requests.RequestException as e:
-            logger.warning(f"Baidu search failed for '{query}': {e}")
+        logger.warning(f"All search backends failed or exhausted for '{query}'")
+        return []
 
-        except Exception as e:
-            logger.error(f"Baidu search error: {e}")
+    def _backend_searcher(self, backend: str) -> Callable[[str, int], list[SearchResult]] | None:
+        """Resolve a backend name to its bound search method.
 
+        Built fresh at call time (not cached in ``__init__``) so that
+        ``patch.object(strategy, "_search_bing")`` and friends keep working.
+        """
+        searchers: dict[str, Callable[[str, int], list[SearchResult]]] = {
+            "bing": self._search_bing,
+            "sogou": self._search_sogou,
+            "so360": self._search_so360,
+        }
+        return searchers.get(backend)
+
+    def _record_backend_failure(self, backend: str) -> None:
+        """Record one failure; mark the backend dead past the threshold."""
+        count = self._backend_failures.get(backend, 0) + 1
+        self._backend_failures[backend] = count
+        if count >= self.BACKEND_FAILURE_THRESHOLD and backend not in self._dead_backends:
+            self._dead_backends.add(backend)
+            logger.warning(
+                f"Search backend '{backend}' marked dead for this instance after "
+                f"{count} consecutive failures"
+            )
+
+    def _record_backend_success(self, backend: str) -> None:
+        """Record a success (resets the consecutive failure counter)."""
+        self._backend_failures[backend] = 0
+
+    def _filter_results(
+        self,
+        results: list[SearchResult],
+        query: str,
+    ) -> list[SearchResult]:
+        """Apply the discovery-time gates shared by all backends.
+
+        In order: hostname/pattern blacklist (with hit counter), then the
+        single-article/encyclopedia-entry heuristic. Kept here — not inside
+        the backend parsers — so backend liveness is judged on raw parse
+        results, never on how many URLs our own filters happened to eat.
+        """
+        kept: list[SearchResult] = []
+        for result in results:
+            is_blocked, reason = self._is_blacklisted(result.url)
+            if is_blocked:
+                logger.info(
+                    f"Blacklisted discovery result: reason={reason} url={result.url} query='{query}'"
+                )
+                continue
+
+            # Skip single-article / encyclopedia landing pages: the HTML
+            # fetcher needs list/channel pages to harvest multiple articles.
+            # See MEMORY: "source URL must be a list/blog index, not a single
+            # article URL". These were the root cause of 34 suspended sources.
+            if self._is_single_article_url(result.url):
+                logger.info(
+                    f"Skip single-article URL (not a list page): {result.url} query='{query}'"
+                )
+                continue
+
+            kept.append(result)
+        return kept
+
+    def _http_headers(self) -> dict[str, str]:
+        """Standard headers for all keyless search HTTP calls."""
+        return {
+            "User-Agent": self.USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        }
+
+    # ------------------------------------------------------------------
+    # Backend 1: Bing (primary — real URLs directly in the SERP)
+    # ------------------------------------------------------------------
+
+    def _search_bing(
+        self,
+        query: str,
+        num_results: int = 10,
+    ) -> list[SearchResult]:
+        """Search Bing China and parse ``<li class="b_algo">`` result blocks.
+
+        Bing SERPs (verified 2026-11-01, ``scripts/_probe_search_backends.py``)
+        carry real target URLs either as plain hrefs or as
+        ``bing.com/ck/a?...&u=a1<base64url>`` tracking wrappers; both are
+        handled by :meth:`_resolve_bing_url`. Result titles live in
+        ``<h2><a>``; snippets in the first ``<p>`` of the block.
+
+        Args:
+            query: Search query string
+            num_results: Number of results to return
+
+        Returns:
+            List of SearchResult objects (engine-internal results dropped).
+        """
+        resp = requests.get(
+            self.BING_SEARCH_URL,
+            params={"q": query, "count": str(min(max(num_results, 1), 15))},
+            headers=self._http_headers(),
+            timeout=self.REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+        html = resp.text
+
+        results: list[SearchResult] = []
+        for block_match in re.finditer(r'<li[^>]*class="b_algo[^"]*".*?</li>', html, re.DOTALL):
+            if len(results) >= num_results:
+                break
+            block = block_match.group(0)
+
+            link = re.search(
+                r'<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
+                block,
+                re.DOTALL,
+            )
+            if not link:
+                continue
+
+            real_url = self._resolve_bing_url(link.group(1).replace("&amp;", "&"))
+            if not real_url or _is_engine_host(real_url):
+                continue
+
+            title = re.sub(r"<[^>]+>", "", link.group(2)).strip() or real_url
+            snippet = ""
+            snippet_match = re.search(r"<p[^>]*>(.*?)</p>", block, re.DOTALL)
+            if snippet_match:
+                snippet = re.sub(r"<[^>]+>", "", snippet_match.group(1)).strip()
+
+            results.append(
+                SearchResult(
+                    url=real_url,
+                    title=title,
+                    description=snippet or title,
+                    query=query,
+                    rank=len(results) + 1,
+                    metadata={"backend": "bing"},
+                )
+            )
+
+        if not results:
+            logger.warning(
+                f"Bing SERP parsed 0 results for '{query}' (html_bytes={len(html)})"
+            )
         return results
+
+    def _resolve_bing_url(self, url: str) -> str:
+        """Resolve a Bing tracking URL to its real target.
+
+        Plain hrefs pass through unchanged. ``bing.com/ck/a?...&u=a1<payload>``
+        wrappers are decoded: strip the ``a1`` prefix and base64url-decode the
+        remainder. Anything else (e.g. internal bing.com URLs without ``u=``)
+        also passes through — the parser drops engine-internal hosts separately.
+
+        Args:
+            url: Raw href from a Bing SERP.
+
+        Returns:
+            The real target URL, or the input unchanged when decoding is not
+            applicable / fails.
+        """
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            return url
+        hostname = (parsed.hostname or "").lower()
+        if not (hostname == "bing.com" or hostname.endswith(".bing.com")):
+            return url
+        u_values = parse_qs(parsed.query).get("u", [""])
+        u = u_values[0] if u_values else ""
+        if not u.startswith("a1"):
+            return url
+        payload = u[2:]
+        payload += "=" * (-len(payload) % 4)
+        try:
+            decoded = base64.urlsafe_b64decode(payload).decode("utf-8", "replace")
+        except Exception:
+            return url
+        # Garbage payloads can decode to empty/non-URL strings — keep the
+        # original (the parser drops engine-internal leftovers anyway).
+        return decoded if decoded.startswith(("http://", "https://")) else url
+
+    # ------------------------------------------------------------------
+    # Backends 2 & 3: Sogou / 360 (fallbacks — redirect-wrapped URLs)
+    # ------------------------------------------------------------------
+
+    def _search_sogou(
+        self,
+        query: str,
+        num_results: int = 10,
+    ) -> list[SearchResult]:
+        """Search Sogou (fallback backend).
+
+        Organic results hide the real URL behind ``/link?url=...`` redirects.
+        See :meth:`_parse_redirect_engine_results` for the shared parsing and
+        resolution logic.
+        """
+        resp = requests.get(
+            self.SOGOU_SEARCH_URL,
+            params={"query": query},
+            headers=self._http_headers(),
+            timeout=self.REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+        return self._parse_redirect_engine_results(
+            resp.text, query, num_results, backend="sogou"
+        )
+
+    def _search_so360(
+        self,
+        query: str,
+        num_results: int = 10,
+    ) -> list[SearchResult]:
+        """Search 360 (so.com, last-resort backend).
+
+        Same redirect scheme as Sogou via ``/link?m=...``; shares the parsing
+        and resolution logic.
+        """
+        resp = requests.get(
+            self.SO360_SEARCH_URL,
+            params={"q": query},
+            headers=self._http_headers(),
+            timeout=self.REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+        return self._parse_redirect_engine_results(
+            resp.text, query, num_results, backend="so360"
+        )
+
+    def _parse_redirect_engine_results(
+        self,
+        html: str,
+        query: str,
+        num_results: int,
+        backend: str,
+    ) -> list[SearchResult]:
+        """Parse a Sogou/360 SERP whose real URLs hide behind redirect endpoints.
+
+        Both engines wrap every organic result in a redirect that resolves to
+        the real URL via one extra small GET per result — either an HTTP 302
+        chain or a ~220–290 byte JS/meta page containing the real URL in plain
+        text (verified 2026-11-01, ``scripts/_probe_redirect_body.py``). Results
+        whose redirect cannot be resolved are skipped.
+
+        Args:
+            html: Raw SERP HTML.
+            query: Search query string (for provenance).
+            num_results: Number of results to return.
+            backend: Backend name for metadata ("sogou" or "so360").
+
+        Returns:
+            List of SearchResult objects (engine-internal results dropped).
+        """
+        results: list[SearchResult] = []
+        for link in re.finditer(
+            r'<h3[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', html, re.DOTALL
+        ):
+            if len(results) >= num_results:
+                break
+
+            href = link.group(1).replace("&amp;", "&")
+            real_url = self._resolve_engine_redirect(href)
+            if not real_url or _is_engine_host(real_url):
+                continue
+
+            title = re.sub(r"<[^>]+>", "", link.group(2)).strip() or real_url
+            results.append(
+                SearchResult(
+                    url=real_url,
+                    title=title,
+                    description=title,
+                    query=query,
+                    rank=len(results) + 1,
+                    metadata={"backend": backend},
+                )
+            )
+
+        if not results:
+            logger.warning(
+                f"{backend} SERP parsed 0 results for '{query}' (html_bytes={len(html)})"
+            )
+        return results
+
+    def _resolve_engine_redirect(self, href: str) -> str | None:
+        """Resolve a Sogou/360 redirect href to the real target URL.
+
+        Args:
+            href: Raw href from the SERP — either absolute
+                (``https://www.so.com/link?m=...``) or engine-relative
+                (``/link?url=...``).
+
+        Returns:
+            The real target URL, or ``None`` when the href is unusable or the
+            redirect cannot be resolved.
+        """
+        if href.startswith("http"):
+            # Direct off-engine URLs need no resolution at all.
+            return href if not _is_engine_host(href) else self._resolve_redirect_page(href)
+        if href.startswith("/link?url="):
+            return self._resolve_redirect_page(f"https://www.sogou.com{href}")
+        if href.startswith("/link?m="):
+            return self._resolve_redirect_page(f"https://www.so.com{href}")
+        return None
+
+    def _resolve_redirect_page(self, url: str) -> str | None:
+        """Follow an engine redirect endpoint and extract the real target URL.
+
+        Two resolution modes (both observed in the wild):
+
+        1. A 302/303 redirect chain — ``requests`` follows it, and the final
+           URL is off-engine, so return it directly.
+        2. A 200 page (~220–290 bytes) containing the target in plain text:
+           ``window.location.replace("REAL_URL")`` or a ``noscript`` meta
+           refresh (``content="0;URL='REAL_URL'"``) — extract via regex.
+
+        Args:
+            url: Absolute redirect endpoint URL.
+
+        Returns:
+            The real target URL, or ``None`` when resolution fails.
+        """
+        try:
+            resp = requests.get(
+                url,
+                headers=self._http_headers(),
+                timeout=self.REDIRECT_RESOLVE_TIMEOUT,
+                allow_redirects=True,
+            )
+        except requests.RequestException as e:
+            logger.info(f"Redirect resolve failed for {url[:120]}: {e}")
+            return None
+
+        final_url = str(resp.url or "")
+        if final_url and not _is_engine_host(final_url):
+            return final_url
+
+        match = re.search(r'window\.location\.replace\("([^"]+)"\)', resp.text)
+        if match:
+            return match.group(1)
+        match = re.search(r"URL='([^']+)'", resp.text, re.IGNORECASE)
+        if match:
+            return match.group(1)
+        return None
+
+    # ------------------------------------------------------------------
+    # Rate limiting / lifecycle / query building
+    # ------------------------------------------------------------------
 
     def check_rate_limit(self) -> bool:
         """

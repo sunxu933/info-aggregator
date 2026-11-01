@@ -489,6 +489,40 @@ class TestBatchPromoteGate:
         finally:
             await discoverer.close()
 
+    async def test_rejected_candidate_is_not_promoted(
+        self, db_session: AsyncSession
+    ) -> None:
+        """A rejected candidate that passes all three gates is skipped.
+
+        Regression: ``mark_rejected`` leaves ``is_validated=True`` and the
+        quality/relevance scores already written, so without a
+        ``rejection_reason`` filter in ``batch_promote`` a rejected row could
+        satisfy every numeric gate and get promoted anyway. Real-world hit
+        (2026-11-01): the DeepSeek typosquat ``deepseeek.org`` was promoted
+        with ``rejection_reason='Feed validation failed: ...'`` still set.
+        """
+        from app.services.source_discovery.discoverer import SourceDiscoverer
+
+        self._seed(
+            db_session,
+            name="RejectedButQualified",
+            url="https://rejected-qualified.example.com/candidate",
+            rss_url="https://rejected-qualified.example.com/rss",
+            rejection_reason="Feed validation failed: Content too short: 149 < 500",
+        )
+        await db_session.flush()
+
+        discoverer = SourceDiscoverer(session=db_session)
+        try:
+            with patch.object(
+                discoverer, "promote_to_source", new=AsyncMock()
+            ) as mock_promote:
+                promoted = await discoverer.batch_promote()
+            assert promoted == []
+            mock_promote.assert_not_awaited()
+        finally:
+            await discoverer.close()
+
     async def test_qualified_candidate_is_promoted(
         self, db_session: AsyncSession
     ) -> None:
