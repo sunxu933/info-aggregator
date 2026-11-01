@@ -767,6 +767,8 @@ class TestPromoteSourcesAsync:
             mock_discoverer.batch_promote.assert_called_once_with(
                 min_confidence=0.6,
                 limit=None,
+                min_quality=0.55,
+                min_relevance=0.3,
             )
 
     async def test_promote_sources_async_with_limit(self, db_session: AsyncSession) -> None:
@@ -785,6 +787,8 @@ class TestPromoteSourcesAsync:
             mock_discoverer.batch_promote.assert_called_once_with(
                 min_confidence=0.7,
                 limit=5,
+                min_quality=0.55,
+                min_relevance=0.3,
             )
 
 

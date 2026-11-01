@@ -684,7 +684,134 @@ domain 1 现在只剩 42 个 active 源(电子发烧友/Red Hat/智能建筑网)
 - `link_diffusion.EXCLUDED_DOMAINS` 同步补上这些社交平台
 - 存量清理: 停用 4 个仍 active 的「菜鸟工具」在线工具站源,删除 394 条命中黑名单的候选发现
 
-### 已知遗留
+### 2026-11-01 质量评估接线 + 领域相关性门槛(发现→提升这条链终于通了)
+
+上一节定位到的三层根因,这一轮全部补上,并加了一道新门槛。
+
+**1. `QualityValidator` 读不懂 `URLValidator` 产出的元数据**
+
+`URLValidator` 把有用的信号放在嵌套的 `html_metadata` / `feed_metadata` 里,
+而 `QualityValidator` 的打分器只读扁平键(`description`/`author`/`categories`/
+`item_count`/...)。**嵌套容器从来没被展开过** → 一个真实网页只暴露出 5~6 个
+无意义的字段 → `confidence` 永远卡在 0.3 基准附近 → 0.6 的提升门槛永远够不到。
+
+修法:`QualityValidator.normalize_metadata()` 在打分前展开嵌套容器
+(顶层显式键优先);同时 `URLValidator` 补抽 `author`/`categories`/`language`/
+`generator` 四个真实信号,feed 补抽 `author`/`categories`/`language`。
+
+**2. `.gov.cn` 域名一直被当成不可信**
+
+`TRUSTED_DOMAINS = {"edu","gov","org"}` 只跟 host 的**最后一段**比,
+`www.moj.gov.cn` 的最后一段是 `cn` → 判为不可信(-0.1)。改成后缀集合
+(`.gov`/`.gov.cn`/`.edu`/`.edu.cn`/`.org`/`.ac.cn`/`.mil.cn`/`.org.cn`)。
+
+**3. `validate_sources_task` 永远看不到存量候选**
+
+查询条件是 `is_validated IS NOT TRUE`,而**所有策略在创建候选时就把
+`is_validated` 置成了 True**(可达即可达,或自动探测到了 RSS)→ 这个任务在生产里
+是个死代码。真库实测:**6,832 条候选 validated=True 但 quality_estimate 恒 NULL,
+confidence 恒 0.5**,永远卡住。
+
+改成:任务同时捞「没验证过」和「验证过但从没做过质量评估(`quality_estimate IS NULL`)」
+两类,并加了 `domain_id` / `limit` 参数(默认每轮 200 条,按 id 从旧到新,
+因为每个候选都要发一次 HTTP)。
+
+**4. 新增「领域相关性」门槛(这一轮的关键新增)**
+
+原来只看 `confidence >= 0.6`,而 confidence 回答的是「这个判断有多可信」,
+**不是「这个源有多好」,更不是「这个源属于这个领域吗」**。于是泛资讯站能一路畅通 ——
+这正是 domain 1 被灌满泛资讯的机制。
+
+新增 `source_discoveries.domain_relevance` 列(迁移 `a5b6c7d8e9f0`,可 downgrade)
++ `app/services/source_discovery/domain_relevance.py`:
+
+```
+coverage = 命中关键词权重和 / 全部关键词权重和
+peak     = 命中的最高权重 / 最高权重
+score    = 0.5 * coverage + 0.5 * peak
+```
+
+纯 coverage 太严(实测一个大学 AI 研究页只命中 1 个词 → 0.15,0.3 门槛会把它毙掉),
+纯 peak 太松(一个泛用词 "AI" 就能蒙混过关)。ASCII 关键词按词边界匹配
+("AI" 不会命中 "AIDS"),多词关键词容忍 `-`/`_` 分隔("Machine Learning" 命中
+"machine-learning"),中文关键词按子串匹配。
+
+**提升门槛现在是三道,缺一不可**(常量放在 models 层,
+`PROMOTE_MIN_CONFIDENCE/QUALITY/RELEVANCE`,模型方法与 `batch_promote` 共用):
+
+| 门槛 | 含义 | 默认值 |
+|---|---|---|
+| `confidence >= ` | 这次评估本身可信 | 0.6 |
+| `quality_estimate >= ` | 源本身够好(权威/原创/影响力) | 0.55 |
+| `domain_relevance >= ` | 源属于这个领域 | 0.3 |
+
+NULL 分数等于「没评估过」,SQL 比较里 NULL 永不成立 → **没评估过的候选不可能被提升**。
+
+**5. 文章页必须挡住(实测现有 395 个活跃源里有 50 个就是文章页)**
+
+`_ARTICLE_URL_PATTERNS` 补了 `/article_`(新浪 SEO 农场
+`k.sina.com.cn/article_<id>_<hash>.html`)、`/article/`、`/thread/`、`showforum.php`;
+`_is_article_page` 补了「末段是数字 ID」与「末段 ≥25 字符且带连字符(slug)」。
+`batch_promote` 提升前再挡一次(创建时的过滤管不到存量候选)。
+**例外:候选自带 `rss_url` 时不挡** —— feed 地址按定义就是信源。
+
+回归校验脚本:`backend/scripts/_check_article_filter.py`
+(拿 395 个活跃源当基准,被误判的应当是真正的文章页)。
+
+**6. 顺带修掉的翻译层丢字段问题**
+
+`discoverer._create_discovery_from_dict` 只读 `metadata` 键,而
+`seed`/`search_supplement` 用的是 `discovery_metadata` → **检索词/排名等溯源信息
+全部被静默丢弃**。现在两个键都认(`_extract_discovery_metadata`)。
+同时把 `confidence` 与 `quality_estimate` 拆成两个键:
+以前只有 `quality_score` 一个键被塞进 confidence 列,于是所有策略产出的候选
+都停在 0.5 —— 现在 `confidence` 是置信度,`quality_estimate` 是质量分。
+
+**实测(真库,domain 12 试点)**:
+
+```
+搜索: processed=2 new=1        (Baidu 结果几乎全是库里的重复 URL)
+验证: total=124 assessed=112 relevant=0   ← 旧公式下相关候选全被 0.3 门槛毙掉
+重算(新公式): 6,409/6,833 条相关性 = 0;424 条 > 0
+```
+
+**全量回填(真库,6,833 条存量候选)**:
+
+```
+按新逻辑跑完: 596 条做了质量评估 / 6,130 条判定跑题(没花一次 HTTP)
+              / 159 条链接失效 / 0 条待处理
+41 条通过三道数值门槛 → 22 条被文章页/同站点重复/代理端点拦下
+→ 提升 11 个新信源(其中 1 个是 API 端点,复核后停用)→ 净增 10
+现役信源 395 → 404
+```
+
+**「先主题体检再评估质量」是这个顺序的关键**: 一个候选的质量评估要打多次
+HTTP(URL 校验含重定向链,最多 6 次请求,每次 10 秒超时)。实测按旧顺序
+(先评估质量)回填 6,800 条要 **6 小时以上**(13 分钟才跑完第一批 200 条);
+改成先算相关性、明显跑题的直接判不合格后,同样一轮 **20 分钟内跑完** ——
+因为 6,130 条候选(90%)相关性为 0,根本不值得为它们发请求。
+
+**新加的拦截规则**(都在 `batch_promote` 提升前生效):
+
+| 规则 | 拦的是什么 | 依据 |
+|---|---|---|
+| `_is_article_page` 扩充 | 新浪 SEO 农场 `k.sina.com.cn/article_<id>_<hash>.html`、`/article/`、`/abs/`(arXiv)、`/thread/` | 回归校验:拿 395 个活跃源当基准,被误判的确实都是文章页 |
+| 末段是数字 ID / 长 slug | `wap.cj.sina.cn/pc/7x24/5180758` 这类条目页 | 同上 |
+| `_is_proxy_endpoint` | `bibtexhandler?requtask=upload&url=…` 这类跳转/代理端点 | 实测漏网 1 条,已停用并补规则 |
+| 按 host 去重 | 同一个站的多条 URL(`platform.kimi.com` ×3) | `sources.url` 唯一键拦不住 |
+
+**遗留**:`discover_sources_task` 整个发现过程**只用一个事务**,link_diffusion
+要在里面跑上万次 HTTP(实测 147 个源用了 36 分钟还没跑完 397 个),
+期间 `source_discoveries` 上一直挂着写锁 —— **DDL 迁移会被它无限期挡住**
+(本轮 `ALTER TABLE` 就是这么卡了 10 分钟,最后停掉 discovery worker 才落地的)。
+按域 `db.commit()` 只在每个域的策略跑完后才发生,粒度太粗。
+(`validate_sources_task` 已经改成按 200 条一批提交,不再有这个问题。)
+
+**发现(需要用户决定)**: domain 1「房产科技 PropTech」的关键词表里有
+`AI`(权重 0.9),于是**任何 AI 站点都与地产科技领域相关** —— 实测被提升的
+新信源里有 Kimi API 开放平台、阿里云百炼 CLI、NVIDIA Blog、AI+Science
+(UC Berkeley),这些对 PropTech 只是擦边。要收紧的话,删掉 domain 1 的 `AI`
+关键词即可(一行 SQL,`domains.keywords` 是 JSONB)。
 
 - `mypy app/` 仍有约 370 个历史报错(strict 配置),多为缺返回类型注解。
 - ~~**相关性算法里硬编码了 8 组 PropTech 语义词**,但对**所有领域**生效~~ **已修(S5, 2026-10-28)**:

@@ -27,6 +27,26 @@ DISCOVERY_STATUS = ("pending", "validated", "promoted", "rejected")
 # Discovery method constants
 DISCOVERY_METHODS = ("seed", "link_diffusion", "web_crawl", "rss_directory", "manual")
 
+# ---------------------------------------------------------------------------
+# Promotion thresholds
+#
+# These live in the models layer on purpose: ``SourceDiscovery`` is the
+# lowest layer (it imports nothing from ``app.services``), so the promotion
+# gate can be expressed in one place and consumed by both the model helper
+# ``is_ready_for_promotion()`` and the service that actually promotes
+# (``SourceDiscoverer.batch_promote``). Putting them in the service layer
+# would make the model depend on the service package, which imports the
+# model -- a circular import.
+#
+# Three independent gates:
+#   1. confidence    -- the assessment itself is trustworthy
+#   2. quality       -- the site is actually good (authority/originality/impact)
+#   3. relevance     -- the site is about the domain it was found for
+# ---------------------------------------------------------------------------
+PROMOTE_MIN_CONFIDENCE = 0.6
+PROMOTE_MIN_QUALITY = 0.55
+PROMOTE_MIN_RELEVANCE = 0.3
+
 
 class SourceDiscovery(Base, IntegerIDMixin, TimestampMixin):
     """
@@ -123,6 +143,10 @@ class SourceDiscovery(Base, IntegerIDMixin, TimestampMixin):
     )
     quality_estimate: Mapped[float | None] = mapped_column(Float, nullable=True)
     authority_estimate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # How well the candidate matches the domain's keyword vocabulary (0-1).
+    # NULL means "not assessed yet" -- which is why the promotion gate can
+    # require a topical match instead of promoting every reachable URL.
+    domain_relevance: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     # Additional information
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -160,11 +184,21 @@ class SourceDiscovery(Base, IntegerIDMixin, TimestampMixin):
         return f"<SourceDiscovery(id={self.id}, name='{self.name}', url='{self.url[:50]}...', method='{self.discovery_method}', promoted={self.is_promoted})>"
 
     def is_ready_for_promotion(self) -> bool:
-        """Check if discovery is ready to be promoted to active source."""
+        """Check if discovery is ready to be promoted to active source.
+
+        Mirrors the gate in ``SourceDiscoverer.batch_promote``: confidence,
+        quality estimate and topical relevance must all pass, and the
+        candidate must actually have been quality-assessed (a NULL score
+        means "unknown", which is never good enough).
+        """
         return (
             not self.is_promoted
             and self.is_validated
-            and self.confidence >= 0.6
+            and (self.confidence or 0) >= PROMOTE_MIN_CONFIDENCE
+            and self.quality_estimate is not None
+            and self.quality_estimate >= PROMOTE_MIN_QUALITY
+            and self.domain_relevance is not None
+            and self.domain_relevance >= PROMOTE_MIN_RELEVANCE
         )
 
     def can_promote(self) -> bool:

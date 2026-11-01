@@ -52,6 +52,7 @@ def _make_mock_discovery(
     discovery_metadata: dict[str, Any] | None = None,
     quality_estimate: float | None = None,
     authority_estimate: float | None = None,
+    domain_relevance: float | None = None,
     description: str | None = None,
     keywords: dict[str, Any] | None = None,
     language: str | None = None,
@@ -62,7 +63,8 @@ def _make_mock_discovery(
         "id", "url", "name", "confidence", "rss_url", "is_validated",
         "is_promoted", "domain_id", "source_type", "fetch_strategy",
         "discovery_method", "discovery_source", "discovery_metadata",
-        "quality_estimate", "authority_estimate", "description", "keywords",
+        "quality_estimate", "authority_estimate", "domain_relevance",
+        "description", "keywords",
         "language", "promoted_source_id", "can_promote", "mark_promoted",
         "last_checked", "created_at",
     ])
@@ -81,6 +83,7 @@ def _make_mock_discovery(
     disc.discovery_metadata = discovery_metadata
     disc.quality_estimate = quality_estimate
     disc.authority_estimate = authority_estimate
+    disc.domain_relevance = domain_relevance
     disc.description = description
     disc.keywords = keywords
     disc.language = language
@@ -699,6 +702,7 @@ class TestSourceDiscovererPromoteToSource:
             source_type="rss", discovery_method="seed",
             discovery_metadata={"key": "val"}, confidence=0.8,
             quality_estimate=0.7,
+            domain_relevance=0.42,
         )
         discovery.can_promote.return_value = True
 
@@ -741,7 +745,11 @@ class TestSourceDiscovererPromoteToSource:
                 fetch_strategy=discovery.fetch_strategy,
                 source_type=discovery.source_type,
                 discovery_method=discovery.discovery_method,
-                discovery_metadata=discovery.discovery_metadata,
+                discovery_metadata={
+                    "key": "val",
+                    "domain_relevance": 0.42,
+                    "quality_estimate": 0.7,
+                },
                 discovery_confidence=discovery.confidence,
                 quality_score=discovery.quality_estimate,
                 status="active",
@@ -779,8 +787,9 @@ class TestSourceDiscovererBatchPromote:
         """Test batch_promote with custom min_confidence."""
         discoverer = _make_discoverer_with_mock_strategies()
 
-        disc1 = _make_mock_discovery(id=1)
-        disc2 = _make_mock_discovery(id=2)
+        # Different hosts: promotion de-duplicates by site.
+        disc1 = _make_mock_discovery(id=1, url="https://one.example.com")
+        disc2 = _make_mock_discovery(id=2, url="https://two.example.com")
 
         mock_result = MagicMock()
         mock_result.scalars.return_value.all.return_value = [disc1, disc2]
@@ -846,7 +855,7 @@ class TestSourceDiscovererCleanup:
             days=30, keep_promoted=True
         )
         assert deleted == 3
-        discoverer._session.execute.assert_called_once()
+        discoverer._session.execute.assert_called()
 
     async def test_cleanup_default_days(self) -> None:
         """Test cleanup defaults to 30 days."""
@@ -1505,7 +1514,27 @@ class TestDiscoveryResultPromotion:
     """
 
     def test_is_ready_for_promotion_high_confidence(self) -> None:
-        """Ready for promotion when validated and confidence >= 0.6."""
+        """Ready for promotion when validated and all three gates pass."""
+        from app.models.source_discovery import SourceDiscovery
+
+        discovery = SourceDiscovery(
+            url="https://example.com",
+            name="Example",
+            discovery_method="seed",
+            confidence=0.8,
+            quality_estimate=0.7,
+            domain_relevance=0.5,
+            is_validated=True,
+        )
+        assert discovery.is_ready_for_promotion() is True
+
+    def test_is_ready_for_promotion_not_assessed(self) -> None:
+        """Not ready when the quality assessment never ran (NULL scores).
+
+        Before 2026-11-01 the gate only looked at confidence, so a candidate
+        that was merely *reachable* counted as ready. Reachability is not
+        quality: 6,832 legacy candidates sat in exactly that state.
+        """
         from app.models.source_discovery import SourceDiscovery
 
         discovery = SourceDiscovery(
@@ -1515,7 +1544,22 @@ class TestDiscoveryResultPromotion:
             confidence=0.8,
             is_validated=True,
         )
-        assert discovery.is_ready_for_promotion() is True
+        assert discovery.is_ready_for_promotion() is False
+
+    def test_is_ready_for_promotion_off_topic(self) -> None:
+        """Not ready when the candidate does not match the domain topic."""
+        from app.models.source_discovery import SourceDiscovery
+
+        discovery = SourceDiscovery(
+            url="https://example.com",
+            name="Example",
+            discovery_method="seed",
+            confidence=0.8,
+            quality_estimate=0.9,
+            domain_relevance=0.0,
+            is_validated=True,
+        )
+        assert discovery.is_ready_for_promotion() is False
 
     def test_is_ready_for_promotion_low_confidence(self) -> None:
         """Not ready when confidence < threshold."""

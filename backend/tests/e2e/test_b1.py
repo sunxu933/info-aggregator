@@ -388,6 +388,7 @@ async def _seed_discovery(
         confidence=confidence,
         quality_estimate=0.7,
         authority_estimate=60.0,
+        domain_relevance=0.6,
         is_validated=is_validated,
         is_promoted=is_promoted,
     )

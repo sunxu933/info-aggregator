@@ -406,13 +406,20 @@ class SearchSupplementStrategy:
                     "discovery_source": "search_supplement",
                     "fetch_strategy": "web_scrape",
                     "source_type": "web",
+                    # 溯源信息放在 "discovery_metadata" 里。discoverer 的翻译层
+                    # 两个键都认(见 _extract_discovery_metadata), 以前只认
+                    # "metadata", 于是这段 query/rank 被静默丢弃。
                     "discovery_metadata": {
                         "query": result.query,
                         "rank": result.rank,
                         "source": "baidu_search",
                         **result.metadata,
                     },
-                    "confidence": 0.4,  # Base confidence for search results
+                    # 搜索结果的置信度天然低: 只知道"搜到了", 还没验证过
+                    # 页面本身的质量与主题匹配度。真正的分数由
+                    # validate_sources_task 补齐。
+                    "confidence": 0.4,
+                    "quality_estimate": None,
                     "is_validated": False,
                     "last_checked": datetime.utcnow(),
                 }

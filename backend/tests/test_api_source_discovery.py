@@ -47,6 +47,7 @@ def _seed_discovery(
     promoted_source_id: int | None = None,
     quality_estimate: float | None = None,
     authority_estimate: float | None = None,
+    domain_relevance: float | None = None,
     discovery_source: str | None = None,
     discovery_metadata: dict | None = None,
     description: str | None = None,
@@ -66,6 +67,7 @@ def _seed_discovery(
         promoted_source_id=promoted_source_id,
         quality_estimate=quality_estimate,
         authority_estimate=authority_estimate,
+        domain_relevance=domain_relevance,
         discovery_source=discovery_source,
         discovery_metadata=discovery_metadata,
         description=description,
@@ -591,7 +593,8 @@ class TestGetDiscovery:
         client: AsyncClient,
         db_session: AsyncSession,
     ) -> None:
-        """ready_for_promotion is True when validated, not promoted, and confidence >= 0.6."""
+        """ready_for_promotion is True when validated, not promoted, and all
+        three promotion gates pass (confidence, quality, relevance)."""
         domain = _seed_domain(db_session, "ReadyDomain")
         db_session.add(domain)
         await db_session.flush()
@@ -602,6 +605,8 @@ class TestGetDiscovery:
             name="ReadyDisc",
             rss_url="https://example.com/rss",
             confidence=0.8,
+            quality_estimate=0.7,
+            domain_relevance=0.5,
             is_validated=True,
         )
         db_session.add(discovery)
@@ -1002,7 +1007,7 @@ class TestValidateDiscovery:
         client: AsyncClient,
         db_session: AsyncSession,
     ) -> None:
-        """Validated discovery with high confidence is ready for promotion."""
+        """Validated discovery with all promotion gates met is ready."""
         domain = _seed_domain(db_session, "ReadyPromotionDomain")
         db_session.add(domain)
         await db_session.flush()
@@ -1013,6 +1018,8 @@ class TestValidateDiscovery:
             name="ReadyPromotion",
             rss_url="https://example.com/rss",
             confidence=0.8,
+            quality_estimate=0.7,
+            domain_relevance=0.5,
             is_validated=False,
         )
         db_session.add(discovery)
@@ -1110,12 +1117,15 @@ class TestDiscoveryStats:
             promoted_source_id=1,
             discovery_method="seed",
         )
-        # Validated but not promoted
+        # Validated but not promoted -- and passing all three promotion
+        # gates, so it counts towards high_confidence_count.
         validated = _seed_discovery(
             db_session,
             domain.id,
             name="Validated",
             confidence=0.7,
+            quality_estimate=0.7,
+            domain_relevance=0.5,
             is_validated=True,
             discovery_method="link_diffusion",
         )
@@ -1211,6 +1221,8 @@ class TestDiscoveryStats:
             domain.id,
             name="HighConf",
             confidence=0.9,
+            quality_estimate=0.8,
+            domain_relevance=0.6,
             is_promoted=False,
         )
         high_promoted = _seed_discovery(
@@ -1218,6 +1230,8 @@ class TestDiscoveryStats:
             domain.id,
             name="HighConfPromoted",
             confidence=0.9,
+            quality_estimate=0.8,
+            domain_relevance=0.6,
             is_promoted=True,
             promoted_source_id=5,
         )
@@ -1228,9 +1242,21 @@ class TestDiscoveryStats:
             confidence=0.2,
             is_promoted=False,
         )
+        # Off-topic but high confidence: passes the confidence gate, fails
+        # the relevance gate, so it must NOT be counted as promotable.
+        off_topic = _seed_discovery(
+            db_session,
+            domain.id,
+            name="OffTopic",
+            confidence=0.9,
+            quality_estimate=0.8,
+            domain_relevance=0.0,
+            is_promoted=False,
+        )
         db_session.add(high_not_promoted)
         db_session.add(high_promoted)
         db_session.add(low_not_promoted)
+        db_session.add(off_topic)
         await db_session.commit()
 
         response = await client.get(
@@ -1239,7 +1265,7 @@ class TestDiscoveryStats:
         assert response.status_code == 200
 
         data = response.json()
-        # Only high_confidence (>=0.6) and not promoted
+        # Only candidates passing all three gates and not promoted
         assert data["high_confidence_count"] == 1
 
     async def test_stats_no_domain_required(
@@ -2056,12 +2082,14 @@ class TestDiscoveryStatsFullCoverage:
             promoted_source_id=1,
             discovery_method="seed",
         )
-        # Validated but not promoted (high confidence)
+        # Validated but not promoted (high confidence, passes all gates)
         validated_high = _seed_discovery(
             db_session,
             domain.id,
             name="StatValidatedHigh",
             confidence=0.8,
+            quality_estimate=0.8,
+            domain_relevance=0.6,
             is_validated=True,
             is_promoted=False,
             discovery_method="link_diffusion",
@@ -2161,16 +2189,20 @@ class TestDiscoveryStatsFullCoverage:
             domain.id,
             name="PromotedHigh",
             confidence=0.95,
+            quality_estimate=0.9,
+            domain_relevance=0.7,
             is_promoted=True,
             promoted_source_id=10,
             discovery_method="seed",
         )
-        # High confidence, not promoted - should count
+        # High confidence, not promoted, passes every gate - should count
         not_promoted_high = _seed_discovery(
             db_session,
             domain.id,
             name="NotPromotedHigh",
             confidence=0.85,
+            quality_estimate=0.8,
+            domain_relevance=0.6,
             is_promoted=False,
             discovery_method="link_diffusion",
         )

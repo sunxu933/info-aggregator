@@ -10,17 +10,40 @@ import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import noload
 
 from app.db.base import get_db_context
 from app.models.domain import Domain
 from app.models.source import Source
 from app.models.source_discovery import SourceDiscovery
+from app.services.source_discovery.domain_relevance import (
+    DOMAIN_RELEVANCE_PROMOTE_THRESHOLD,
+    QUALITY_PROMOTE_THRESHOLD,
+    score_domain_relevance,
+)
 from app.tasks.celery_app import celery_app
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+# Every candidate costs one HTTP request, so a scheduled run is bounded.
+# The legacy pool holds ~6,800 candidates that were never quality-assessed;
+# at this rate a full backfill takes ~3 days of scheduled runs.
+VALIDATE_BATCH_LIMIT = 200
+
+# How many candidates are assessed (and committed) per database transaction.
+# Keeping this small bounds how long the write lock on source_discoveries is
+# held: an earlier version assessed the whole pool in one transaction, which
+# blocked DDL for the whole run and lost everything if it failed midway.
+VALIDATE_BATCH_SIZE = 200
+
+
+def _relevance_text(discovery: SourceDiscovery) -> str:
+    """Text used for topical relevance scoring (name + description + url)."""
+    parts = [discovery.name or "", discovery.description or "", discovery.url or ""]
+    return " ".join(p for p in parts if p)
 
 
 @celery_app.task(
@@ -138,19 +161,29 @@ async def _discover_sources_async(
 @celery_app.task(
     name="app.tasks.discovery_tasks.validate_sources_task",
 )
-def validate_sources_task(discovery_ids: list[int] | None = None) -> dict[str, Any]:
+def validate_sources_task(
+    discovery_ids: list[int] | None = None,
+    domain_id: int | None = None,
+    limit: int | None = VALIDATE_BATCH_LIMIT,
+) -> dict[str, Any]:
     """
     Validate discovered sources.
 
     Args:
         discovery_ids: Optional list of discovery IDs to validate.
                       If None, validates all pending discoveries.
+        domain_id: Optional domain ID to restrict the run to.
+        limit: Maximum number of candidates to process in this run
+               (None = no limit). The pool is bounded because every
+               candidate costs one HTTP request.
 
     Returns:
         Dictionary with validation results
     """
     try:
-        return asyncio.run(_validate_sources_async(discovery_ids))
+        return asyncio.run(
+            _validate_sources_async(discovery_ids, domain_id, limit)
+        )
     except Exception as e:
         logger.error(f"Error in validate_sources_task: {e}", exc_info=True)
         return {
@@ -163,12 +196,26 @@ def validate_sources_task(discovery_ids: list[int] | None = None) -> dict[str, A
 
 async def _validate_sources_async(
     discovery_ids: list[int] | None = None,
+    domain_id: int | None = None,
+    limit: int | None = VALIDATE_BATCH_LIMIT,
 ) -> dict[str, Any]:
     """
     Async implementation of source validation.
 
+    Two kinds of candidates are picked up:
+
+    1. Never validated (``is_validated IS NOT TRUE``) -- freshly discovered.
+    2. Validated but never *quality assessed* (``quality_estimate IS NULL``)
+       -- the legacy pool. Strategies mark a candidate as validated as soon
+       as it is reachable (and often because an RSS feed was auto-detected),
+       so before 2026-11-01 these rows were never re-examined: 6,832 of them
+       sat at confidence 0.5 forever, unable to pass the 0.6 promotion gate
+       and unable to be promoted even if they were excellent sources.
+
     Args:
         discovery_ids: Optional list of discovery IDs
+        domain_id: Optional domain ID to restrict the run to
+        limit: Maximum number of candidates to process
 
     Returns:
         Dictionary with validation results
@@ -176,21 +223,240 @@ async def _validate_sources_async(
     from app.services.source_discovery.validators import ContentValidator, URLValidator
 
     async with get_db_context() as db:
-        # Build query
-        query = select(SourceDiscovery).where(
-            and_(
-                SourceDiscovery.is_validated.is_not(True),
-                SourceDiscovery.is_promoted.is_not(True),
+        # 分批处理,每批提交一次。
+        #
+        # 为什么必须分批: 每个候选都要发一次 HTTP(最多 10 秒超时),6,800 条
+        # 候选意味着一次几十分钟的等待。如果全程只提交一次,这个事务会一直
+        # 挂在 source_discoveries 上 —— 既挡住 DDL 迁移,又让中途失败时
+        # 前面所有评估全部白做。分批提交把锁的持有时间压到一批(200 条)。
+        last_id = 0
+        total_seen = 0
+        validated = 0
+        failed = 0
+        off_topic = 0
+        quality_assessed = 0
+        relevant = 0
+
+        while True:
+            remaining = None
+            if limit is not None:
+                remaining = limit - total_seen
+                if remaining <= 0:
+                    break
+
+            chunk_limit = remaining if remaining is not None else VALIDATE_BATCH_SIZE
+            chunk_limit = min(chunk_limit, VALIDATE_BATCH_SIZE)
+
+            query = (
+                select(SourceDiscovery)
+                .options(
+                    noload(SourceDiscovery.domain),
+                    noload(SourceDiscovery.promoted_source),
+                )
+                .where(
+                    and_(
+                        SourceDiscovery.id > last_id,
+                        SourceDiscovery.is_promoted.is_not(True),
+                        # 已经被判定为不合格的行不再重复评估: 它们的质量分
+                        # 本来就只能是 NULL, 否则每轮任务都会把同一批死链
+                        # 再抓一遍。
+                        SourceDiscovery.rejection_reason.is_(None),
+                        or_(
+                            SourceDiscovery.is_validated.is_not(True),
+                            SourceDiscovery.quality_estimate.is_(None),
+                        ),
+                    )
+                )
+                .order_by(SourceDiscovery.id)
+                .limit(chunk_limit)
             )
-        )
 
-        if discovery_ids:
-            query = query.where(SourceDiscovery.id.in_(discovery_ids))
+            if discovery_ids:
+                query = query.where(SourceDiscovery.id.in_(discovery_ids))
+            if domain_id is not None:
+                query = query.where(SourceDiscovery.domain_id == domain_id)
 
-        result = await db.execute(query)
-        discoveries = result.scalars().all()
+            result = await db.execute(query)
+            discoveries = result.scalars().all()
+            if not discoveries:
+                break
 
-        if not discoveries:
+            last_id = discoveries[-1].id
+            total_seen += len(discoveries)
+
+            # Domain keyword vocabulary, used to score topical relevance.
+            # A candidate can be a perfectly good source and still be useless
+            # for this domain -- relevance is the gate that keeps the pool on
+            # topic.
+            relevant_domain_ids = {d.domain_id for d in discoveries if d.domain_id}
+            domain_keywords: dict[int, dict[str, Any] | None] = {}
+            if relevant_domain_ids:
+                domain_rows = await db.execute(
+                    select(Domain).where(Domain.id.in_(relevant_domain_ids))
+                )
+                domain_keywords = {
+                    d.id: d.keywords for d in domain_rows.scalars().all()
+                }
+
+            # 阶段零：主题体检（不花 HTTP）。
+            #
+            # 相关性只需要「候选的名字 + 描述 + URL」和「领域关键词表」,
+            # 全是库里已有的数据 —— 不需要请求对方就能算出来。
+            #
+            # 为什么先做这一步: 每个候选的质量评估要打多次 HTTP
+            # (URL 校验含重定向链,最多 6 次请求,每次 10 秒超时)。
+            # 实测 6,800 条存量候选里 **6,400 条相关性为 0** —— 它们是
+            # 新浪 SEO 农场之类的泛资讯页, 再高质量也进不了这个领域。
+            # 先体检再评估, 把 HTTP 预算集中到真正可能合格的候选上:
+            # 同样一轮从 6,800 次请求降到 ~400 次。
+            to_assess: list[SourceDiscovery] = []
+            relevance_by_id: dict[int, float] = {}
+            for discovery in discoveries:
+                relevance = score_domain_relevance(
+                    _relevance_text(discovery),
+                    domain_keywords.get(discovery.domain_id),
+                )
+                if relevance is None:
+                    # 这个领域没有关键词表 → 无法判断跑题,只能照常评估。
+                    to_assess.append(discovery)
+                    continue
+                if relevance < DOMAIN_RELEVANCE_PROMOTE_THRESHOLD:
+                    discovery.mark_rejected(
+                        f"Off-topic for domain (relevance {relevance:.3f} < "
+                        f"{DOMAIN_RELEVANCE_PROMOTE_THRESHOLD})"
+                    )
+                    off_topic += 1
+                    continue
+                relevance_by_id[discovery.id] = relevance
+                to_assess.append(discovery)
+
+            # 阶段一：并发 HTTP 校验（URL + feed），DB 写入留到阶段二串行执行。
+            # 大池子（上千条）下这是关键提速点；每个协程用独立 validator 实例，
+            # 避免共享 httpx.Client 线程不安全问题。
+            validation_sem = asyncio.Semaphore(8)
+
+            async def validate_one(
+                discovery: SourceDiscovery,
+                sem: asyncio.Semaphore = validation_sem,
+            ) -> tuple[SourceDiscovery, Any, Any] | tuple[SourceDiscovery, Exception]:
+                async with sem:
+                    uv = URLValidator()
+                    try:
+                        url_result = await uv.validate(discovery.url)
+                        feed_result = None
+                        if discovery.rss_url:
+                            cv = ContentValidator()
+                            try:
+                                feed_result = await cv.validate_feed(discovery.rss_url)
+                            finally:
+                                cv.close()
+                        return discovery, url_result, feed_result
+                    except Exception as exc:
+                        return discovery, exc
+                    finally:
+                        uv.close()
+
+            results = await asyncio.gather(
+                *(validate_one(d) for d in to_assess),
+                return_exceptions=True,
+            )
+
+            # 阶段二：串行应用校验结果到数据库（共享 session，必须串行）
+            for item in results:
+                if isinstance(item, Exception):
+                    failed += 1
+                    continue
+                if len(item) == 2:
+                    # validate_one 在 HTTP 校验抛异常时返回 (discovery, exc)
+                    discovery, url_result = item
+                    feed_result = None
+                else:
+                    discovery, url_result, feed_result = item
+                if isinstance(url_result, Exception):
+                    logger.error(
+                        f"Error validating discovery {discovery.id}: {url_result}"
+                    )
+                    failed += 1
+                    continue
+                if feed_result is None and discovery.rss_url:
+                    # 理论上不会发生：rss_url 存在时 validate_one 一定会返回 feed_result。
+                    discovery.mark_rejected("Feed validation not performed")
+                    failed += 1
+                    continue
+
+                try:
+                    if not url_result.is_valid:
+                        discovery.mark_rejected(
+                            f"URL validation failed: {url_result.reason}"
+                        )
+                        failed += 1
+                        continue
+
+                    # 质量评估：URL 校验通过后，用校验元数据计算置信度/质量分。
+                    # 置信度是后续 promote 的硬门槛（>=0.6）；创建时的基础置信度
+                    # 通常只有 0.4-0.5，若不在此处提升，永远无法晋升为新信源。
+                    from app.services.source_discovery.validators.quality_validator import (
+                        QualityValidator,
+                    )
+
+                    # 质量评估是增强项：元数据缺失/异常时跳过，不应阻断验证。
+                    if isinstance(url_result.metadata, dict):
+                        try:
+                            quality = QualityValidator().assess_from_metadata(
+                                url_result.metadata,
+                                discovery.url,
+                            )
+                            if quality.confidence is not None and quality.confidence > (
+                                discovery.confidence or 0
+                            ):
+                                discovery.confidence = quality.confidence
+                            discovery.quality_estimate = quality.overall_score
+                            discovery.authority_estimate = quality.authority_score
+                            quality_assessed += 1
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug(
+                                f"Quality assessment skipped for discovery {discovery.id}: {exc}"
+                            )
+
+                    # 主题相关性：阶段零已经算过(只有达标的候选才会走到这里)。
+                    relevance = relevance_by_id.get(discovery.id)
+                    if relevance is not None:
+                        discovery.domain_relevance = relevance
+                        if relevance >= DOMAIN_RELEVANCE_PROMOTE_THRESHOLD:
+                            relevant += 1
+
+                    # Validate RSS feed if available
+                    if discovery.rss_url:
+                        if not feed_result.is_valid:
+                            discovery.mark_rejected(
+                                f"Feed validation failed: {feed_result.error}"
+                            )
+                            failed += 1
+                            continue
+
+                        # Update metadata from feed
+                        if feed_result.feed_info:
+                            discovery.name = feed_result.feed_info.get(
+                                "title", discovery.name
+                            )
+                            discovery.description = feed_result.feed_info.get(
+                                "description", discovery.description
+                            )
+
+                    # Mark as validated
+                    discovery.is_validated = True
+                    # last_checked 列为 TIMESTAMP WITHOUT TIME ZONE，写入 naive UTC
+                    discovery.last_checked = datetime.now(UTC).replace(tzinfo=None)
+                    validated += 1
+
+                except Exception as e:
+                    logger.error(f"Error validating discovery {discovery.id}: {e}")
+                    failed += 1
+
+            # 每批提交一次：锁的持有时间被压到一批，而不是整轮。
+            await db.commit()
+
+        if total_seen == 0:
             return {
                 "success": True,
                 "validated": 0,
@@ -198,130 +464,14 @@ async def _validate_sources_async(
                 "message": "No discoveries to validate",
             }
 
-        # 阶段一：并发 HTTP 校验（URL + feed），DB 写入留到阶段二串行执行。
-        # 大池子（上千条）下这是关键提速点；每个协程用独立 validator 实例，
-        # 避免共享 httpx.Client 线程不安全问题。
-        validation_sem = asyncio.Semaphore(8)
-
-        async def validate_one(
-            discovery: SourceDiscovery,
-        ) -> tuple[SourceDiscovery, Any, Any] | tuple[SourceDiscovery, Exception]:
-            async with validation_sem:
-                uv = URLValidator()
-                try:
-                    url_result = await uv.validate(discovery.url)
-                    feed_result = None
-                    if discovery.rss_url:
-                        cv = ContentValidator()
-                        try:
-                            feed_result = await cv.validate_feed(discovery.rss_url)
-                        finally:
-                            cv.close()
-                    return discovery, url_result, feed_result
-                except Exception as exc:
-                    return discovery, exc
-                finally:
-                    uv.close()
-
-        results = await asyncio.gather(
-            *(validate_one(d) for d in discoveries),
-            return_exceptions=True,
-        )
-
-        validated = 0
-        failed = 0
-
-        # 阶段二：串行应用校验结果到数据库（共享 session，必须串行）
-        for item in results:
-            if isinstance(item, Exception):
-                failed += 1
-                continue
-            if len(item) == 2:
-                # validate_one 在 HTTP 校验抛异常时返回 (discovery, exc)
-                discovery, url_result = item
-                feed_result = None
-            else:
-                discovery, url_result, feed_result = item
-            if isinstance(url_result, Exception):
-                logger.error(
-                    f"Error validating discovery {discovery.id}: {url_result}"
-                )
-                failed += 1
-                continue
-            if feed_result is None and discovery.rss_url:
-                # 理论上不会发生：rss_url 存在时 validate_one 一定会返回 feed_result。
-                discovery.mark_rejected("Feed validation not performed")
-                failed += 1
-                continue
-
-            try:
-                if not url_result.is_valid:
-                    discovery.mark_rejected(
-                        f"URL validation failed: {url_result.reason}"
-                    )
-                    failed += 1
-                    continue
-
-                # 质量评估：URL 校验通过后，用校验元数据计算置信度/质量分。
-                # 置信度是后续 promote 的硬门槛（>=0.6）；创建时的基础置信度
-                # 通常只有 0.4-0.5，若不在此处提升，永远无法晋升为新信源。
-                from app.services.source_discovery.validators.quality_validator import (
-                    QualityValidator,
-                )
-
-                # 质量评估是增强项：元数据缺失/异常时跳过，不应阻断验证。
-                if isinstance(url_result.metadata, dict):
-                    try:
-                        quality = QualityValidator().assess_from_metadata(
-                            url_result.metadata,
-                            discovery.url,
-                        )
-                        if quality.confidence is not None and quality.confidence > (
-                            discovery.confidence or 0
-                        ):
-                            discovery.confidence = quality.confidence
-                        discovery.quality_estimate = quality.overall_score
-                        discovery.authority_estimate = quality.authority_score
-                    except Exception as exc:  # noqa: BLE001
-                        logger.debug(
-                            f"Quality assessment skipped for discovery {discovery.id}: {exc}"
-                        )
-
-                # Validate RSS feed if available
-                if discovery.rss_url:
-                    if not feed_result.is_valid:
-                        discovery.mark_rejected(
-                            f"Feed validation failed: {feed_result.error}"
-                        )
-                        failed += 1
-                        continue
-
-                    # Update metadata from feed
-                    if feed_result.feed_info:
-                        discovery.name = feed_result.feed_info.get(
-                            "title", discovery.name
-                        )
-                        discovery.description = feed_result.feed_info.get(
-                            "description", discovery.description
-                        )
-
-                # Mark as validated
-                discovery.is_validated = True
-                # last_checked 列为 TIMESTAMP WITHOUT TIME ZONE，写入 naive UTC
-                discovery.last_checked = datetime.now(UTC).replace(tzinfo=None)
-                validated += 1
-
-            except Exception as e:
-                logger.error(f"Error validating discovery {discovery.id}: {e}")
-                failed += 1
-
-        await db.commit()
-
         return {
             "success": True,
             "validated": validated,
             "failed": failed,
-            "total": len(discoveries),
+            "off_topic": off_topic,
+            "total": total_seen,
+            "quality_assessed": quality_assessed,
+            "relevant": relevant,
         }
 
 
@@ -420,6 +570,8 @@ async def _evaluate_sources_async(
 def promote_sources_task(
     min_confidence: float = 0.6,
     limit: int | None = None,
+    min_quality: float = QUALITY_PROMOTE_THRESHOLD,
+    min_relevance: float = DOMAIN_RELEVANCE_PROMOTE_THRESHOLD,
 ) -> dict[str, Any]:
     """
     Promote validated discoveries to active sources.
@@ -427,12 +579,16 @@ def promote_sources_task(
     Args:
         min_confidence: Minimum confidence threshold for promotion
         limit: Optional limit on number of promotions
+        min_quality: Minimum composite quality score
+        min_relevance: Minimum topical relevance to the domain
 
     Returns:
         Dictionary with promotion results
     """
     try:
-        return asyncio.run(_promote_sources_async(min_confidence, limit))
+        return asyncio.run(
+            _promote_sources_async(min_confidence, limit, min_quality, min_relevance)
+        )
     except Exception as e:
         logger.error(f"Error in promote_sources_task: {e}", exc_info=True)
         return {
@@ -445,6 +601,8 @@ def promote_sources_task(
 async def _promote_sources_async(
     min_confidence: float,
     limit: int | None,
+    min_quality: float = QUALITY_PROMOTE_THRESHOLD,
+    min_relevance: float = DOMAIN_RELEVANCE_PROMOTE_THRESHOLD,
 ) -> dict[str, Any]:
     """
     Async implementation of source promotion.
@@ -452,6 +610,8 @@ async def _promote_sources_async(
     Args:
         min_confidence: Minimum confidence threshold
         limit: Optional limit on promotions
+        min_quality: Minimum composite quality score
+        min_relevance: Minimum topical relevance to the domain
 
     Returns:
         Dictionary with promotion results
@@ -465,6 +625,8 @@ async def _promote_sources_async(
             promoted = await discoverer.batch_promote(
                 min_confidence=min_confidence,
                 limit=limit,
+                min_quality=min_quality,
+                min_relevance=min_relevance,
             )
 
             await db.commit()

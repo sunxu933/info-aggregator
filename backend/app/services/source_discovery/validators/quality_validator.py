@@ -47,12 +47,21 @@ class QualityValidator:
     - Impact (audience size, engagement)
     """
 
-    # Known high-quality domains (sample)
+    # Known high-quality domain suffixes (matched against the host).
+    #
+    # 2026-11-01: was a set of bare TLDs {"edu", "gov", "org"}, which only ever
+    # matched the last label of the host -- so `www.moj.gov.cn` resolved to TLD
+    # "cn" and Chinese government sites were scored as *untrusted* (-0.1).
+    # Suffix matching fixes that and covers `.gov` / `.edu` / `.org` as well.
     TRUSTED_DOMAINS = {
-        "edu",
-        "gov",
-        "org",
-        # Add more as needed
+        ".edu",
+        ".gov",
+        ".org",
+        ".gov.cn",
+        ".edu.cn",
+        ".ac.cn",
+        ".mil.cn",
+        ".org.cn",
     }
 
     # Quality indicator patterns
@@ -78,6 +87,14 @@ class QualityValidator:
         "impact": 0.3,
     }
 
+    # Nested metadata containers produced by URLValidator / ContentValidator.
+    # The scorers below only understand *flat* keys ("description", "author",
+    # "categories", "item_count", ...), so these containers have to be
+    # flattened before any signal is visible. Before 2026-11-01 they were
+    # passed through untouched, which made every real signal invisible and
+    # left confidence pinned at the 0.3 base.
+    NESTED_METADATA_KEYS = ("html_metadata", "feed_metadata")
+
     def __init__(
         self,
         strict_mode: bool = False,
@@ -89,6 +106,37 @@ class QualityValidator:
             strict_mode: If True, applies stricter quality thresholds
         """
         self._strict_mode = strict_mode
+
+    def normalize_metadata(self, metadata: dict[str, Any] | None) -> dict[str, Any]:
+        """
+        Flatten nested metadata containers into a single flat dictionary.
+
+        ``URLValidator`` returns HTTP metadata with the interesting bits
+        nested under ``html_metadata`` / ``feed_metadata``; the scorers in this
+        class only read flat keys. Without flattening, an ordinary web page
+        yielded 5-6 visible fields, confidence never rose above ~0.55, and
+        nothing could ever pass the 0.6 promotion gate.
+
+        Explicit top-level keys always win over nested ones.
+
+        Args:
+            metadata: Raw metadata dictionary (may be None or non-dict)
+
+        Returns:
+            Flattened metadata dictionary (empty dict for invalid input)
+        """
+        if not isinstance(metadata, dict):
+            return {}
+
+        flat = dict(metadata)
+        for container in self.NESTED_METADATA_KEYS:
+            nested = flat.get(container)
+            if not isinstance(nested, dict):
+                continue
+            for key, value in nested.items():
+                if value is not None and flat.get(key) is None:
+                    flat[key] = value
+        return flat
 
     def assess_from_metadata(
         self,
@@ -105,6 +153,8 @@ class QualityValidator:
         Returns:
             QualityScore with assessment results
         """
+        metadata = self.normalize_metadata(metadata)
+
         factors: dict[str, Any] = {}
         warnings: list[str] = []
 
@@ -202,14 +252,14 @@ class QualityValidator:
         score = 0.5  # Base score
         reasons: list[str] = []
 
-        # Check domain TLD
+        # Check domain suffix
         if url:
             from urllib.parse import urlparse
 
             domain = urlparse(url).netloc.lower()
-            tld = domain.split(".")[-1]
-
-            if tld in self.TRUSTED_DOMAINS:
+            # Suffix match (".gov.cn", ".edu", ...) -- a bare last-label TLD
+            # check never matched Chinese government/education sites.
+            if any(domain.endswith(suffix) for suffix in self.TRUSTED_DOMAINS):
                 score += 0.2
                 reasons.append("trusted_tld")
             else:

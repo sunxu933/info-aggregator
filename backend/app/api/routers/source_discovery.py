@@ -20,6 +20,9 @@ from app.core.task_broker import broker_delay
 from app.db.base import get_db
 from app.models.source_discovery import (
     DISCOVERY_METHODS,
+    PROMOTE_MIN_CONFIDENCE,
+    PROMOTE_MIN_QUALITY,
+    PROMOTE_MIN_RELEVANCE,
     SourceDiscovery,
 )
 from app.tasks.discovery_tasks import discover_sources_task as discover_sources_for_domain
@@ -156,6 +159,7 @@ async def list_discoveries(
                 "confidence": d.confidence,
                 "quality_estimate": d.quality_estimate,
                 "authority_estimate": d.authority_estimate,
+                "domain_relevance": d.domain_relevance,
                 "description": d.description,
                 "language": d.language,
                 "is_validated": d.is_validated,
@@ -210,6 +214,7 @@ async def get_discovery(
         "confidence": discovery.confidence,
         "quality_estimate": discovery.quality_estimate,
         "authority_estimate": discovery.authority_estimate,
+        "domain_relevance": discovery.domain_relevance,
         "description": discovery.description,
         "keywords": discovery.keywords,
         "language": discovery.language,
@@ -471,14 +476,17 @@ async def get_discovery_stats(
     )
     avg_confidence = avg_conf_result.scalar() or 0.0
 
-    # High confidence (ready for promotion)
+    # Ready for promotion -- same three gates as batch_promote, so the
+    # number shown here matches what the promoter would actually pick up.
     high_conf_result = await db.execute(
         select(func.count())
         .select_from(SourceDiscovery)
         .where(
             SourceDiscovery.domain_id == domain_id,
-            SourceDiscovery.confidence >= 0.6,
-            SourceDiscovery.is_promoted.is_not(True)
+            SourceDiscovery.confidence >= PROMOTE_MIN_CONFIDENCE,
+            SourceDiscovery.quality_estimate >= PROMOTE_MIN_QUALITY,
+            SourceDiscovery.domain_relevance >= PROMOTE_MIN_RELEVANCE,
+            SourceDiscovery.is_promoted.is_not(True),
         )
     )
     high_confidence = high_conf_result.scalar() or 0

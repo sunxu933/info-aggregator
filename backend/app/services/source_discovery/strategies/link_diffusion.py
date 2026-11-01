@@ -476,6 +476,12 @@ class LinkDiffusionStrategy:
                     continue
 
                 self._discovered_urls.add(normalized_link)
+                # 质量评估：validate_source 刚刚已经把这个页面抓下来并校验过，
+                # 顺手用同一份响应算一次质量分 —— 不额外发任何 HTTP 请求。
+                # 以前这里写死 quality_score=None, 于是每一个扩散出来的候选
+                # 都带着 0.5 的置信度诞生, 既过不了 0.6 的提升门槛, 也永远
+                # 不会被质量评估重写。
+                quality = self._assess_quality(validation, normalized_link)
                 discovery_data = {
                     "url": normalized_link,
                     "title": validation.title,
@@ -495,7 +501,9 @@ class LinkDiffusionStrategy:
                         }
                     ),
                     "status": DISCOVERY_STATUS[0],  # "pending"
-                    "quality_score": None,
+                    "quality_score": quality.get("quality_estimate"),
+                    "quality_estimate": quality.get("quality_estimate"),
+                    "confidence": quality.get("confidence"),
                 }
                 source_discoveries.append(discovery_data)
                 total_added[0] += 1
@@ -682,6 +690,52 @@ class LinkDiffusionStrategy:
             url=normalized_url,
             errors=errors,
         )
+
+    def _assess_quality(
+        self,
+        validation: ValidationResult,
+        url: str,
+    ) -> dict[str, float | None]:
+        """
+        Score a validated candidate with the shared QualityValidator.
+
+        Reuses the response that ``validate_source`` already fetched -- no
+        extra HTTP request.
+
+        Args:
+            validation: Result of ``validate_source``
+            url: Normalized candidate URL
+
+        Returns:
+            Dict with "quality_estimate", "authority_estimate" and
+            "confidence"; all None when the assessment could not run.
+        """
+        from app.services.source_discovery.validators.quality_validator import (
+            QualityValidator,
+        )
+
+        metadata = {
+            **(validation.metadata or {}),
+            "title": validation.title,
+            "description": validation.description,
+            "is_feed": validation.is_feed,
+        }
+
+        try:
+            score = QualityValidator().assess_from_metadata(metadata, url)
+        except Exception as e:  # noqa: BLE001 -- quality is an enhancement
+            logger.debug(f"Quality assessment failed for {url}: {e}")
+            return {
+                "quality_estimate": None,
+                "authority_estimate": None,
+                "confidence": None,
+            }
+
+        return {
+            "quality_estimate": score.overall_score,
+            "authority_estimate": score.authority_score,
+            "confidence": score.confidence,
+        }
 
     async def close(self) -> None:
         """Close HTTP client."""

@@ -491,6 +491,37 @@ class URLValidator:
             elif "<rdf:RDF" in content:
                 metadata["format"] = "rdf"
 
+            # Author (RSS <author> or iTunes extension)
+            author_match = re.search(
+                r"<(?:\w+:)?author>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</(?:\w+:)?author>",
+                content,
+                re.IGNORECASE | re.DOTALL,
+            )
+            if author_match:
+                metadata["author"] = author_match.group(1).strip()[:200]
+
+            # Categories
+            categories = [
+                c.strip()
+                for c in re.findall(
+                    r"<category(?:\s[^>]*)?>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</category>",
+                    content,
+                    re.IGNORECASE | re.DOTALL,
+                )
+                if c.strip()
+            ]
+            if categories:
+                metadata["categories"] = categories[:20]
+
+            # Language (xml:lang on <channel> or <feed>)
+            lang_match = re.search(
+                r"<(?:\w+:)?(?:channel|feed)[^>]*\bxml:lang=[\"']([^\"']+)[\"']",
+                content,
+                re.IGNORECASE,
+            )
+            if lang_match:
+                metadata["language"] = lang_match.group(1).strip()[:10]
+
         except Exception as e:
             logger.debug(f"Error extracting feed metadata: {e}")
 
@@ -540,6 +571,50 @@ class URLValidator:
             )
             if canonical_match:
                 metadata["canonical_url"] = canonical_match.group(2)
+
+            # Author -- the strongest "original content" signal we can get
+            # without parsing the page body.
+            author_match = re.search(
+                r'<meta\s+(?:name|property)=["\'](?:author|og:article:author|'
+                r'og:author|article:author)["\']\s+content=(["\'])([^"\']*?)\1',
+                content,
+                re.IGNORECASE,
+            )
+            if author_match:
+                metadata["author"] = author_match.group(2).strip()[:200]
+
+            # Keywords / categories -- indicates curated, topical publishing.
+            keywords_match = re.search(
+                r'<meta\s+name=["\']keywords["\']\s+content=(["\'])([^"\']*?)\1',
+                content,
+                re.IGNORECASE,
+            )
+            if keywords_match:
+                categories = [
+                    c.strip()
+                    for c in keywords_match.group(2).split(",")
+                    if c.strip()
+                ]
+                if categories:
+                    metadata["categories"] = categories[:20]
+
+            # Language -- <html lang="zh-CN">
+            lang_match = re.search(
+                r"<html[^>]*\blang=[\"']([^\"']+)[\"']",
+                content,
+                re.IGNORECASE,
+            )
+            if lang_match:
+                metadata["language"] = lang_match.group(1).strip()[:10]
+
+            # Generator -- WordPress/Drupal vs a bare static site.
+            generator_match = re.search(
+                r'<meta\s+name=["\']generator["\']\s+content=(["\'])([^"\']*?)\1',
+                content,
+                re.IGNORECASE,
+            )
+            if generator_match:
+                metadata["generator"] = generator_match.group(2).strip()[:200]
 
         except Exception as e:
             logger.debug(f"Error extracting HTML metadata: {e}")

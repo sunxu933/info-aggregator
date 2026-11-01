@@ -4,6 +4,7 @@ Main Source Discoverer orchestrates all discovery strategies.
 Coordinates multiple discovery strategies to find new information sources,
 validates discoveries, and manages promotion to active sources.
 """
+import json
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -19,6 +20,10 @@ from app.core.http_headers import browser_headers
 from app.models.domain import Domain
 from app.models.source import Source
 from app.models.source_discovery import SourceDiscovery
+from app.services.source_discovery.domain_relevance import (
+    DOMAIN_RELEVANCE_PROMOTE_THRESHOLD,
+    QUALITY_PROMOTE_THRESHOLD,
+)
 from app.services.source_discovery.strategies import (
     LinkDiffusionStrategy,
     RSSDirectoryStrategy,
@@ -27,6 +32,96 @@ from app.services.source_discovery.strategies import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_discovery_metadata(discovery_dict: dict[str, Any]) -> Any:
+    """Pull the provenance blob out of a strategy's discovery dict.
+
+    Strategies disagree on the key name: ``link_diffusion`` uses
+    ``metadata`` (it has to, because it serialises to a JSON string), while
+    ``seed`` and ``search_supplement`` use ``discovery_metadata``. The
+    translator used to read ``metadata`` only, which silently dropped the
+    query/rank provenance of every search and seed candidate.
+    """
+    for key in ("metadata", "discovery_metadata"):
+        value = discovery_dict.get(key)
+        if value is not None:
+            return value
+    return None
+
+
+def _resolve_confidence(discovery_dict: dict[str, Any]) -> float:
+    """Resolve the confidence value for a newly created discovery.
+
+    Priority: explicit ``confidence`` -> legacy ``quality_score`` -> 0.5.
+    Never returns None: ``SourceDiscovery.confidence`` is NOT NULL, and a
+    strategy that passes ``quality_score: None`` used to write NULL.
+    """
+    for key in ("confidence", "quality_score"):
+        value = discovery_dict.get(key)
+        if value is not None:
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                continue
+    return 0.5
+
+
+def _host_of(url: str | None) -> str:
+    """Normalised host of a URL ("www." stripped) for de-duplication."""
+    if not url:
+        return ""
+    host = urlparse(url).netloc.lower().split("@")[-1]
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+# Query parameters that mean "this URL just proxies to another URL":
+# redirect handlers, link shorteners, CGI endpoints. A page a human reads
+# never names its target like that.
+_PROXY_QUERY_PARAMS = (
+    "url=",
+    "target=",
+    "redirect=",
+    "redir=",
+    "goto=",
+    "qurl=",
+    "target_url=",
+    "return_url=",
+)
+
+
+def _is_proxy_endpoint(url: str | None) -> bool:
+    """True for redirect/handler endpoints that are not sources themselves."""
+    if not url:
+        return False
+    query = urlparse(url).query.lower()
+    return any(param in query for param in _PROXY_QUERY_PARAMS)
+
+
+def _source_discovery_metadata(discovery: SourceDiscovery) -> dict[str, Any]:
+    """Build the metadata blob stored on the promoted Source.
+
+    ``link_diffusion`` serialises its metadata to a JSON *string* (the
+    column used to be TEXT), while ``Source.discovery_metadata`` is declared
+    as a JSON object in the API schema. Normalising here keeps promoted
+    sources schema-valid and lets us carry the topical relevance score
+    alongside the provenance.
+    """
+    meta: Any = discovery.discovery_metadata
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except (TypeError, ValueError):
+            meta = None
+    if not isinstance(meta, dict):
+        meta = {}
+
+    meta = dict(meta)
+    meta["domain_relevance"] = discovery.domain_relevance
+    meta["quality_estimate"] = discovery.quality_estimate
+    return meta
 
 # Common RSS/Atom feed paths to probe when auto-detecting feeds.
 # Ordered by likelihood of success on typical blog/CMS platforms.
@@ -58,6 +153,11 @@ _ARTICLE_URL_PATTERNS = [
     "/c_",              # government news articles (*.gov.cn/.../c_*.htm)
     "/t20",             # government news articles
     "/p/",              # some blog platforms (medium-style /p/ post URLs)
+    "/article_",        # SEO article farms (k.sina.com.cn/article_<id>_<hash>.html)
+    "/article/",        # generic article permalinks
+    "/abs/",            # arXiv abstract pages (arxiv.org/abs/2509.00997)
+    "/thread/",         # forum threads
+    "/showforum.php",   # Discuz! forum
 ]
 
 
@@ -379,7 +479,7 @@ class SourceDiscoverer:
             fetch_strategy=discovery.fetch_strategy,
             source_type=discovery.source_type,
             discovery_method=discovery.discovery_method,
-            discovery_metadata=discovery.discovery_metadata,
+            discovery_metadata=_source_discovery_metadata(discovery),
             discovery_confidence=discovery.confidence,
             quality_score=discovery.quality_estimate,
             status="active",
@@ -399,13 +499,32 @@ class SourceDiscoverer:
         self,
         min_confidence: float = 0.6,
         limit: int | None = None,
+        min_quality: float = QUALITY_PROMOTE_THRESHOLD,
+        min_relevance: float = DOMAIN_RELEVANCE_PROMOTE_THRESHOLD,
     ) -> list[Source]:
         """
         Batch promote validated discoveries to active sources.
 
+        Three independent gates must pass:
+
+        1. ``confidence >= min_confidence`` -- the assessment itself is
+           trustworthy (enough metadata was available).
+        2. ``quality_estimate >= min_quality`` -- the site is actually good:
+           authority/originality/impact blend, not just reachable.
+        3. ``domain_relevance >= min_relevance`` -- the site is about the
+           domain it was discovered for.
+
+        Gate 3 is what stops the pool from filling up with generic news
+        sites, which is exactly how the PropTech pool got polluted. Rows
+        whose score is NULL are excluded by the comparison itself (SQL
+        NULL comparisons are never true), so candidates that were never
+        quality-assessed can never be promoted.
+
         Args:
             min_confidence: Minimum confidence threshold for promotion
             limit: Optional limit on number of promotions
+            min_quality: Minimum composite quality score
+            min_relevance: Minimum topical relevance to the domain
 
         Returns:
             List of promoted Source objects
@@ -418,6 +537,8 @@ class SourceDiscoverer:
                     SourceDiscovery.is_validated,
                     SourceDiscovery.is_promoted.is_not(True),
                     SourceDiscovery.confidence >= min_confidence,
+                    SourceDiscovery.quality_estimate >= min_quality,
+                    SourceDiscovery.domain_relevance >= min_relevance,
                     or_(
                         SourceDiscovery.rss_url.isnot(None),
                         SourceDiscovery.fetch_strategy.in_(
@@ -427,7 +548,10 @@ class SourceDiscoverer:
                     ),
                 )
             )
-            .order_by(SourceDiscovery.confidence.desc())
+            .order_by(
+                SourceDiscovery.quality_estimate.desc(),
+                SourceDiscovery.confidence.desc(),
+            )
         )
 
         if limit:
@@ -436,10 +560,30 @@ class SourceDiscoverer:
         result = await self._session.execute(query)
         discoveries = result.scalars().all()
 
+        # 同一站点只提升一次。
+        #
+        # 候选池里同一个站常常有好几条 URL(带 ?from= 参数、带子路径、
+        # 同一篇文章的不同链接),而 sources.url 是唯一键,拦不住它们 ——
+        # 实测 41 条候选里有 3 条是 platform.kimi.com、3 条是
+        # bibsonomy.org 的 API 端点。提升它们等于把同一个站收三遍。
+        known_hosts = await self._known_source_hosts()
+
         promoted: list[Source] = []
+        promoted_hosts: set[str] = set()
 
         for discovery in discoveries:
             try:
+                host = _host_of(discovery.url)
+                if host and (host in known_hosts or host in promoted_hosts):
+                    discovery.mark_rejected(
+                        f"Promotion blocked: host {host} already covered"
+                    )
+                    logger.warning(
+                        f"Blocked promotion of discovery {discovery.id}: "
+                        f"host {host} already covered"
+                    )
+                    continue
+
                 # 兜底：提升前再做一次严格格式校验，拦截任何在验证阶段
                 # 漏网的垃圾 URL（工具站/隐私页/黑名单域名等）。
                 from app.services.source_discovery.validators.url_validator import (
@@ -456,15 +600,59 @@ class SourceDiscoverer:
                     )
                     continue
 
+                # 文章页不是信源：它只会有这一篇文章, 抓多少次都不会有新内容。
+                # 这道过滤在"创建候选"时就有, 但存量候选(6,832 条)是更早创建的,
+                # 混着大量 SEO 文章页 —— 提升前必须再挡一次。
+                # 例外: 候选自带 rss_url 时, 它的 URL 就是 feed 地址 ——
+                # feed 按定义就是信源, 不看路径像不像文章。
+                if discovery.rss_url is None and self._is_article_page(discovery.url):
+                    discovery.mark_rejected(
+                        "Promotion blocked: URL is an individual article page"
+                    )
+                    logger.warning(
+                        f"Blocked promotion of discovery {discovery.id}: article page"
+                    )
+                    continue
+
+                # 跳转/代理端点不是信源: 它自己没有内容, 只是把请求转到别处。
+                if _is_proxy_endpoint(discovery.url):
+                    discovery.mark_rejected(
+                        "Promotion blocked: URL is a redirect/handler endpoint"
+                    )
+                    logger.warning(
+                        f"Blocked promotion of discovery {discovery.id}: proxy endpoint"
+                    )
+                    continue
+
                 source = await self.promote_to_source(discovery.id)
                 if source:
                     promoted.append(source)
+                    if host:
+                        promoted_hosts.add(host)
             except Exception as e:
                 logger.error(f"Failed to promote discovery {discovery.id}: {e}")
                 continue
 
         logger.info(f"Batch promoted {len(promoted)} sources")
         return promoted
+
+    async def _known_source_hosts(self) -> set[str]:
+        """Hosts that already have a Source row (any status)."""
+        result = await self._session.execute(select(Source.url))
+        hosts: set[str] = set()
+        for row in result.all():
+            # SQLAlchemy 2.0 的 Row 不是 tuple 子类, isinstance 判断会把
+            # 真实行全部漏掉 —— 只能按“可下标”取第一列。
+            try:
+                url = row[0]
+            except (TypeError, KeyError, IndexError):
+                url = row
+            if not isinstance(url, str):
+                continue
+            host = _host_of(url)
+            if host:
+                hosts.add(host)
+        return hosts
 
     async def cleanup_old_discoveries(
         self,
@@ -632,8 +820,8 @@ class SourceDiscoverer:
 
         if existing:
             # Update if new confidence is higher
-            new_confidence = discovery_dict.get("quality_score") or 0.5
-            if new_confidence > existing.confidence:
+            new_confidence = _resolve_confidence(discovery_dict)
+            if new_confidence > (existing.confidence or 0):
                 await self._update_discovery_from_dict(existing, discovery_dict, domain_id)
                 return "updated"
             return "duplicate"
@@ -699,8 +887,18 @@ class SourceDiscoverer:
 
         # URLs with very long path segments (likely article slugs, not feed paths)
         segments = [s for s in path.split("/") if s]
-        if segments and len(segments[-1]) > 60:
-            return True
+        if segments:
+            last = segments[-1]
+            # Numeric item ids are entries, not sources: news tickers
+            # (wap.cj.sina.cn/pc/7x24/5180758), item pages, archive entries.
+            if last.isdigit() and len(last) >= 3:
+                return True
+            # Slug-shaped permalinks: long enough and hyphenated, i.e.
+            # "/blog/llm-monitoring-the-key-to-successfully-running-llm".
+            if len(last) >= 25 and "-" in last:
+                return True
+            if len(last) > 60:
+                return True
 
         return False
 
@@ -826,12 +1024,17 @@ class SourceDiscoverer:
                 strategy_name,
             ),
             "discovery_source": (
-                discovery_dict.get("metadata")
-                if isinstance(discovery_dict.get("metadata"), dict)
+                _extract_discovery_metadata(discovery_dict)
+                if isinstance(_extract_discovery_metadata(discovery_dict), dict)
                 else {}
             ).get("directory"),
-            "discovery_metadata": discovery_dict.get("metadata"),
-            "confidence": discovery_dict.get("quality_score", 0.5),
+            "discovery_metadata": _extract_discovery_metadata(discovery_dict),
+            # 置信度与质量分是两个不同的量: confidence 是"这个判断有多可信",
+            # quality_estimate 是"这个源本身有多好"。以前只有 quality_score
+            # 一个键, 被直接塞进 confidence 列, 于是所有策略产出的候选都
+            # 停在 0.5, 永远够不到 0.6 的提升门槛。
+            "confidence": _resolve_confidence(discovery_dict),
+            "quality_estimate": discovery_dict.get("quality_estimate"),
             "description": discovery_dict.get("description"),
             "keywords": {"tags": discovery_dict.get("suggested_tags")} if discovery_dict.get("suggested_tags") else None,
             "language": discovery_dict.get("language"),
@@ -905,14 +1108,24 @@ class SourceDiscoverer:
         if discovery_dict.get("rss_url"):
             existing.rss_url = discovery_dict["rss_url"]
 
-        if discovery_dict.get("quality_score"):
-            existing.confidence = discovery_dict["quality_score"]
+        if discovery_dict.get("quality_score") or discovery_dict.get("quality_estimate"):
+            new_confidence = _resolve_confidence(discovery_dict)
+            if new_confidence > (existing.confidence or 0):
+                existing.confidence = new_confidence
+            if discovery_dict.get("quality_estimate") is not None:
+                existing.quality_estimate = discovery_dict["quality_estimate"]
 
         if discovery_dict.get("suggested_tags"):
             existing.keywords = {"tags": discovery_dict["suggested_tags"]}
 
         if discovery_dict.get("language"):
             existing.language = discovery_dict["language"]
+
+        new_metadata = _extract_discovery_metadata(discovery_dict)
+        if isinstance(new_metadata, dict):
+            merged = dict(existing.discovery_metadata or {})
+            merged.update(new_metadata)
+            existing.discovery_metadata = merged
 
         existing.last_checked = datetime.utcnow()
 
