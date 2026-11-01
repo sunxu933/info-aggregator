@@ -443,6 +443,22 @@ def _count_matched_groups(
     return len(matched), matched
 
 
+def _off_topic_penalty(search_text: str, semantic_config: dict | None) -> float:
+    """离题惩罚：命中任一 off_topic 组就扣 0.15，返回封顶 1.0。
+
+    两条相关���路径（余弦路径与关键词回退路径）共用这一份判定，
+    否则同一个域在"有没有 embedding"两种情形下会对"跑题"的判断不一致。
+    """
+    off_topic_groups = _semantic_groups(semantic_config, "off_topic_groups")
+    penalty = 0.0
+    for _category, keywords in off_topic_groups.items():
+        for kw in keywords:
+            if kw.lower() in search_text:
+                penalty += 0.15
+                break
+    return min(1.0, penalty)
+
+
 def _calculate_relevance(
     article: Article,
     domain_keywords: list[str],
@@ -498,7 +514,39 @@ def _calculate_relevance(
         if cosine_sim < 0.3:
             embedding_relevance = embedding_relevance * 0.6
 
-        return (embedding_relevance, confidence)
+        # ===== 语义分组信号 (2026-10-31) =====
+        #
+        # 此前语义分组只在"无 embedding"的回退路径里被读取, 而全部 6 个域与
+        # 100% 的文章都有 embedding —— 于是 S5 迁移进来的
+        # ``domains.semantic_config`` (tech_groups / news_groups /
+        # off_topic_groups) **从来没有生效过**。domain 1 的 PropTech 词表
+        # 形同虚设, domain 9 更是连词表都没有, 相关性只能靠余弦。
+        #
+        # 这里把语义信号合并进余弦路径, 并且刻意设计成**乘性**的:
+        #   语义系数 = 0.7 + 0.3 * (命中组数 / 组总数), 命中越少系数越低,
+        #   离题组额外再乘一个衰减。
+        # 用乘法而不是加法/混合, 是因为"余弦高"与"命中词表"是**与**的关系:
+        # 一篇内容既像域中心、又命中该域的语义组, 才算对题。
+        # (早期版本写成 0.7*cosine + 0.3*ratio, 结果 cosine=1.0 时命中组
+        #  反而比一个组都不命中更低 —— 语义变成了"惩罚没命中"。)
+        title_lower = article.title.lower() if article.title else ""
+        excerpt_lower = (article.excerpt or "").lower()
+        search_text = title_lower + " " + excerpt_lower
+
+        tech_groups = _semantic_groups(semantic_config, "tech_groups")
+        tech_matches, _matched = _count_matched_groups(tech_groups, search_text)
+
+        semantic_factor = 1.0
+        if tech_groups:
+            semantic_factor = 0.7 + 0.3 * (tech_matches / len(tech_groups))
+
+        off_topic = _off_topic_penalty(search_text, semantic_config)
+        if off_topic:
+            semantic_factor *= max(0.0, 1.0 - off_topic * 0.25)
+
+        embedding_relevance = embedding_relevance * semantic_factor
+
+        return (max(0.0, min(1.0, embedding_relevance)), confidence)
 
     # ===== 回退策略：无 embedding 时使用关键词+语义分组 =====
     if domain_keywords_with_weights is None:
@@ -526,7 +574,6 @@ def _calculate_relevance(
     # 并且被套用到所有领域 —— AI 新闻领域也被拿 "智慧建筑"/"BIM" 去打分)
     tech_groups = _semantic_groups(semantic_config, "tech_groups")
     news_groups = _semantic_groups(semantic_config, "news_groups")
-    off_topic_groups = _semantic_groups(semantic_config, "off_topic_groups")
 
     search_text = title_lower + " " + excerpt_lower
 
@@ -544,13 +591,8 @@ def _calculate_relevance(
     else:
         semantic_score = tech_score
 
-    # 离题惩罚
-    off_topic_penalty = 0.0
-    for category, keywords in off_topic_groups.items():
-        for kw in keywords:
-            if kw.lower() in search_text:
-                off_topic_penalty += 0.15
-                break
+    # 离题惩罚（与余弦路径共用同一份判定）
+    off_topic_penalty = _off_topic_penalty(search_text, semantic_config)
 
     if semantic_score < 0:
         final_score = keyword_score * 0.3 + semantic_score + max(0, 1.0 - off_topic_penalty) * 0.1
@@ -1544,6 +1586,25 @@ def daily_scoring_workflow(domain_id: int, date: str | None = None) -> dict[str,
         }
 
 
+def _mark_daily_workflow_started() -> None:
+    """记录"今天的每日流水线已经启动" (供 beat 重启后判断是否需要补跑)。"""
+    try:
+        from app.db.redis import get_redis
+        from app.tasks.celery_app import DAILY_WORKFLOW_MARKER_KEY
+
+        async def _set() -> None:
+            redis = await get_redis()
+            await redis.set(
+                DAILY_WORKFLOW_MARKER_KEY,
+                datetime.now(UTC).strftime("%Y-%m-%d"),
+                ex=72 * 3600,
+            )
+
+        asyncio.run(_set())
+    except Exception as exc:  # noqa: BLE001 - 标记失败不应阻断工作流
+        logger.warning(f"Could not mark the daily workflow as started: {exc}")
+
+
 @celery_app.task(name="app.tasks.scoring_tasks.batch_daily_workflow")
 def batch_daily_workflow(date: str | None = None) -> dict[str, Any]:
     """
@@ -1556,6 +1617,9 @@ def batch_daily_workflow(date: str | None = None) -> dict[str, Any]:
         批量执行结果字典
     """
     try:
+        # 记下"今天的每日流水线已经启动", 供 beat 重启后的补跑逻辑判断
+        # (见 celery_app.py 的 _catch_up_missed_daily_workflow)。
+        _mark_daily_workflow_started()
         # 处理 eager 模式（task_always_eager=True）下已有事件循环的情况
         try:
             loop = asyncio.get_running_loop()

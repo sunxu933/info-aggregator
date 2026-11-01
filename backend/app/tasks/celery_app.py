@@ -66,6 +66,14 @@ def _safe_asyncio_run(coro, *args, **kwargs):
 
 _asyncio.run = _safe_asyncio_run
 
+# Redis key holding the UTC date on which the daily scoring workflow was
+# started. Celery beat does NOT replay tasks it missed, so after a machine
+# sleep or a crash every scheduled task in that window is lost for good.
+# The beat reads this marker on startup and re-issues the daily workflow once
+# if today has not run yet.
+DAILY_WORKFLOW_MARKER_KEY = "scoring:daily_workflow:last_date"
+
+
 # Create Celery application
 celery_app = Celery(
     "info_aggregator",
@@ -251,3 +259,74 @@ if settings.celery_beat_schedule_enabled:
             "options": {"queue": "default", "kwargs": {"keep_days": 7}},
         },
     }
+
+
+async def _catch_up_if_needed(app, redis) -> bool:
+    """核心补跑逻辑: 今天没跑过就补发一次每日工作流。
+
+    Returns True when the workflow was re-issued.
+    """
+    from datetime import UTC, datetime
+
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    last = await redis.get(DAILY_WORKFLOW_MARKER_KEY)
+    if last == today:
+        return False
+    app.send_task("app.tasks.scoring_tasks.batch_daily_workflow")
+    await redis.set(DAILY_WORKFLOW_MARKER_KEY, today, ex=72 * 3600)
+    return True
+
+
+def _catch_up_missed_daily_workflow() -> None:
+    """beat 启动后补跑当日的每日评分流水线。
+
+    Celery beat **不补跑**它错过的任务。实测 2026-10-31 22:05 → 11-01 09:09
+    这 11 小时里 beat 停了(机器睡眠), 期间丢掉了 5 次 stage2、1 次 Top20
+    生成、1 次每日工作流 —— Top20 因此停在 10-31, 当天的 LLM 配额一次都
+    没被用掉。
+
+    补跑一次每日工作流就够: stage1/stage2/aggregate 都是按当前状态幂等的
+    ("取目标日还没精排的前 N 篇"), 不需要把错过的每一次 tick 都重放。
+    LLM 日预算也会兜住重复触发, 不会超支。
+
+    用 Redis 里的日期标记去重: 今天已经跑过就不再补跑(否则一天内多次
+    重启 beat 会反复触发)。
+    """
+    import asyncio
+    import threading
+    import time
+
+    app = celery_app
+
+    def _worker() -> None:
+        # 等 worker 就绪再发, 避免 beat 先于 worker 起来时消息落空
+        time.sleep(120)
+        try:
+            async def _run() -> bool:
+                from app.db.redis import get_redis
+
+                redis = await get_redis()
+                return await _catch_up_if_needed(app, redis)
+
+            sent = asyncio.run(_run())
+            if sent:
+                logger.info(
+                    "beat restarted and today's daily scoring workflow had not run — "
+                    "re-issued it to cover the missed window"
+                )
+        except Exception as exc:  # noqa: BLE001 - never block beat startup
+            logger.warning(f"Could not catch up the missed daily workflow: {exc}")
+
+    threading.Thread(
+        target=_worker, daemon=True, name="daily-workflow-catchup"
+    ).start()
+
+
+try:
+    from celery.signals import beat_init
+
+    @beat_init.connect
+    def _on_beat_init(sender=None, **kwargs):  # pragma: no cover - signal handler
+        _catch_up_missed_daily_workflow()
+except ImportError:  # pragma: no cover - celery always provides it
+    pass

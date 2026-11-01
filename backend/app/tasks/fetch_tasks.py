@@ -172,6 +172,42 @@ def _crawlable_filter():
 # 未完成任务的存活上限：pending/running 超过此时长仍未推进即视为僵尸行。
 STALE_TASK_AFTER = timedelta(hours=2)
 
+# 作废标记的存活时间：回收锚点后, 队列里那条旧消息可能还要等一会儿才被
+# 消费, 标记必须活得比它久。10 分钟足够覆盖 worker 的取用延迟。
+STALE_MARK_TTL = 600
+
+
+def _stale_mark_key(source_id: int) -> str:
+    return f"fetch:stale:{source_id}"
+
+
+async def _mark_stale_fetches(source_ids: list[int]) -> None:
+    """给被回收锚点的信源打作废标记, 让队列里的旧消息变成 no-op。"""
+    if not source_ids:
+        return
+    try:
+        from app.db.redis import get_redis
+
+        redis = await get_redis()
+        for source_id in source_ids:
+            await redis.set(_stale_mark_key(source_id), "1", ex=STALE_MARK_TTL)
+    except Exception as exc:  # noqa: BLE001 - 标记失败不应阻断回收
+        logger.warning(f"Could not mark stale fetches in Redis: {exc}")
+
+
+async def _is_stale_fetch(source_id: int) -> bool:
+    """这条消息对应的锚点是否已被回收(是的话直接跳过)。"""
+    try:
+        from app.db.redis import get_redis
+
+        redis = await get_redis()
+        if await redis.exists(_stale_mark_key(source_id)):
+            await redis.delete(_stale_mark_key(source_id))
+            return True
+    except Exception as exc:  # noqa: BLE001 - Redis 不可用时照常执行
+        logger.debug(f"Could not read the stale-fetch marker: {exc}")
+    return False
+
 
 async def _reap_stale_fetch_tasks(db: AsyncSession) -> int:
     """把超时未推进的 pending/running 任务标记为 failed，返回回收条数。"""
@@ -191,6 +227,9 @@ async def _reap_stale_fetch_tasks(db: AsyncSession) -> int:
         )
     if rows:
         await db.flush()
+        # 队列里那条旧消息还在 —— 打上作废标记, 让它被消费时直接跳过,
+        # 否则同一个信源会被抓两遍 (锚点已回收 -> 重新入队 -> 队列里两份)。
+        await _mark_stale_fetches([r.source_id for r in rows if r.source_id])
     return len(rows)
 
 
@@ -331,6 +370,26 @@ async def _fetch_source_async(source_id: int) -> dict[str, Any]:
     Returns:
         Dictionary with fetch results
     """
+    # 作废检查 -----------------------------------------------------------
+    # 锚点行超过 STALE_TASK_AFTER 会被调度器回收成 failed, 于是该信源重新
+    # 变成候选并被再次入队 —— 但队列里那条旧消息还在。两次执行就会抓两遍。
+    #
+    # 回收时打上的标记让旧消息变成 no-op, 而新锚点/新消息照常执行。
+    # (实测: 队列深度 1,978 而 active 信源只有 401 —— 约 80% 的队列是重复。)
+    if await _is_stale_fetch(source_id):
+        logger.info(
+            f"Skipping stale fetch message for source {source_id} "
+            "(its anchor row was reaped; a fresh message is already queued)"
+        )
+        return {
+            "success": True,
+            "source_id": source_id,
+            "skipped": "stale_anchor",
+            "articles_found": 0,
+            "articles_added": 0,
+            "articles_skipped": 0,
+        }
+
     if USE_LEGACY_FETCHER:
         logger.warning(
             "USE_LEGACY_FETCHER=true, 回退到 task 内置 fallback 链路 "

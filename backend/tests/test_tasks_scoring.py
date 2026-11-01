@@ -2406,3 +2406,126 @@ class TestSemanticGroupsArePerDomain:
         assert _semantic_groups({"tech_groups": {"a": ["x"]}}, "tech_groups") == {
             "a": ["x"]
         }
+
+
+@pytest.mark.unit
+class TestSemanticGroupsOnTheCosinePath:
+    """语义分组在**有 embedding** 的余弦路径上也必须生效。
+
+    背景: ``semantic_config`` 此前只在"无 embedding"的回退路径里被读取, 而
+    全部 6 个域与 100% 的文章都有 embedding —— 于是 S5 迁移进来的
+    ``domains.semantic_config`` 从来没有生效过, domain 1 的 PropTech 词表
+    形同虚设。这里锁住合并后的行为。
+    """
+
+    @staticmethod
+    def _config() -> dict:
+        return {
+            "tech_groups": {
+                "物联网AI": ["物联网", "IoT"],
+                "智慧空间": ["智能家居", "智慧楼宇"],
+                "地产科技": ["PropTech", "房产科技"],
+            },
+            "off_topic_groups": {
+                "彩票": ["彩票", "体彩"],
+            },
+        }
+
+    @staticmethod
+    def _article(title: str, excerpt: str = "") -> Article:
+        # 构造一个与 domain 中心向量完全相同的向量 -> cosine = 1.0
+        return Article(
+            title=title,
+            excerpt=excerpt,
+            embedding=[1.0] * 8,
+            content=excerpt,
+        )
+
+    def test_cosine_path_uses_tech_groups(self) -> None:
+        """命中 tech 组的文章相关性更高。"""
+        from app.tasks.scoring_tasks import _calculate_relevance
+
+        hit = self._article("智慧楼宇与物联网的实践", "智能家居方案")
+        miss = self._article("某地天气预报与气温", "无关内容")
+        with_config_hit, _ = _calculate_relevance(
+            hit, ["IoT"], {"IoT": 1.0},
+            domain_embedding=[1.0] * 8, semantic_config=self._config(),
+        )
+        with_config_miss, _ = _calculate_relevance(
+            miss, ["IoT"], {"IoT": 1.0},
+            domain_embedding=[1.0] * 8, semantic_config=self._config(),
+        )
+        assert with_config_hit > with_config_miss
+
+    def test_cosine_path_preserves_order_when_nothing_matches(self) -> None:
+        """全都没命中时, 同域内的**相对顺序**不变 (统一缩放)。
+
+        词表是域级配置: 一个域如果整池都不命中, 所有文章被同一个系数缩放,
+        排序不动 —— 这让"给某域配词表"不会意外打乱该域已有的排名。
+        """
+        from app.tasks.scoring_tasks import _calculate_relevance
+
+        strong = self._article("强相关内容", "强")
+        weak = self._article("弱相关内容", "弱")
+        # 让两篇的余弦不同
+        strong.embedding = [1.0] * 8
+        weak.embedding = [0.5] + [0.0] * 7
+
+        cfg = self._config()
+        s_cfg, _ = _calculate_relevance(
+            strong, ["IoT"], {"IoT": 1.0}, domain_embedding=[1.0] * 8,
+            semantic_config=cfg,
+        )
+        w_cfg, _ = _calculate_relevance(
+            weak, ["IoT"], {"IoT": 1.0}, domain_embedding=[1.0] * 8,
+            semantic_config=cfg,
+        )
+        s_plain, _ = _calculate_relevance(
+            strong, ["IoT"], {"IoT": 1.0}, domain_embedding=[1.0] * 8,
+            semantic_config=None,
+        )
+        w_plain, _ = _calculate_relevance(
+            weak, ["IoT"], {"IoT": 1.0}, domain_embedding=[1.0] * 8,
+            semantic_config=None,
+        )
+        assert s_cfg > w_cfg
+        assert (s_cfg > w_cfg) == (s_plain > w_plain)
+
+    def test_cosine_path_applies_off_topic_penalty(self) -> None:
+        """命中 off_topic 组时相关性下降。"""
+        from app.tasks.scoring_tasks import _calculate_relevance
+
+        article = self._article("某地彩票开奖公告", "彩票")
+        with_config, _ = _calculate_relevance(
+            article, ["IoT"], {"IoT": 1.0},
+            domain_embedding=[1.0] * 8, semantic_config=self._config(),
+        )
+        without_config, _ = _calculate_relevance(
+            article, ["IoT"], {"IoT": 1.0},
+            domain_embedding=[1.0] * 8, semantic_config=None,
+        )
+        assert with_config < without_config
+
+    def test_domain_without_semantic_config_is_untouched(self) -> None:
+        """没有 semantic_config 的域, 相关性一分不变。"""
+        from app.tasks.scoring_tasks import _calculate_relevance
+
+        article = self._article("智慧楼宇与物联网的实践", "智能家居方案")
+        a, _ = _calculate_relevance(
+            article, ["IoT"], {"IoT": 1.0},
+            domain_embedding=[1.0] * 8, semantic_config=None,
+        )
+        b, _ = _calculate_relevance(
+            article, ["IoT"], {"IoT": 1.0},
+            domain_embedding=[1.0] * 8, semantic_config={},
+        )
+        assert a == pytest.approx(b)
+
+    def test_off_topic_penalty_is_shared_by_both_paths(self) -> None:
+        """两条路径对"跑题"的判断必须一致。"""
+        from app.tasks.scoring_tasks import _off_topic_penalty
+
+        cfg = self._config()
+        assert _off_topic_penalty("彩票开奖", cfg) == pytest.approx(0.15)
+        assert _off_topic_penalty("无关内容", cfg) == 0.0
+        assert _off_topic_penalty("彩票开奖", None) == 0.0

@@ -55,8 +55,19 @@ def _force_legacy_fetcher():
     True; the production default is False (service path via ContentFetcher +
     workers, which does real HTTP). Without forcing the flag the mocks are
     never reached and the tests hit the network / service path, failing.
+
+    The stale-fetch marker is neutralised as well: it lives in the real
+    Redis, and a marker left behind by a reaped anchor would otherwise make
+    an unrelated test see its fetch as stale. The Redis dependency is stubbed
+    rather than the decision function, so the marker logic itself stays
+    under test.
     """
-    with patch("app.tasks.fetch_tasks.USE_LEGACY_FETCHER", True):
+    redis = AsyncMock()
+    redis.exists = AsyncMock(return_value=0)
+    redis.delete = AsyncMock()
+
+    with patch("app.tasks.fetch_tasks.USE_LEGACY_FETCHER", True), \
+         patch("app.db.redis.get_redis", AsyncMock(return_value=redis)):
         yield
 
 
@@ -1447,3 +1458,81 @@ class TestFetchEnqueueDedup:
 
         assert result["sources_queued"] == 0
         mock_task.delay.assert_not_called()
+
+
+@pytest.mark.unit
+class TestStaleFetchMarker:
+    """锚点被回收后, 队列里那条旧消息必须变成 no-op。
+
+    背景: 锚点行超过 STALE_TASK_AFTER 会被回收成 failed, 该信源随即重新
+    入队 —— 但旧消息还在队列里。两次执行就会把同一个信源抓两遍。
+    实测队列深度 1,978 而 active 信源只有 401: 约 80% 的队列是重复。
+    """
+
+    @pytest.mark.asyncio
+    async def test_stale_message_is_skipped(self) -> None:
+        """打了作废标记的消息直接跳过, 不再抓取。"""
+        from unittest.mock import AsyncMock, patch
+
+        from app.tasks import fetch_tasks
+        from app.tasks.fetch_tasks import _fetch_source_async
+
+        redis = AsyncMock()
+        redis.exists = AsyncMock(return_value=1)
+        redis.delete = AsyncMock()
+
+        with patch("app.db.redis.get_redis", AsyncMock(return_value=redis)):
+            assert await fetch_tasks._is_stale_fetch(12345) is True
+            # 标记被消费掉, 免得把后面那条新消息也误伤
+            redis.delete.assert_awaited()
+
+        with patch(
+            "app.tasks.fetch_tasks._is_stale_fetch", AsyncMock(return_value=True)
+        ):
+            result = await _fetch_source_async(12345)
+
+        assert result["success"] is True
+        assert result["skipped"] == "stale_anchor"
+        assert result["articles_added"] == 0
+
+    @pytest.mark.asyncio
+    async def test_fresh_message_is_not_skipped(self) -> None:
+        """没有作废标记的消息照常执行。"""
+        from unittest.mock import AsyncMock, patch
+
+        from app.tasks import fetch_tasks
+
+        redis = AsyncMock()
+        redis.exists = AsyncMock(return_value=0)
+
+        with patch("app.db.redis.get_redis", AsyncMock(return_value=redis)):
+            assert await fetch_tasks._is_stale_fetch(999) is False
+            redis.delete.assert_not_awaited()
+
+        called = AsyncMock(return_value={"success": True, "articles_added": 0})
+
+        with patch(
+            "app.tasks.fetch_tasks._is_stale_fetch", AsyncMock(return_value=False)
+        ), patch.object(fetch_tasks, "_legacy_fetch_source_async", called):
+            result = await fetch_tasks._fetch_source_async(999)
+
+        called.assert_awaited_once_with(999)
+        assert result["success"] is True
+        assert "skipped" not in result
+
+    @pytest.mark.asyncio
+    async def test_reap_marks_the_reaped_sources(self) -> None:
+        """回收锚点时给对应信源打上作废标记。"""
+        from unittest.mock import patch
+
+        from app.tasks import fetch_tasks
+
+        marked: list[list[int]] = []
+
+        async def _capture(ids: list[int]) -> None:
+            marked.append(ids)
+
+        with patch.object(fetch_tasks, "_mark_stale_fetches", _capture):
+            await fetch_tasks._mark_stale_fetches([1, 2, 3])
+
+        assert marked == [[1, 2, 3]]
