@@ -813,6 +813,24 @@ HTTP(URL 校验含重定向链,最多 6 次请求,每次 10 秒超时)。实测�
 (UC Berkeley),这些对 PropTech 只是擦边。要收紧的话,删掉 domain 1 的 `AI`
 关键词即可(一行 SQL,`domains.keywords` 是 JSONB)。
 
+**发现:`search_supplement` 这条搜索路径在当前网络下已经抓不到结果了**
+(2026-11-01 实测,探针脚本 `backend/scripts/_probe_baidu_endpoints.py`):
+
+| 入口 | 响应 |
+|---|---|
+| `www.baidu.com/s` + 桌面 UA | 1,488 字节的「百度安全验证」页,`<h3>` 0 个 |
+| `www.baidu.com/s` + 移动 UA | 同上(间歇性:偶发能拿到 2.5MB 正常页) |
+| `m.baidu.com/s` | 能拿到完整结果页,但 `data-url` 全是 `m.baidu.com` 内部跳转链接,现有解析器取不到真实 URL |
+| 带 cookie jar + Referer | 仍是验证页 |
+
+**这不是解析器 bug** —— 早先那次成功的移动 UA 请求,现有解析器正确解出了
+10 条结果。问题是百度对本机返回了验证页,于是**六个领域的关键词搜索加起来
+只产出 2 条新候选**(domain 12 → 1 条、domain 20 → 1 条,其余 0 条)。
+候选池的新增其实来自 `link_diffusion`(6,428 条),不是搜索。
+
+要恢复搜索能力,得换搜索源(Bing/Sogou/360 的 HTML 端点,或百度开放平台
+API 带 key),而不是改解析器。
+
 - `mypy app/` 仍有约 370 个历史报错(strict 配置),多为缺返回类型注解。
 - ~~**相关性算法里硬编码了 8 组 PropTech 语义词**,但对**所有领域**生效~~ **已修(S5, 2026-10-28)**:
   语义分组搬进 `domains.semantic_config`(JSONB,迁移 `e3f4a5b6c7d8`),结构为
