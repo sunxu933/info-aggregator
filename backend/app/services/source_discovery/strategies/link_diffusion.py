@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.http_headers import browser_headers
 from app.models.source import Source
 from app.models.source_discovery import DISCOVERY_METHODS, DISCOVERY_STATUS, SourceDiscovery
+from app.models.source_link import SourceLink
 from app.services.source_discovery.strategies.search_supplement import (
     URL_BLACKLIST_HOSTS,
     URL_BLACKLIST_PATTERNS,
@@ -106,6 +107,9 @@ class LinkDiffusionStrategy:
     ]
 
     # Domains to exclude (social media, trackers, etc.)
+    # 2026-10-31: 补上中国的社交分享平台 —— 页面上的"分享到微博/QQ/微信"
+    # 按钮的 href 指向的是分享服务而不是内容源, 之前漏网后被当成候选信源
+    # 大量收进来 (domain 1 的候选池里一度全是这类)。
     EXCLUDED_DOMAINS = {
         "twitter.com",
         "x.com",
@@ -115,6 +119,15 @@ class LinkDiffusionStrategy:
         "youtube.com",
         "tiktok.com",
         "reddit.com",
+        "weibo.com",
+        "weibo.cn",
+        "qzone.qq.com",
+        "connect.qq.com",
+        "weixin.qq.com",
+        "tieba.baidu.com",
+        "douban.com",
+        "renren.com",
+        "jyshare.com",
         "tracking.",
         "analytics.",
         "doubleclick.net",
@@ -171,6 +184,11 @@ class LinkDiffusionStrategy:
         self._discovered_urls: set[str] = set()
         self._processed_urls: set[str] = set()
         self._db_lock = asyncio.Lock()
+        # 归一化 URL -> source id, 用于把出站链接解析成"指向哪个已知信源"。
+        # 由 _load_source_id_map() 填充。
+        self._source_id_by_url: dict[str, int] = {}
+        # 域名 -> source id(仅在该域名只对应一个已知信源时保留)
+        self._source_id_by_domain: dict[str, int] = {}
 
         # Configure HTTP client with browser-like headers
         headers = browser_headers()
@@ -227,6 +245,9 @@ class LinkDiffusionStrategy:
             sources = await self._get_active_sources()
             source_urls = [s.url for s in sources]
 
+        # 加载 归一化URL -> source id 映射(记录信源关系时需要)
+        await self._load_source_id_map()
+
         sem = asyncio.Semaphore(self.SOURCE_CONCURRENCY)
         # 全局已新增发现计数（在 _db_lock 保护下更新），用于并发下近似执行 limit。
         total_added: list[int] = [0]
@@ -258,6 +279,126 @@ class LinkDiffusionStrategy:
             f"{len(discoveries)} new discoveries"
         )
         return discoveries
+
+    async def _load_source_id_map(self) -> None:
+        """加载 归一化URL -> source id 映射。
+
+        用来把页面出站链接解析成"它指向哪个已知信源" —— 这正是
+        ``source_links.target_source_id`` 的语义, 也是引用图
+        (``link_analyzer.build_graph``) 与影响力分
+        (``influence_evaluator``) 的唯一数据来源。
+
+        两级匹配:
+        1. 完整归一化 URL 精确匹配;
+        2. 域名级回退 —— 信源主页是 ``https://www.nature.com/`` 而页面里的
+           出站链接是 ``https://www.nature.com/articles/xxx``, 精确匹配不上,
+           但它们属于同一个信源。域名下有多个信源时不猜(丢弃)。
+
+        加载失败不影响主流程(发现候选信源照常进行), 只是关系记录会退化为
+        "只记 target_url, 不解析 target_source_id"。
+        """
+        try:
+            rows = (
+                await self._session.execute(select(Source.id, Source.url))
+            ).all()
+            by_url: dict[str, int] = {}
+            by_domain: dict[str, int] = {}
+            ambiguous: set[str] = set()
+            for source_id, url in rows:
+                if not url:
+                    continue
+                normalized = self._normalize_url(url)
+                by_url[normalized] = source_id
+                domain = urlparse(normalized).netloc
+                if domain in by_domain and by_domain[domain] != source_id:
+                    ambiguous.add(domain)
+                else:
+                    by_domain[domain] = source_id
+            for domain in ambiguous:
+                by_domain.pop(domain, None)
+            self._source_id_by_url = by_url
+            self._source_id_by_domain = by_domain
+        except Exception as e:
+            logger.warning(f"Could not load the source id map: {e}")
+            self._source_id_by_url = {}
+            self._source_id_by_domain = {}
+
+    def _resolve_target_source_id(self, target_url: str) -> int | None:
+        """把一个出站 URL 解析成它指向的已知信源 id。
+
+        先按完整归一化 URL 精确匹配, 再按域名回退(信源主页是
+        ``https://www.nature.com/`` 而出站链接是
+        ``https://www.nature.com/articles/xxx`` 时属于同一个信源)。
+        """
+        exact = self._source_id_by_url.get(target_url)
+        if exact is not None:
+            return exact
+        return self._source_id_by_domain.get(urlparse(target_url).netloc)
+
+    async def _record_source_links(
+        self, source_url: str, validated: list[tuple[Any, Any]]
+    ) -> int:
+        """把出站链接记成信源关系 (source_links)。
+
+        这张表此前**只有读方、没有写方**: link_analyzer(9 个分析方法)、
+        influence_evaluator(影响力分)、source_service 都在读它, 但全项目没有
+        任何地方插入过 —— 所以表恒空, 影响力分恒为 0, authority_score 永远
+        缺"被引用"这一维。
+
+        link_diffusion 本来就在提取页面出站链接, 顺手把它们记成关系即可,
+        **零额外 HTTP 请求**。
+
+        Returns:
+            写入条数
+        """
+        if not validated:
+            return 0
+        normalized_source = self._normalize_url(source_url)
+        source_id = self._source_id_by_url.get(normalized_source)
+        if source_id is None:
+            # 源本身不在 sources 表里(例如刚被发现的候选) —— 无从记起
+            return 0
+
+        source_domain = urlparse(normalized_source).netloc
+        written = 0
+        async with self._db_lock:
+            for link, validation in validated:
+                target_url = self._normalize_url(link.url)
+                if target_url == normalized_source:
+                    continue
+                target_source_id = self._resolve_target_source_id(target_url)
+                existing = (
+                    await self._session.execute(
+                        select(SourceLink.id)
+                        .where(
+                            SourceLink.source_id == source_id,
+                            SourceLink.target_url == target_url,
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    continue
+                self._session.add(
+                    SourceLink(
+                        source_id=source_id,
+                        target_source_id=target_source_id,
+                        target_url=target_url,
+                        link_type="content",
+                        link_text=(link.anchor_text or "")[:500] or None,
+                        context=(link.link_context or "")[:500] or None,
+                        is_internal=(
+                            target_source_id is None
+                            and urlparse(target_url).netloc == source_domain
+                        ),
+                        # 正文锚文本 —— 可信度高于导航链接, 但低于显式引用
+                        confidence=0.6,
+                    )
+                )
+                written += 1
+            if written:
+                await self._session.flush()
+        return written
 
     async def _process_source(
         self,
@@ -304,6 +445,16 @@ class LinkDiffusionStrategy:
                 link, validation = result
                 if validation.is_valid:
                     validated.append((link, validation))
+
+        # 记录信源之间的链接关系 (source_links) —— 见 _record_source_links 的说明。
+        # 与"发现候选信源"是同一批链接, 但语义不同: 一条是"这个页面链接到了
+        # 那里"(关系), 一条是"那里可能是个值得收录的信源"(候选)。
+        try:
+            link_count = await self._record_source_links(source_url, validated)
+            if link_count:
+                logger.info(f"Recorded {link_count} source links from {source_url}")
+        except Exception as e:
+            logger.warning(f"Could not record source links for {source_url}: {e}")
 
         # 去重 + 数据库检查 + 生成发现记录：共享状态串行化
         source_discoveries: list[dict[str, Any]] = []

@@ -4,7 +4,7 @@ Tests for Link Diffusion Strategy.
 Covers link extraction, source validation, URL normalization,
 deduplication, and discovery workflow.
 """
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
@@ -1001,3 +1001,197 @@ class TestLinkDiffusionCoverageGaps:
         result = await strategy._get_active_sources()
         assert len(result) == 1
         assert result[0].url == "https://active.com"
+
+
+class TestSourceLinkRecording:
+    """出站链接必须记进 source_links。
+
+    这张表此前**只有读方、没有写方**: link_analyzer(9 个分析方法)、
+    influence_evaluator(影响力分)、source_service 都在读它, 但全项目没有
+    任何地方插入过 —— 所以表恒空, 影响力分恒为 0, authority_score 永远
+    缺"被引用"这一维。这里锁住接线后的写入行为。
+    """
+
+    async def test_records_link_between_two_known_sources(
+        self, strategy, mock_session
+    ) -> None:
+        """两端都是已知信源时, target_source_id 被正确解析。"""
+        strategy._source_id_by_url = {
+            "https://a.example.com": 1,
+            "https://b.example.com": 2,
+        }
+        strategy._source_id_by_domain = {
+            "a.example.com": 1,
+            "b.example.com": 2,
+        }
+        link = ExtractedLink(
+            url="https://b.example.com/post",
+            source_url="https://a.example.com",
+            anchor_text="B 的文章",
+            link_context="正文里提到",
+        )
+        validation = ValidationResult(is_valid=True, url="https://b.example.com/post")
+
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = None
+        mock_session.execute = AsyncMock(return_value=mock_result)
+        mock_session.add = Mock()
+        mock_session.flush = AsyncMock()
+
+        written = await strategy._record_source_links(
+            "https://a.example.com", [(link, validation)]
+        )
+
+        assert written == 1
+        mock_session.add.assert_called_once()
+        row = mock_session.add.call_args.args[0]
+        assert row.source_id == 1
+        assert row.target_source_id == 2
+        assert row.target_url == "https://b.example.com/post"
+        assert row.link_text == "B 的文章"
+        assert row.context == "正文里提到"
+        assert row.confidence >= 0.5
+
+    async def test_unknown_target_still_recorded(
+        self, strategy, mock_session
+    ) -> None:
+        """目标不是已知信源时也记录(只留 target_url), 但不算内部链接。"""
+        strategy._source_id_by_url = {"https://a.example.com": 1}
+        strategy._source_id_by_domain = {"a.example.com": 1}
+        link = ExtractedLink(
+            url="https://unknown.example.org/x",
+            source_url="https://a.example.com",
+            anchor_text="外链",
+        )
+        validation = ValidationResult(is_valid=True, url="https://unknown.example.org/x")
+
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = None
+        mock_session.execute = AsyncMock(return_value=mock_result)
+        mock_session.add = Mock()
+        mock_session.flush = AsyncMock()
+
+        written = await strategy._record_source_links(
+            "https://a.example.com", [(link, validation)]
+        )
+
+        assert written == 1
+        row = mock_session.add.call_args.args[0]
+        assert row.target_source_id is None
+        assert row.is_internal is False
+
+    async def test_duplicate_link_is_not_written_twice(
+        self, strategy, mock_session
+    ) -> None:
+        """同一对 (source, target) 不重复写。"""
+        strategy._source_id_by_url = {
+            "https://a.example.com": 1,
+            "https://b.example.com": 2,
+        }
+        strategy._source_id_by_domain = {
+            "a.example.com": 1,
+            "b.example.com": 2,
+        }
+        link = ExtractedLink(
+            url="https://b.example.com/post", source_url="https://a.example.com"
+        )
+        validation = ValidationResult(is_valid=True, url="https://b.example.com/post")
+
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = 42  # 已存在
+        mock_session.execute = AsyncMock(return_value=mock_result)
+        mock_session.add = Mock()
+        mock_session.flush = AsyncMock()
+
+        written = await strategy._record_source_links(
+            "https://a.example.com", [(link, validation)]
+        )
+
+        assert written == 0
+        mock_session.add.assert_not_called()
+
+    async def test_unknown_source_is_skipped(self, strategy, mock_session) -> None:
+        """源本身不在 sources 表里时无从记起, 直接跳过。"""
+        strategy._source_id_by_url = {}
+        link = ExtractedLink(
+            url="https://b.example.com/post", source_url="https://a.example.com"
+        )
+        validation = ValidationResult(is_valid=True, url="https://b.example.com/post")
+
+        mock_session.add = Mock()
+        written = await strategy._record_source_links(
+            "https://a.example.com", [(link, validation)]
+        )
+
+        assert written == 0
+        mock_session.add.assert_not_called()
+
+
+class TestShareWidgetExclusion:
+    """社交分享组件的 href 不是信源。
+
+    实测 (2026-10-31): domain 1 的 5,940 条已验证未提升候选里大量标题是
+    「分享到微博-微博-随时随地分享身边的新鲜事儿」「发送给QQ好友和群组」
+    —— 它们是页面上的分享按钮链接, 被当成候选信源收进来了。
+    """
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://service.weibo.com/share/share.php?url=https://x.com/a",
+            "https://sns.qzone.qq.com/cgi-bin/qzshare/oneclick",
+            "https://connect.qq.com/widget/shareqq/index.html?url=https://x.com/a",
+            "https://open.weixin.qq.com/connect",
+            "https://tieba.baidu.com/f?kw=proptech",
+            "https://www.douban.com/group/topic",
+            "https://www.jyshare.com/front-end/6939",
+        ],
+    )
+    def test_share_hosts_are_excluded(self, strategy, url) -> None:
+        """分享/社交平台域名被排除。"""
+        assert strategy._is_excluded_domain(url) is True
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://www.smartbuilding.org.cn/info/news.html",
+            "https://bim.szu.edu.cn/xwdt.htm",
+            "https://www.theverge.com/ai",
+        ],
+    )
+    def test_real_sources_are_not_excluded(self, strategy, url) -> None:
+        """正常信源不被误伤。"""
+        assert strategy._is_excluded_domain(url) is False
+
+    def test_shared_blacklist_covers_share_hosts(self) -> None:
+        """共享黑名单(YAML)也覆盖分享域名 —— 搜索与校验路径同样要拦。
+
+        注意: 匹配是"精确或子域", 所以断言的是**覆盖关系**而不是集合成员。
+        """
+        from app.services.source_discovery.strategies.search_supplement import (
+            URL_BLACKLIST_HOSTS,
+        )
+
+        cases = {
+            "service.weibo.com": "service.weibo.com",
+            "sns.qzone.qq.com": "qzone.qq.com",
+            "connect.qq.com": "connect.qq.com",
+            "open.weixin.qq.com": "open.weixin.qq.com",
+            "tieba.baidu.com": "tieba.baidu.com",
+            "www.douban.com": "www.douban.com",
+            "www.jyshare.com": "www.jyshare.com",
+        }
+        for host, entry in cases.items():
+            covered = host in URL_BLACKLIST_HOSTS or host.endswith(
+                tuple(f".{h}" for h in URL_BLACKLIST_HOSTS)
+            )
+            assert covered, f"{host} 不在共享黑名单的覆盖范围内"
+
+    def test_shared_blacklist_covers_share_paths(self) -> None:
+        """分享/插件类路径也在共享黑名单里。"""
+        from app.services.source_discovery.strategies.search_supplement import (
+            URL_BLACKLIST_PATTERNS,
+        )
+
+        for pattern in ("/widget/", "/qzshare/", "/oneclick/", "/plugin/", "/share.php"):
+            assert pattern in URL_BLACKLIST_PATTERNS, f"{pattern} 不在共享黑名单里"

@@ -33,6 +33,27 @@ hostname_blacklist:
   - link.csdn.net              # CSDN 外链跳转包装
   - xinynet.webportal.top      # 后台管理平台页 (2026-08-07 审计: 被误提升后移除)
 
+  # 社交分享组件 (2026-10-31 审计)
+  # 页面上的"分享到微博/QQ/微信"按钮的 href 指向的是分享服务, 不是内容源。
+  # 实测: domain 1 的 5,940 条已验证未提升候选里, 大量标题是
+  # 「分享到微博-微博-随时随地分享身边的新鲜事儿」「发送给QQ好友和群组」。
+  - service.weibo.com          # 分享到微博
+  - share.weibo.com            # 微博分享页
+  - cgi.weibo.com              # 微博分享接口
+  - sharer.sina.com.cn         # 新浪分享
+  - t.sina.com.cn              # 新浪分享按钮
+  - like.sina.com.cn           # 新浪点赞
+  - comment.sina.com.cn        # 新浪评论
+  - qzone.qq.com              # QQ 空间 (sns.qzone.qq.com)
+  - connect.qq.com            # QQ 好友/群组分享 (connect.qq.com/widget/...)
+  - open.weixin.qq.com        # 微信开放平台
+  - work.weixin.qq.com         # 企业微信
+  - doc.weixin.qq.com          # 企业微信文档
+  - tieba.baidu.com            # 百度贴吧
+  - www.douban.com             # 豆瓣
+  - renren.com                # 人人网
+  - www.jyshare.com            # 菜鸟工具 (在线工具站, 非内容源)
+
 # URL path pattern blacklist — substring match on path component only
 # Conservative: excludes /blog/ to keep legit blogs (e.g. bair.berkeley.edu/blog)
 # 5 patterns cover 26 URL-pattern quarantined sources in Phase 0
@@ -46,3 +67,8 @@ url_pattern_blacklist:
   - /privacy                  # 隐私政策页
   - /terms                    # 服务条款页
   - /legal                    # 法律声明页
+  - /widget/                  # 社交分享组件 (QQ connect widget)
+  - /qzshare/                 # QQ 空间一键分享
+  - /oneclick/                # QQ 空间一键分享
+  - /plugin/                  # 插件/工具页
+  - /share.php                # 微博/新浪分享脚本
