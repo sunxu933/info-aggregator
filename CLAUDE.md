@@ -1155,3 +1155,81 @@ id=11586  is_deleted=True  top20=False  final_rank_score=0.5234
 - **榜单里仍有"政策周边"内容**:住建部的**行业标准征求意见**、房企**资质公示**、
   部门**培训会**也在榜上 —— 它们是政策相关但不是"楼市新政"。相关性词表覆盖不到
   这类措辞,Phase 2 可以把词表扩到"标准/公示/办法/通知"等文种。
+
+### 2026-11-02 内容流缺日期 + 非中文文章自动翻译
+
+用户反馈两条：**① 内容流每篇文章没有日期 ② 非中文文章要自动翻译为中文**。
+
+#### 1) 缺日期的真实规模:不是政策域的问题,是全平台的老问题
+
+| 抓取策略 | 文章数 | 缺 published_at | 占比 |
+|---|---|---|---|
+| rss | 1401 | 1 | **0.1%** |
+| web_scrape | 7014 | 5448 | **77.7%** |
+
+**RSS 几乎不缺,网页抓取缺 78%** —— 差别在提取逻辑:
+`article_parser` 只认 `article:published_time` 一个 meta(严格相等),外加
+JSON-LD 里 `@type == "NewsArticle"` 才认 `datePublished`。政府站/媒体站五花八门:
+
+```html
+<meta name="pubdate" content="2026-10-29">   <!-- 大小写混用 -->
+<meta name="DC.date" content="2026-10-29">
+<meta property="og:published_time" content="...">
+<time datetime="2026-10-29">...</time>
+<h1>标题</h1><div class="info">2026-10-29 来源:xx局</div>  <!-- 最常见 -->
+```
+
+**修法**(`app/services/content_fetcher/parsers/article_parser.py`):
+- meta 名字扩到 15 个(pubdate / publishdate / DC.date / og:published_time /
+  sailthru.date / citation_publication_date …),比较时统一小写
+- JSON-LD 放宽:`@type` 含 Article 即可,不再只认 NewsArticle
+- 新增 `<time datetime>` 元素
+- 新增**标题就近**兜底(`date_hints.find_date_near_title`):日期常在标题下方
+  那一行,meta 和 JSON-LD 都没有时只有这条路
+- 日期统一归一为 **naive UTC** —— 列是 TIMESTAMP WITHOUT TIME ZONE,而页面日期
+  常带时区,直接写会报 "can't subtract offset-naive and offset-aware"
+
+实测:抽 12 篇重抓,修复后的提取逻辑 **12/12 全部命中**(少数派、中国政府网英文版、
+RedHat —— 这些之前全都没有日期)。
+
+#### 2) 历史补齐:两个互补手段
+
+**列表页批量回填**(`backend/scripts/_backfill_published_dates.py`):
+一个源抓一次列表页 → 从"标题 + 日期 + 链接"里按 **URL 精确匹配**回填该源
+所有文章的日期(URL 是主键,零歧义)。
+
+> 踩坑:第一版用"链接旁边找日期"(只看祖先容器),命中率 **0** —— 表格排版里
+> 日期在**兄弟节点**(`<td><a>标题</a></td><td>日期</td>`),不在祖先容器里。
+> 改成**按文档顺序**把链接与日期节点排成序列、给每个日期配"它前面最近的链接"
+> 才有命中(前瞻眼 23/111)。
+
+**正文页重抓回填**(`backfill_published_dates_task`,beat 每小时 :20 跑 100 篇):
+重抓一次正文页、只取日期写回。**不用重跑抓取** —— 重跑会重新入库、重新评分、
+重新生成 embedding,代价远大于"补一个日期"。
+
+#### 3) 接口层回退:让每篇文章立刻都有时间
+
+`app/api/routers/_display.py::display_published_at`:
+`published_at` 缺失时回退到 `fetched_at`(收录时间),并打 `published_at_estimated` 标记。
+
+**语义要诚实**:回退值是**收录时间**不是发布时间,前端显示成"收录于 4 天前"
+而不是冒充发布日期 —— 否则一篇 2024 年的旧文今天才被抓到,会显示成"今天"。
+前端 title 属性里也标注了"源站未标注发布日期,此处为平台收录时间"。
+
+#### 4) 自动翻译:只翻标题 + 摘要
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| 范围 | 标题 + 摘要 | 内容流显示的就是这两样;正文动辄几千 token,1574 篇全翻既慢又贵 |
+| 判定 | 标题无中文字符 | 标题是最直接的语言信号(正文里夹个中文标点就误判) |
+| 存储 | 新增 `title_zh` / `excerpt_zh` | **不覆盖原文** —— 原文要留着追溯、也要能换模型重译 |
+| 时机 | 独立 celery 任务(beat 每小时 :40) | 不阻塞抓取主链路 |
+| 配额 | 独立 `translation_daily_limit`(默认 200/天) | 翻译走同一个 LLM,但不能把评分的日配额吃光 —— 评分是功能链一环,翻译是增强 |
+
+规模:实测全库 1514 篇 `language=en`、1574 篇标题非中文(18.7%);最近 7 天新增
+8170 篇里有 1471 篇非中文(每天约 200 篇增量)。
+
+`LLMClient` 基类新增通用 `chat()`(三家客户端只差 API_URL 和默认模型,所以放基类
+一次实现),翻译服务复用它。
+
+实测:"Sam Altman is ready to decelerate" → "Sam Altman 准备放慢脚步" ✓
