@@ -188,11 +188,11 @@ class Settings(BaseSettings):
         description="Enable automatic translation of non-Chinese articles",
     )
     translation_daily_limit: int = Field(
-        default=200,
+        default=500,
         description="Max translations per UTC day (0 = unlimited)",
     )
     translation_batch_size: int = Field(
-        default=20,
+        default=50,
         description="Articles translated per run",
     )
 

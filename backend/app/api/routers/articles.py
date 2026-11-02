@@ -503,11 +503,16 @@ async def search_articles(
         not_deleted_articles(),
     ]
 
-    # Search across title, excerpt, and content
+    # Search across title, excerpt, and content — plus the Chinese
+    # translation. The feed shows the translated title, so a user looking for
+    # "芯片设计" must find the article whose English title is
+    # "How AI Will Change Chip Design".
     search_filter = (
         Article.title.ilike(search_pattern)
         | Article.excerpt.ilike(search_pattern)
         | Article.content.ilike(search_pattern)
+        | Article.title_zh.ilike(search_pattern)
+        | Article.excerpt_zh.ilike(search_pattern)
     )
     conditions.append(search_filter)
 

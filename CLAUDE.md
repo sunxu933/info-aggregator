@@ -1224,12 +1224,29 @@ RedHat —— 这些之前全都没有日期)。
 | 判定 | 标题无中文字符 | 标题是最直接的语言信号(正文里夹个中文标点就误判) |
 | 存储 | 新增 `title_zh` / `excerpt_zh` | **不覆盖原文** —— 原文要留着追溯、也要能换模型重译 |
 | 时机 | 独立 celery 任务(beat 每小时 :40) | 不阻塞抓取主链路 |
-| 配额 | 独立 `translation_daily_limit`(默认 200/天) | 翻译走同一个 LLM,但不能把评分的日配额吃光 —— 评分是功能链一环,翻译是增强 |
+| 配额 | 独立 `translation_daily_limit`(默认 500/天) | 翻译走同一个 LLM,但不能把评分的日配额吃光 —— 评分是功能链一环,翻译是增强 |
 
 规模:实测全库 1514 篇 `language=en`、1574 篇标题非中文(18.7%);最近 7 天新增
 8170 篇里有 1471 篇非中文(每天约 200 篇增量)。
+成本估算:每篇约 900 token,1574 篇全量约 ¥2-3 —— 所以配额给到 500/天是合理的
+(3 天翻完存量)。
 
 `LLMClient` 基类新增通用 `chat()`(三家客户端只差 API_URL 和默认模型,所以放基类
 一次实现),翻译服务复用它。
 
-实测:"Sam Altman is ready to decelerate" → "Sam Altman 准备放慢脚步" ✓
+> **踩坑:光靠 `title_zh IS NULL` 扫描,中文文章会永远挡在队列前面。**
+> 中文文章不需要翻译,`title_zh` 就一直是 NULL,于是每次扫描都把它们取回来
+> 又丢掉 —— 早期几千篇中文文章把后面的英文文章全堵死了,实测一次运行直接报
+> `Nothing to translate`,而当时还有 1500+ 篇英文文章没翻。
+> 修法:新增 `articles.translation_checked` 列(migration `d9e0f1a2b3c4`)——
+> **每篇只被"决定"一次**:翻好的置 `title_zh` + `checked=true`,确认是中文的置
+> `checked=true` 且 `title_zh` 留空。扫描队列才真正变成工作队列。
+> 顺带把扫描范围放大到 `limit*10`(确认中文只要一次 UPDATE,翻译要一次 LLM 调用)。
+
+**搜索也要搜译文**:内容流显示的是译文,用户按中文找就必须搜得到 ——
+`/content/search` 与 `/articles/search` 的查询条件都加了 `title_zh` / `excerpt_zh`。
+前端在译文下方显示"原文: …"(`title_original`)。
+
+实测:"Sam Altman is ready to decelerate" → "Sam Altman 准备放慢脚步";
+"How AI Will Change Chip Design" → "AI将如何改变芯片设计",
+摘要与发布日期(2022-02-08,真实发布日期非收录时间)都正确 ✓

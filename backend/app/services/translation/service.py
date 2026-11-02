@@ -97,15 +97,18 @@ async def translate_pending_articles(
                 await db.execute(
                     select(Article.id, Article.title, Article.excerpt)
                     .where(
-                        Article.title_zh.is_(None),
+                        # 只看"还没被决定过"的文章 —— 中文文章也要标记一次，
+                        # 否则它们会永远挡在扫描队列前面（早期几千篇中文
+                        # 文章把英文的全堵死了）。
+                        Article.translation_checked == False,  # noqa: E712
                         Article.is_deleted == False,  # noqa: E712
                         Article.is_duplicate == False,  # noqa: E712
-                        # "标题含中文"没法在 SQL 里过滤 —— PostgreSQL 支持 ~ 正则
-                        # 运算符但 SQLite 不支持，而测试跑 SQLite。所以在下面
-                        # 用 needs_translation 过滤，这里多取一些补偿。
                     )
                     .order_by(Article.id)
-                    .limit(limit * 3)
+                    # 扫描范围比翻译数大得多：确认一篇中文只要一次 UPDATE，
+                    # 而翻译一篇要花一次 LLM 调用。让一次扫描消化掉大量
+                    # 中文文章，扫描队列才能尽快排到英文文章。
+                    .limit(max(limit * 10, 200))
                 )
             )
             .all()
@@ -117,12 +120,31 @@ async def translate_pending_articles(
         if needs_translation(title, None)
     ][:limit]
 
+    # 已经确认是中文、不需要翻译的文章：直接标记 decided，别让它们下一轮
+    # 又被取出来挡路。
+    decided_chinese = 0
+    if candidates:
+        chinese_ids = [
+            aid
+            for aid, title, _ in candidates
+            if not needs_translation(title, None)
+        ]
+        if chinese_ids:
+            async with get_db_context() as db:
+                await db.execute(
+                    update(Article)
+                    .where(Article.id.in_(chinese_ids))
+                    .values(translation_checked=True)
+                )
+                await db.commit()
+            decided_chinese = len(chinese_ids)
+
     if not todo:
         return {
             "success": True,
             "translated": 0,
             "failed": 0,
-            "skipped": 0,
+            "skipped": decided_chinese,
             "daily_used": used,
             "daily_limit": budget,
             "message": "Nothing to translate",
@@ -137,7 +159,7 @@ async def translate_pending_articles(
             "error": str(exc),
             "translated": 0,
             "failed": 0,
-            "skipped": 0,
+            "skipped": decided_chinese,
         }
 
     translated = 0
@@ -159,6 +181,7 @@ async def translate_pending_articles(
                     excerpt_zh=result["excerpt"] or None,
                     translated_at=datetime.now(UTC).replace(tzinfo=None),
                     translation_source_lang=result["source_lang"],
+                    translation_checked=True,
                 )
             )
             await db.commit()
@@ -167,13 +190,15 @@ async def translate_pending_articles(
     await _bump_daily_count(redis_client, translated)
 
     logger.info(
-        f"Translated {translated} articles ({failed} failed, daily limit {budget})"
+        f"Translated {translated} articles "
+        f"({failed} failed, {decided_chinese} confirmed Chinese, "
+        f"daily limit {budget})"
     )
     return {
         "success": True,
         "translated": translated,
         "failed": failed,
-        "skipped": len(candidates) - len(todo),
+        "skipped": decided_chinese,
         "daily_used": used + translated,
         "daily_limit": budget,
     }

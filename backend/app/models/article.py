@@ -293,6 +293,19 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
         nullable=True,
         comment="Detected source language of the original text",
     )
+    # 翻译 worker 是否已经"决定"过这一篇。
+    #
+    # 光靠 title_zh IS NULL 是不够的：中文文章永远不会被翻译，于是永远
+    # 保持 NULL，扫描时一直挡在前面 —— 早期几千篇中文文章把后面的英文
+    # 文章全堵死了（实测一次运行直接报 "Nothing to translate"，而当时
+    # 还有 1500+ 篇英文文章没翻）。有了这个标记，扫描才是真正的工作队列：
+    # 每篇只被判断一次。
+    translation_checked: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+        comment="True once the translation worker has decided about this article",
+    )
 
     # Human feedback
     human_relevance_score: Mapped[int | None] = mapped_column(Integer, nullable=True)

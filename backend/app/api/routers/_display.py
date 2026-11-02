@@ -63,3 +63,16 @@ def display_excerpt(article: Any) -> str | None:
         return str(translated)
     excerpt = getattr(article, "excerpt", None)
     return str(excerpt) if excerpt else None
+
+
+def translation_fields(article: Any) -> dict[str, Any]:
+    """译文字段片段：``{"title_original": ..., "translated": ...}``。
+
+    ``title_original`` 保留原文（显示"原文: …"），``translated`` 标记
+    当前展示的是译文。
+    """
+    title_zh = getattr(article, "title_zh", None)
+    return {
+        "title_original": getattr(article, "title", None),
+        "translated": bool(title_zh),
+    }

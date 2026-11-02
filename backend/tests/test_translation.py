@@ -175,3 +175,112 @@ class TestTranslationQuota:
 
         assert result["success"] is True
         assert result["daily_limit"] == 0
+
+    @pytest.mark.asyncio
+    async def test_chinese_articles_are_marked_decided(self, db_session) -> None:
+        """中文文章要被标记成"已处理"，否则永远挡在扫描队列前面。
+
+        实测：早期几千篇中文文章把后面的英文文章全堵死了，翻译任务直接
+        报 "Nothing to translate"，而当时还有 1500+ 篇英文文章没翻。
+        """
+        from contextlib import asynccontextmanager
+
+        from sqlalchemy import select
+
+        from app.models.article import Article
+        from app.services.translation import service
+
+        @asynccontextmanager
+        async def _mock_ctx():
+            yield db_session
+
+        db_session.add(
+            Article(
+                id=99001,
+                domain_id=1,
+                source_id=1,
+                title="住房城乡建设部关于印发管理办法的通知",
+                url="https://example.com/zh/99001",
+                content="内容",
+                processing_status="stage1_completed",
+                translation_checked=False,
+            )
+        )
+        await db_session.commit()
+
+        redis = MagicMock()
+        redis.get = AsyncMock(return_value="0")
+        redis.incrby = AsyncMock()
+        redis.expire = AsyncMock()
+
+        with patch.object(service, "get_db_context", _mock_ctx), patch.object(
+            service.settings, "translation_daily_limit", 0
+        ):
+            result = await service.translate_pending_articles(
+                limit=10, redis_client=redis
+            )
+
+        assert result["translated"] == 0
+        assert result["skipped"] == 1
+
+        await db_session.refresh(
+            (await db_session.execute(
+                select(Article).where(Article.id == 99001)
+            )).scalar_one()
+        )
+        row = (
+            await db_session.execute(select(Article).where(Article.id == 99001))
+        ).scalar_one()
+        assert row.translation_checked is True
+        assert row.title_zh is None
+
+
+@pytest.mark.unit
+class TestSearchFindsTranslation:
+    """搜索要能搜到译文 —— 内容流显示的是译文，用户按中文找。"""
+
+    @pytest.mark.asyncio
+    async def test_translation_columns_are_searchable(self, db_session) -> None:
+        from sqlalchemy import select
+
+        from app.models.article import Article
+
+        db_session.add(
+            Article(
+                id=911,
+                source_id=1,
+                domain_id=1,
+                title="How AI Will Change Chip Design",
+                title_zh="AI将如何改变芯片设计",
+                excerpt="An English excerpt.",
+                excerpt_zh="一段中文摘要。",
+                url="https://example.com/trans/911",
+                content="English body",
+                processing_status="stage1_completed",
+                translation_checked=True,
+            )
+        )
+        await db_session.commit()
+
+        hits = (
+            await db_session.execute(
+                select(Article.id).where(Article.title_zh.ilike("%芯片设计%"))
+            )
+        ).all()
+        assert [h[0] for h in hits] == [911]
+
+
+@pytest.mark.unit
+class TestBeatSchedule:
+    """beat 必须注册翻译任务。"""
+
+    def test_translation_task_registered(self) -> None:
+        from app.tasks.celery_app import celery_app
+
+        schedule = celery_app.conf.beat_schedule
+        assert "translate-pending-articles" in schedule
+        entry = schedule["translate-pending-articles"]
+        assert (
+            entry["task"]
+            == "app.tasks.translation_tasks.translate_pending_articles_task"
+        )

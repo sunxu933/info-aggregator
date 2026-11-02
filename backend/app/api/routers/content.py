@@ -28,7 +28,12 @@ from app.db.base import get_db
 from app.models.article import Article
 from app.models.user import User
 
-from ._display import display_excerpt, display_title, time_fields
+from ._display import (
+    display_excerpt,
+    display_title,
+    time_fields,
+    translation_fields,
+)
 
 router = APIRouter(
     prefix="/content",
@@ -106,6 +111,7 @@ async def list_items(
             {
                 **time_fields(article),
                 "id": article.id,
+                **translation_fields(article),
                 "title": display_title(article),
                 "url": article.url,
                 "excerpt": display_excerpt(article),
@@ -270,6 +276,7 @@ async def get_feed(
         "items": [
             {
                 "id": article.id,
+                **translation_fields(article),
                 "title": display_title(article),
                 "url": article.url,
                 "excerpt": display_excerpt(article),
@@ -344,6 +351,7 @@ async def get_trending(
         "items": [
             {
                 "id": article.id,
+                **translation_fields(article),
                 "title": display_title(article),
                 "url": article.url,
                 "excerpt": display_excerpt(article),
@@ -393,6 +401,9 @@ async def search_content(
                 Article.title.ilike(f"%{q}%"),
                 Article.excerpt.ilike(f"%{q}%"),
                 Article.content.ilike(f"%{q}%"),
+                # 中文译文也要能搜到 —— 内容流显示的是译文
+                Article.title_zh.ilike(f"%{q}%"),
+                Article.excerpt_zh.ilike(f"%{q}%"),
             ),
             Article.is_duplicate.is_not(True),
             Article.hidden_by_feedback.is_not(True),
@@ -428,6 +439,7 @@ async def search_content(
         "items": [
             {
                 "id": article.id,
+                **translation_fields(article),
                 "title": display_title(article),
                 "url": article.url,
                 "excerpt": display_excerpt(article),
