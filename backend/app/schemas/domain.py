@@ -14,6 +14,9 @@ class DomainBase(BaseModel):
 
     name: str = Field(..., max_length=100, description="Domain name")
     description: str | None = Field(None, description="Domain description")
+    # 只支持**扁平** {关键词: 权重}。评分器内部虽然也接受 {分组: [词,...]}
+    # (app/tasks/scoring_tasks.py::_extract_domain_keywords_with_weights)，
+    # 但那种形状过不了这里的校验 —— /api/v1/domains 会直接 500(实测)。
     keywords: dict[str, float] | None = Field(
         default_factory=dict, description="Domain keywords with weights"
     )

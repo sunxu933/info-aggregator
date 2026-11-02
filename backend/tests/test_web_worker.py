@@ -567,6 +567,64 @@ class TestIsArticleLink:
 
 
 @pytest.mark.unit
+class TestJunkLinkTextFilter:
+    """链接文本过滤（政府站列表页混着大量栏目/页脚链接）。
+
+    实测：这些条目抓下来后正文页只有一句站点标题，却占着政策域
+    Top20 的 8 席。
+    """
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "法律声明",
+            "规范性文件",
+            "法规规章",
+            "2026年",
+            "2026",
+            "更多",
+            "首页",
+            "联系我们",
+            "欢迎访问深圳市住房和建设局网站-深圳市住房和建设局网站",
+            "",
+            "   ",
+        ],
+    )
+    def test_junk_texts_are_rejected(self, text: str) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_junk_link_text(text) is True
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "住房城乡建设部办公厅关于印发《城市体检评估技术标准》的通知",
+            "市住房城乡建设委 市民政局关于住房租赁补贴有关政策的通知",
+            "关于公开征求《广州市加快电网建设规定（修订稿）》意见的公告",
+            "2026年广州住房公积金缴存基数调整的通知",
+            "穗韵镇村焕新颜【典型镇建设成效】增城区中新镇",
+        ],
+    )
+    def test_real_titles_are_kept(self, text: str) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_junk_link_text(text) is False
+
+    def test_filter_applies_to_extracted_links(self) -> None:
+        """导航链接不应进入抓取结果。"""
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body><ul>
+          <li><a href="/zwgk/zcfg/content/post_10248415.html">关于印发管理办法的通知</a></li>
+          <li><a href="/gkmlpt/index">法律声明</a></li>
+          <li><a href="/gkmlpt/guide">联系我们</a></li>
+        </ul></body></html>
+        """
+        links = worker._extract_links_from_html(html, "http://zfcj.gz.gov.cn/zwgk/zcfg/")
+        assert "http://zfcj.gz.gov.cn/zwgk/zcfg/content/post_10248415.html" in links
+        assert "http://zfcj.gz.gov.cn/gkmlpt/index" not in links
+        assert "http://zfcj.gz.gov.cn/gkmlpt/guide" not in links
+
+
+@pytest.mark.unit
 class TestPlaywrightSwitch:
     """信源级 JS 渲染开关（discovery_metadata.use_playwright）。
 

@@ -302,7 +302,10 @@ async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[s
             importance_score, importance_confidence = _calculate_importance(article)
 
             # 方案设计权重（Section 6.2）：相关性40% + 时效性30% + 启发式30%
-            weights = {"relevance": 0.40, "timeliness": 0.30, "importance": 0.30}
+            # 域级覆盖：semantic_config.scoring_weights（时效敏感域需要
+            # 相关性主导 —— 实测政策域里一篇"新且长"的时政新闻能靠
+            # 时效性+重要性压过相关性 0.8 的真政策）。
+            weights = _resolve_stage1_weights(domain.semantic_config)
             raw_score = (
                 relevance_score * weights["relevance"]
                 + timeliness_score * weights["timeliness"]
@@ -441,6 +444,41 @@ def _count_matched_groups(
                 matched.append(group_name)
                 break
     return len(matched), matched
+
+
+# 阶段一默认权重（方案设计 Section 6.2）：相关性40% + 时效性30% + 启发式30%
+DEFAULT_STAGE1_WEIGHTS = {"relevance": 0.40, "timeliness": 0.30, "importance": 0.30}
+
+
+def _resolve_stage1_weights(semantic_config: dict | None) -> dict[str, float]:
+    """阶段一的三维权重，允许域级覆盖。
+
+    覆盖写在 ``domains.semantic_config.scoring_weights``，例如::
+
+        {"scoring_weights": {"relevance": 0.6, "timeliness": 0.2, "importance": 0.2}}
+
+    为什么需要：默认权重下"新 + 长"就能压过"对题"。
+    实测政策域的 Top20 里，一篇相关性 0.335 的时政新闻（1800 字、今天发布）
+    排到了第 2 名，而相关性 0.797 的真政策只排第 4 —— 时效性+重要性合计
+    60% 权重，压过了相关性 40%。
+
+    没有配置的域行为完全不变（返回默认值）。
+    """
+    weights = dict(DEFAULT_STAGE1_WEIGHTS)
+    raw = (semantic_config or {}).get("scoring_weights")
+    if not isinstance(raw, dict):
+        return weights
+
+    for key in weights:
+        value = raw.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+            weights[key] = float(value)
+
+    total = sum(weights.values())
+    if total <= 0:
+        return dict(DEFAULT_STAGE1_WEIGHTS)
+    # 归一化，保证三项加起来仍是 1
+    return {k: v / total for k, v in weights.items()}
 
 
 def _off_topic_penalty(search_text: str, semantic_config: dict | None) -> float:
@@ -1227,13 +1265,28 @@ def _apply_feedback_calibration(
     return max(0.0, min(1.0, calibrated)), True
 
 
-async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str, Any]:
+async def _aggregate_scores_async(
+    domain_id: int,
+    date: str | None,
+    include_stage1_only: bool = False,
+) -> dict[str, Any]:
     """
     分数聚合的异步实现.
 
     Args:
         domain_id: 领域ID
         date: 目标日期
+        include_stage1_only: 是否把"只有阶段一分数"的文章也纳入聚合.
+
+            默认 False（历史行为）：只聚合跑过阶段二（LLM 精排）的文章。
+            True 时额外纳入 processing_status=stage1_completed 的文章，
+            它们的 p2 用 0.5 兜底 —— 与聚合公式里本来就有的
+            ``p2_raw_score or 0.5`` 一致。
+
+            为什么需要：Top20 的入选条件是 ``final_rank_score IS NOT NULL``，
+            而 final_rank_score 只由聚合写入。默认口径下，"当天刚抓到的政策
+            文章要等阶段二（LLM，每 2 小时 + 每日配额）跑完才可能进榜"，
+            时效敏感域（如房地产政策）拿不到及时榜单。
 
     Returns:
         聚合结果字典
@@ -1262,21 +1315,40 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
         #
         # 例外: 已经聚合过 (completed) 但之后才收到人工反馈的文章必须能被
         # 重新聚合, 否则反馈闭环是死的 —— 反馈永远改不了 final_rank_score。
+        # 候选口径。
+        #
+        # 注意: 这里**不能**把 Python 的 bool 混进 and_()/or_() —— SQLAlchemy
+        # 会把 and_(False, ...) 渲染成 "0 = 1"，而它在 SQLite 里与 OR 组合时
+        # 整个条件求值为真(实测: p2 IS NULL 的行仍然命中)。改成显式分支。
+        stage2_eligible = or_(
+            Article.processing_status == ProcessingStatus.STAGE2_COMPLETED,
+            and_(
+                Article.processing_status == ProcessingStatus.COMPLETED,
+                Article.human_reviewed_at.is_not(None),
+            ),
+        )
+        if include_stage1_only:
+            eligible = or_(
+                and_(Article.p2_raw_score.is_not(None), stage2_eligible),
+                and_(
+                    Article.p2_raw_score.is_(None),
+                    Article.processing_status == ProcessingStatus.STAGE1_COMPLETED,
+                ),
+            )
+        else:
+            eligible = and_(
+                Article.p2_raw_score.is_not(None),
+                stage2_eligible,
+            )
+
         articles_query = (
             select(Article)
             .where(
                 and_(
                     Article.domain_id == domain_id,
-                    Article.p2_raw_score.is_not(None),
-                    or_(
-                        Article.processing_status == ProcessingStatus.STAGE2_COMPLETED,
-                        and_(
-                            Article.processing_status == ProcessingStatus.COMPLETED,
-                            Article.human_reviewed_at.is_not(None),
-                        ),
-                    ),
                     Article.is_duplicate == False,  # noqa: E712
                     Article.is_deleted == False,  # noqa: E712
+                    eligible,
                 )
             )
             .order_by(desc(Article.p2_raw_score))
@@ -1284,6 +1356,42 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
 
         articles_result = await db.execute(articles_query)
         articles = articles_result.scalars().all()
+
+        if include_stage1_only:
+            # 命中"跑题组"的文章直接不参与聚合。
+            #
+            # 相关性里的 off_topic 惩罚是**乘性的、很轻**的（每组 ×0.25 折算，
+            # 命中两组也只 ×0.925），所以一篇"今天发布 + 1800 字的时政新闻"
+            # 仍能靠时效性和重要性挤进榜单（实测政策域 Top20 里出现过
+            # "中共中央关于…全面从严治党的决定"）。
+            #
+            # off_topic_groups 是域自己声明的**跑题清单** —— 命中即不该上榜，
+            # 比"相关性低于某个阈值"可靠得多（后者会误杀词表没覆盖到的
+            # 真政策，比如"行业标准征求意见"只有 0.267 相关性）。
+            semantic_config = domain.semantic_config or {}
+            if _semantic_groups(semantic_config, "off_topic_groups"):
+                kept = []
+                skipped_off_topic = 0
+                for article in articles:
+                    search_text = (
+                        (article.title or "") + " " + (article.excerpt or "")
+                    ).lower()
+                    if _off_topic_penalty(search_text, semantic_config) > 0:
+                        skipped_off_topic += 1
+                        # 必须清掉旧的 final_rank_score —— 否则它还带着上一轮
+                        # 的分数继续留在 Top20 里（Top20 的入选条件就是
+                        # final_rank_score IS NOT NULL）。
+                        article.final_rank_score = None
+                        article.final_rank_confidence = None
+                        article.final_rank_percentile = None
+                        continue
+                    kept.append(article)
+                articles = kept
+                if skipped_off_topic:
+                    logger.info(
+                        f"Skipped {skipped_off_topic} off-topic articles in domain "
+                        f"{domain_id} (fast-track)"
+                    )
 
         if not articles:
             logger.info(f"No articles to aggregate for domain {domain_id} on {date}")
@@ -1306,7 +1414,14 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
             p1_score = article.p1_raw_score or 0.5
             p2_score = article.p2_raw_score or 0.5
 
-            final_score = p1_score * 0.3 + p2_score * 0.7
+            if include_stage1_only and article.p2_raw_score is None:
+                # 没跑阶段二（LLM 精排）的文章：阶段二是 70% 权重的主项，
+                # 用常数 0.5 兜底会把所有这类文章压到同一水平（0.35 基准），
+                # 排序几乎随机。改用阶段一本身当分数 —— 既能排序，又保留
+                # "精排过的文章分数更高"的性质（0.3*p1 + 0.7*p2 > p1）。
+                final_score = p1_score
+            else:
+                final_score = p1_score * 0.3 + p2_score * 0.7
 
             # 叠加人工反馈的有界校准（负反馈已在上游隐藏，此处为非隐藏纠偏）。
             final_score, _ = _apply_feedback_calibration(final_score, article)
@@ -1360,8 +1475,12 @@ async def _refresh_top20_for_domain(domain_id: int, date: str | None) -> dict[st
 
     聚合与排序放在同一个协程里而不是各自 ``.delay()``：两个独立消息
     落到多 worker 上时可能乱序，导致"用旧分数重排 Top20"。
+
+    ``include_stage1_only=True``：把只有阶段一分数的文章也纳入聚合
+    （p2 用 0.5 兜底）。否则"当天刚抓到的政策文章"必须等阶段二（LLM，
+    每 2 小时 + 每日配额）跑完才可能进榜 —— 时效敏感域等不起。
     """
-    agg = await _aggregate_scores_async(domain_id, date)
+    agg = await _aggregate_scores_async(domain_id, date, include_stage1_only=True)
     top = await _generate_top20_async(domain_id, date)
     return {
         "domain_id": domain_id,

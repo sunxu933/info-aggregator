@@ -584,6 +584,10 @@ class WebWorker:
         同时把**列表页上的发布日期**记到 ``self._link_dates``：中文政府站
         的发布日期只在列表页出现，正文页没有 ``article:published_time``
         meta，实测 280 篇政策文章的 published_at 全部为空。
+
+        链接文本过滤（``_is_junk_link_text``）：政府站列表里混着大量
+        栏目/页脚/首页链接，抓下来后正文页只有一句标题（"欢迎访问…网站"
+        "法律声明"），是纯噪音。实测政策域 Top20 里 20 篇有 4 篇是这种。
         """
         links: set[str] = set()
         if container is None:
@@ -596,6 +600,10 @@ class WebWorker:
             if not href.startswith("http"):
                 href = urljoin(base_url, href)
 
+            # 链接文本是栏目/页脚/首页的，不是文章
+            if self._is_junk_link_text(a_tag.get_text(" ", strip=True)):
+                continue
+
             # Check if it looks like an article
             if self._is_article_link(href, base_url):
                 # Normalize URL
@@ -605,6 +613,53 @@ class WebWorker:
                     self._link_dates[normalized] = find_date_near(a_tag)
 
         return links
+
+    # 链接文本里的无信息量词（栏目页/页脚/翻页/首页）
+    _JUNK_LINK_TEXT = (
+        "首页",
+        "法律声明",
+        "规范性文件",
+        "法规规章",
+        "欢迎访问",
+        "关于我们",
+        "联系我们",
+        "网站首页",
+        "网站地图",
+        "更多",
+        "上一页",
+        "下一页",
+        "返回",
+        "打印",
+        "关闭",
+        "分享",
+        "收藏",
+        "版权",
+        "备案",
+        "无障碍",
+        "长者",
+        "简体",
+        "繁體",
+        "旧版",
+        "回到顶部",
+    )
+
+    def _is_junk_link_text(self, text: str) -> bool:
+        """链接文本是否是栏目/页脚/首页这类非文章条目。
+
+        实测（政策域）："欢迎访问深圳市住房和建设局网站"、"法律声明"、
+        "规范性文件"、"2026年" 抓下来后正文页没有实质内容，却在 Top20 里
+        占了 4 席。
+
+        注意不要用"字数少就是噪音"这种粗判 —— "通知""公示"也是两个字，
+        却是正经文章的标题。短词必须逐个列进黑名单。
+        """
+        t = re.sub(r"\s+", "", text or "")
+        if not t:
+            return True
+        # 纯数字/纯年份/年月（"2026"、"2026年"、"11月"）
+        if len(t) <= 5 and re.fullmatch(r"[0-9年月日]+", t):
+            return True
+        return any(t == kw or t.startswith(kw) for kw in self._JUNK_LINK_TEXT)
 
     def _extract_links_from_jsonld(self, html: str, base_url: str) -> set[str]:
         """
