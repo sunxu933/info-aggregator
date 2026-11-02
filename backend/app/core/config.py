@@ -165,6 +165,37 @@ class Settings(BaseSettings):
         description="Top20 fast-track refresh interval in minutes (only for listed domains)",
     )
 
+    # 存量文章发布日期回填
+    #
+    # web_scrape 来源的文章有 78% 缺 published_at（提取逻辑已修好，但存量
+    # 文章不会被重新抓取）。这个任务每小时补一批，只抓正文页取日期。
+    published_date_backfill_enabled: bool = Field(
+        default=True,
+        description="Periodically backfill published_at for existing articles",
+    )
+    published_date_backfill_batch_size: int = Field(
+        default=100,
+        description="Articles to backfill per run",
+    )
+
+    # 自动翻译（非中文文章 -> 中文）
+    #
+    # 实测全库 1514 篇 language=en、1574 篇标题非中文（18.7%）。翻译走
+    # 同一个 LLM，但用**独立配额** —— 不能把评分的日配额吃光：评分是功能
+    # 链的一环，翻译是增强。
+    translation_enabled: bool = Field(
+        default=True,
+        description="Enable automatic translation of non-Chinese articles",
+    )
+    translation_daily_limit: int = Field(
+        default=200,
+        description="Max translations per UTC day (0 = unlimited)",
+    )
+    translation_batch_size: int = Field(
+        default=20,
+        description="Articles translated per run",
+    )
+
     # Logging
     log_level: str = Field(default="INFO", description="Log level")
 

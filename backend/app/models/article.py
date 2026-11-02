@@ -19,6 +19,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Date,
+    DateTime,
     Float,
     ForeignKey,
     Index,
@@ -264,6 +265,33 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
         BigInteger,
         ForeignKey("articles.id", ondelete="SET NULL"),
         nullable=True,
+    )
+
+    # 中文译文
+    #
+    # 平台里有大量英文源（实测 1514 篇 language=en、1574 篇标题非中文，
+    # 占全库 18.7%），中文用户看到的是英文标题与摘要。
+    #
+    # 译文**另存**而不是覆盖原文 —— 原文要保留以便追溯与重新翻译。
+    title_zh: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+        comment="Chinese translation of the title",
+    )
+    excerpt_zh: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        comment="Chinese translation of the excerpt/summary",
+    )
+    translated_at: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        nullable=True,
+        comment="When the translation was produced",
+    )
+    translation_source_lang: Mapped[str | None] = mapped_column(
+        String(10),
+        nullable=True,
+        comment="Detected source language of the original text",
     )
 
     # Human feedback

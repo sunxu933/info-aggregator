@@ -22,6 +22,7 @@ from app.models.fetch_task import FetchTask
 from app.models.source import Source
 from app.services.content_fetcher import ContentFetcher
 from app.services.content_fetcher.models import FetchStatus
+from app.services.content_fetcher.workers.web_worker import WebWorker
 from app.tasks.celery_app import celery_app
 from app.utils.logger import get_logger
 
@@ -1030,6 +1031,116 @@ async def _schedule_fetch_async() -> dict[str, Any]:
             "skipped_not_due": skipped_not_due,
             "message": f"Queued {queued} sources for fetching",
         }
+
+
+@celery_app.task(name="app.tasks.fetch_tasks.backfill_published_dates_task")
+def backfill_published_dates_task(limit: int = 100) -> dict[str, Any]:
+    """给缺发布日期的存量文章补日期（重抓一次正文页，只取日期）。
+
+    背景
+    ----
+    web_scrape 来源的文章有 **78%** 缺 ``published_at``（实测全库 7014 篇里
+    5448 篇），RSS 来源几乎不缺。原因：网页正文页的日期元数据五花八门
+    （pubdate / PubDate / DC.date / <time> / 标题下方文本），而旧版只认
+    ``article:published_time`` 一个。
+
+    提取逻辑已修好（``content_fetcher/parsers/article_parser.py``），但存量
+    文章不会被重新抓取，所以要专门补。
+
+    为什么不用重跑抓取
+    ----------------
+    重跑抓取会重新入库、重新评分、重新生成 embedding —— 代价远大于"补一个
+    日期"。这个任务只抓一次正文页，把日期抽出来写回。
+
+    Args:
+        limit: 本轮最多处理多少篇
+
+    Returns:
+        {"success": bool, "filled": int, "still_missing": int, ...}
+    """
+    try:
+        return asyncio.run(_backfill_published_dates_async(limit))
+    except Exception as e:
+        logger.error(f"Error in backfill_published_dates_task: {e}", exc_info=True)
+        return {"success": False, "error": str(e), "filled": 0, "still_missing": 0}
+
+
+async def _backfill_published_dates_async(limit: int) -> dict[str, Any]:
+    """回填发布日期的异步实现。"""
+    import httpx
+    from sqlalchemy import text as sql_text
+
+    from app.core.http_headers import browser_headers
+    from app.services.content_fetcher.parsers.article_parser import ArticleParser
+
+    pick_sql = """
+        SELECT a.id, a.url
+        FROM articles a
+        JOIN sources s ON s.id = a.source_id
+        WHERE a.published_at IS NULL
+          AND a.is_deleted = false
+          AND a.is_duplicate = false
+          AND a.url IS NOT NULL
+          AND s.fetch_strategy = 'web_scrape'
+        ORDER BY a.id
+        LIMIT :limit
+    """
+
+    async with get_db_context() as db:
+        rows = (
+            await db.execute(sql_text(pick_sql), {"limit": limit})
+        ).all()
+
+    if not rows:
+        return {
+            "success": True,
+            "filled": 0,
+            "still_missing": 0,
+            "message": "No articles missing published_at",
+        }
+
+    parser = ArticleParser()
+    headers = browser_headers({"User-Agent": WebWorker.DEFAULT_USER_AGENT})
+    filled = 0
+    still_missing = 0
+
+    async with httpx.AsyncClient(
+        timeout=25, headers=headers, follow_redirects=True
+    ) as client:
+        for aid, url in rows:
+            published = None
+            try:
+                resp = await client.get(url)
+                if resp.status_code < 400:
+                    r = resp
+                    if not r.encoding or r.encoding.lower() in ("iso-8859-1", "ascii"):
+                        r.encoding = r.apparent_encoding
+                    published = parser.extract_metadata(r.text, url).get("published_at")
+            except Exception as exc:
+                logger.debug(f"Backfill fetch failed for article {aid}: {exc}")
+
+            if published is None:
+                still_missing += 1
+                continue
+
+            async with get_db_context() as db:
+                await db.execute(
+                    sql_text(
+                        "UPDATE articles SET published_at = :p, updated_at = now() "
+                        "WHERE id = :id"
+                    ),
+                    {"p": published, "id": aid},
+                )
+                await db.commit()
+            filled += 1
+
+    logger.info(f"Backfilled published_at for {filled}/{len(rows)} articles")
+    return {
+        "success": True,
+        "processed": len(rows),
+        "filled": filled,
+        "still_missing": still_missing,
+    }
 
 
 @celery_app.task(name="app.tasks.fetch_tasks.cleanup_old_articles")

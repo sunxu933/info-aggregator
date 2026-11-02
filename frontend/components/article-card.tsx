@@ -15,6 +15,15 @@ interface ArticleCardProps {
     url: string
     source_name?: string
     published_at?: string
+    /**
+     * true 表示 published_at 其实是"收录时间"（源站没给发布日期），
+     * 这时展示成"收录于…"而不是冒充发布时间。
+     */
+    published_at_estimated?: boolean
+    /** 原文标题（有中文译文时同时给出，方便对照） */
+    title_original?: string
+    /** true 表示标题/摘要是中文译文 */
+    translated?: boolean
     final_score?: number
     final_rank_score?: number
     depth_score?: number
@@ -40,6 +49,13 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
   const score = article.final_score ?? article.final_rank_score
   const summary = article.content_summary || article.excerpt
   const time = formatTime(article.published_at)
+  // 源站没给发布日期时，后端回退成"收录时间"并打 estimated 标记 ——
+  // 这时必须说清楚是收录时间，否则一篇 2024 年的旧文会显示成"今天"。
+  const timeLabel = article.published_at_estimated
+    ? time
+      ? `收录于 ${time}`
+      : null
+    : time
 
   return (
     <Card className="hover:shadow-md transition-shadow">
@@ -68,6 +84,12 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
               {article.title}
             </a>
 
+            {article.translated && article.title_original && (
+              <div className="mt-1 text-xs text-muted-foreground line-clamp-1">
+                原文: {article.title_original}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-3 mt-2 text-sm">
               {article.source_name && (
                 <span className="text-muted-foreground">
@@ -75,7 +97,18 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
                 </span>
               )}
 
-              {time && <span className="text-muted-foreground">{time}</span>}
+              {timeLabel && (
+                <span
+                  className="text-muted-foreground"
+                  title={
+                    article.published_at_estimated
+                      ? '源站未标注发布日期，此处为平台收录时间'
+                      : undefined
+                  }
+                >
+                  {timeLabel}
+                </span>
+              )}
 
               {score !== undefined && score !== null && (
                 <QualityBadge score={score} />

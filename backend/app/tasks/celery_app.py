@@ -85,6 +85,7 @@ celery_app = Celery(
         "app.tasks.scoring_tasks",
         "app.tasks.embedding_tasks",
         "app.tasks.monitor_tasks",
+        "app.tasks.translation_tasks",
     ],
 )
 
@@ -209,6 +210,33 @@ if settings.celery_beat_schedule_enabled:
             "task": "app.tasks.fetch_tasks.cleanup_old_articles",
             "schedule": crontab(hour=4, minute=0, day_of_week=0),
             "options": {"queue": "default"},
+        },
+        # Backfill published_at for stored articles.
+        # 78% of web_scrape articles were stored without a publication date
+        # (the old extractor only knew article:published_time). The extractor
+        # is fixed now, but stored articles are never re-fetched, so they keep
+        # their empty date. This task re-fetches only the article page and
+        # writes the date back — no re-ingest, no re-scoring.
+        "backfill-published-dates": {
+            "task": "app.tasks.fetch_tasks.backfill_published_dates_task",
+            "schedule": crontab(minute=20),
+            "options": {
+                "queue": "default",
+                "kwargs": {"limit": settings.published_date_backfill_batch_size},
+            },
+        },
+        # Auto-translate non-Chinese articles into Chinese.
+        # 18.7% of the corpus is English-source (1514 articles with
+        # language='en'); Chinese readers should not have to read English
+        # titles. Translation has its own daily budget so it cannot starve
+        # the scoring quota.
+        "translate-pending-articles": {
+            "task": "app.tasks.translation_tasks.translate_pending_articles_task",
+            "schedule": crontab(minute=40),
+            "options": {
+                "queue": "scoring",
+                "kwargs": {"limit": settings.translation_batch_size},
+            },
         },
         # Stage 2 scoring - every 2 hours
         "score-stage2-hourly": {

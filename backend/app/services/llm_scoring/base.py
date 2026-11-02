@@ -72,6 +72,58 @@ class LLMClient(ABC):
         """提供商名称"""
         pass
 
+    async def chat(
+        self,
+        prompt: str,
+        *,
+        max_tokens: int = 1000,
+        temperature: float = 0,
+        system: str | None = None,
+    ) -> str:
+        """发一条 chat 请求并返回文本内容。
+
+        评分之外还需要 LLM 的场景（翻译、摘要等）。三家客户端的差异只在
+        API_URL 和默认模型，所以这个通用入口放在基类里一次实现。
+
+        Args:
+            prompt: 用户提示词
+            max_tokens: 最大生成 token 数
+            temperature: 采样温度（翻译用 0，保证可复现）
+            system: 可选的 system 提示
+
+        Returns:
+            模型返回的文本
+
+        Raises:
+            httpx.HTTPStatusError: 接口返回错误状态
+            ValueError: 返回体里没有可读的内容
+        """
+        messages: list[dict[str, str]] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+
+        response = await self._post_chat(
+            self._client,
+            {
+                "model": self.model,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            },
+        )
+        response.raise_for_status()
+
+        try:
+            payload = response.json()
+            content = payload["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise ValueError(f"{self.provider_name} returned an unexpected envelope") from exc
+
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError(f"{self.provider_name} returned empty content")
+        return content
+
     async def _post_chat(
         self,
         client: httpx.AsyncClient,

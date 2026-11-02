@@ -35,6 +35,120 @@ _MAX_SCOPE_TEXT = 300
 # 向上查找的层数（链接 -> 父 -> 祖父）
 _MAX_PARENT_LEVELS = 3
 
+# 日期文本节点的长度上限（超过就不像"一个日期"了）
+_MAX_DATE_TEXT = 40
+
+
+def collect_listing_dates(soup, base_url: str) -> dict[str, datetime]:
+    """从列表页批量提取 {文章URL: 发布日期}。
+
+    为什么不用"链接旁边找日期"
+    -------------------------
+    表格排版里日期在**兄弟节点**而不是祖先容器里::
+
+        <tr><td><a href="/x.html">标题</a></td><td>2026-09-29</td></tr>
+
+    只看祖先容器（find_date_near）拿不到它 —— 实测回填命中率 0。
+
+    这里的做法：**按文档顺序**把链接与日期节点排成一条序列，然后给每个日期
+    配"它前面最近的链接"。列表页几乎都是"标题在前、日期在后"，往前回溯
+    最多几个事件即可命中；同一条链接只保留第一次配到的日期。
+
+    Args:
+        soup: 列表页的 BeautifulSoup 对象
+        base_url: 列表页地址（用于把相对链接补成绝对地址）
+
+    Returns:
+        {绝对URL: datetime}
+    """
+    if soup is None:
+        return {}
+
+    from urllib.parse import urljoin, urlparse
+
+    from bs4 import NavigableString, Tag
+
+    events: list[tuple[str, object]] = []
+    for el in soup.descendants:
+        if isinstance(el, Tag) and el.name == "a" and el.get("href"):
+            events.append(("link", el))
+        elif isinstance(el, NavigableString):
+            raw = str(el).strip()
+            if raw and len(raw) <= _MAX_DATE_TEXT:
+                parsed = parse_date_from_text(raw)
+                if parsed is not None:
+                    events.append(("date", parsed))
+
+    base_host = urlparse(base_url).netloc
+    out: dict[str, datetime] = {}
+
+    for idx, (kind, value) in enumerate(events):
+        if kind != "date":
+            continue
+        # 往前找最近的链接（最多回溯 6 个事件）
+        anchor = None
+        for back in range(idx - 1, max(-1, idx - 7), -1):
+            if events[back][0] == "link":
+                anchor = events[back][1]
+                break
+        if anchor is None:
+            # 少数列表页日期在标题前面，往后找
+            for fwd in range(idx + 1, min(len(events), idx + 3)):
+                if events[fwd][0] == "link":
+                    anchor = events[fwd][1]
+                    break
+        if anchor is None:
+            continue
+
+        href = anchor.get("href") or ""
+        if href.startswith(("javascript:", "mailto:", "#")):
+            continue
+        full = urljoin(base_url, href)
+        if urlparse(full).netloc != base_host:
+            continue
+        out.setdefault(full, value)  # type: ignore[arg-type]
+
+    return out
+
+
+def find_date_near_title(soup) -> datetime | None:
+    """在正文页的标题附近找发布日期。
+
+    很多站点（政府站、媒体站）把日期放在**标题下方**那一行，形如::
+
+        <h1>关于印发《…》的通知</h1>
+        <div class="info">2026-10-29 10:00  来源: xx局</div>
+
+    meta 里没有 published_time、JSON-LD 里也没有 datePublished 时，
+    只有这条路能拿到日期。实测全库 web_scrape 来源的文章有 78% 缺日期，
+    大部分就卡在这里。
+
+    Args:
+        soup: BeautifulSoup 解析后的正文页
+
+    Returns:
+        datetime 或 None
+    """
+    if soup is None:
+        return None
+
+    title_el = soup.find("h1") or soup.find("h2")
+    if title_el is None:
+        return None
+
+    node = title_el
+    for _ in range(3):
+        node = node.parent
+        if node is None:
+            break
+        text = node.get_text(" ", strip=True)
+        if not text or len(text) > _MAX_SCOPE_TEXT:
+            break
+        parsed = parse_date_from_text(text)
+        if parsed is not None:
+            return parsed
+    return None
+
 
 def parse_date_from_text(text: str) -> datetime | None:
     """从一段文本里提取日期。

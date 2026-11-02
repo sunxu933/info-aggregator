@@ -151,7 +151,28 @@ class ArticleResponse(
     """Schema for article response."""
 
     id: int = Field(..., description="Article ID")
-    published_at: datetime | None = Field(None, description="Publication date")
+    title_original: str | None = Field(
+        None,
+        description="Original title (kept when a Chinese translation is displayed)",
+    )
+    translated: bool = Field(
+        default=False,
+        description="True when title/excerpt show the Chinese translation",
+    )
+    published_at: datetime | None = Field(
+        None,
+        description=(
+            "Publication date; falls back to the fetch time when the source "
+            "publishes no date (see published_at_estimated)"
+        ),
+    )
+    published_at_estimated: bool = Field(
+        default=False,
+        description=(
+            "True when published_at is actually the fetch time (source "
+            "published no date) — clients should label it as 'collected on'"
+        ),
+    )
     fetched_at: datetime = Field(..., description="When article was fetched")
     processing_status: str = Field(..., description="Processing status")
     error_message: str | None = Field(None, description="Error message if any")
@@ -189,10 +210,23 @@ class Top20Item(BaseModel):
 
     rank: int = Field(..., ge=1, le=20, description="Rank position")
     article_id: int = Field(..., description="Article ID")
-    title: str = Field(..., description="Article title")
+    title: str = Field(..., description="Article title (Chinese translation when available)")
+    title_original: str | None = Field(
+        None, description="Original title when a translation is displayed"
+    )
+    translated: bool = Field(
+        default=False, description="True when the title is a Chinese translation"
+    )
     url: str = Field(..., description="Article URL")
     source_name: str = Field(..., description="Source name")
     published_at: datetime | None = Field(None, description="Publication date")
+    published_at_estimated: bool = Field(
+        default=False,
+        description=(
+            "True when published_at is actually the fetch time — clients "
+            "should label it as 'collected on'"
+        ),
+    )
     final_score: float = Field(..., description="Final score")
     percentile: float = Field(..., description="Percentile rank")
     excerpt: str | None = Field(None, description="Article excerpt")

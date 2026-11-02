@@ -6,7 +6,7 @@ Uses trafilatura for main content extraction with fallback strategies.
 
 import hashlib
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urljoin
 
@@ -15,12 +15,38 @@ from bs4 import BeautifulSoup
 from app.utils.lazy_import import LazyModule
 from app.utils.logger import get_logger
 
+from ..date_hints import find_date_near_title, parse_date_from_text
 from ..models import ArticleData
 
 logger = get_logger(__name__)
 
 # trafilatura costs ~32 MB resident and is only needed on the fetch path.
 trafilatura = LazyModule("trafilatura")
+
+# 发布时间的 meta 名字（比较时统一小写）。
+#
+# 政府站/媒体站五花八门，只认 article:published_time 时 web_scrape 来源的
+# 文章有 78% 缺 published_at。实测在用的名字：
+#   pubdate / PubDate / publishdate / publish_date / date / DC.date
+#   og:published_time / og:updated_time / sailthru.date / citation_publication_date
+_PUBLISHED_META_NAMES = {
+    "pubdate",
+    "publishdate",
+    "publish_date",
+    "published",
+    "publication_date",
+    "date",
+    "dc.date",
+    "dc.date.issued",
+    "og:published_time",
+    "og:updated_time",
+    "sailthru.date",
+    "citation_publication_date",
+    "parsely-pub-date",
+    "lastmod",
+    "modified",
+    "revision",
+}
 
 
 class ArticleParser:
@@ -147,6 +173,17 @@ class ArticleParser:
                     metadata["published_at"] = self._parse_iso_date(content)
                 elif name == "article:modified_time":
                     metadata["updated_at"] = self._parse_iso_date(content)
+                elif name.lower() in _PUBLISHED_META_NAMES:
+                    # 政府站与媒体站五花八门的发布时间 meta：
+                    #   <meta name="pubdate" content="2026-10-29">
+                    #   <meta name="PubDate" ...>            （大小写混用）
+                    #   <meta name="DC.date" ...>
+                    #   <meta property="og:published_time" ...>
+                    # 只认 article:published_time 时，web_scrape 来源的文章
+                    # 有 78% 缺 published_at —— 大部分就卡在这些名字上。
+                    parsed = self._parse_iso_date(content) or self._parse_loose_date(content)
+                    if parsed is not None:
+                        metadata.setdefault("published_at", parsed)
                 elif name == "og:title":
                     metadata["og_title"] = content
                 elif name == "og:url":
@@ -167,16 +204,45 @@ class ArticleParser:
                         data = data[0]
 
                     if isinstance(data, dict):
-                        if data.get("@type") == "NewsArticle":
-                            metadata["title"] = data.get("headline")
-                            metadata["author"] = self._extract_author_from_jsonld(
-                                data.get("author")
+                        # JSON-LD 的 @type 可能是 NewsArticle / Article /
+                        # BlogPosting / Report…，别只认一种；只要有
+                        # datePublished 就用。
+                        item_type = data.get("@type")
+                        if isinstance(item_type, list):
+                            item_type = next(
+                                (t for t in item_type if "Article" in str(t)), None
                             )
-                            metadata["published_at"] = self._parse_iso_date(
+                        if "Article" in str(item_type) or data.get("datePublished"):
+                            metadata.setdefault("title", data.get("headline"))
+                            if data.get("author"):
+                                metadata.setdefault(
+                                    "author",
+                                    self._extract_author_from_jsonld(data.get("author")),
+                                )
+                            parsed = self._parse_iso_date(
                                 data.get("datePublished")
-                            )
+                            ) or self._parse_loose_date(data.get("datePublished"))
+                            if parsed is not None:
+                                metadata["published_at"] = parsed
                 except (json.JSONDecodeError, TypeError):
                     pass
+
+            # <time datetime="..."> —— 语义化 HTML 的标准位置
+            if "published_at" not in metadata:
+                for time_el in soup.find_all("time"):
+                    raw = time_el.get("datetime") or time_el.get_text(strip=True)
+                    parsed = self._parse_iso_date(raw) or self._parse_loose_date(raw)
+                    if parsed is not None:
+                        metadata["published_at"] = parsed
+                        break
+
+            # 标题就近兜底：政府站/媒体站常把日期放在标题下方那一行
+            # （<h1>标题</h1><div class="info">2026-10-29 来源:xx局</div>），
+            # meta 和 JSON-LD 都没有时只有这条路能拿到。
+            if "published_at" not in metadata:
+                parsed = find_date_near_title(soup)
+                if parsed is not None:
+                    metadata["published_at"] = parsed
 
             # Detect language from html tag
             html_tag = soup.find("html")
@@ -258,13 +324,60 @@ class ArticleParser:
         return excerpt
 
     def _parse_iso_date(self, date_string: str) -> datetime | None:
-        """Parse ISO 8601 date string."""
+        """Parse ISO 8601 date string（归一为 naive UTC）。"""
         if not date_string:
             return None
 
         try:
-            return datetime.fromisoformat(date_string.replace("Z", "+00:00"))
+            return self._to_naive_utc(
+                datetime.fromisoformat(date_string.replace("Z", "+00:00"))
+            )
         except (ValueError, AttributeError):
+            return None
+
+    @staticmethod
+    def _to_naive_utc(value: datetime) -> datetime:
+        """转成 naive UTC。
+
+        ``articles.published_at`` 是 TIMESTAMP WITHOUT TIME ZONE，而页面上的
+        日期常带时区（Z / +08:00）。直接写库会报
+        "can't subtract offset-naive and offset-aware datetimes"。
+        """
+        if value.tzinfo is None:
+            return value
+        return value.astimezone(UTC).replace(tzinfo=None)
+
+    def _parse_loose_date(self, date_string: str | None) -> datetime | None:
+        """解析非 ISO 的日期字符串。
+
+        政府站的 meta 内容经常是 "2026-10-29 10:00" / "2026年10月29日" /
+        "10/29/2026" 这类写法，ISO 解析器一律失败。
+        """
+        if not date_string:
+            return None
+
+        text = str(date_string).strip()
+
+        # 纯日期文本直接走共用提取器（支持 2026-10-29 / 2026.10.29 /
+        # 2026/10/29 / 2026年10月29日）
+        parsed = parse_date_from_text(text)
+        if parsed is not None:
+            return parsed
+
+        # 带时间的 ISO 变体："2026-10-29T10:00:00+08:00" / "2026-10-29 10:00"
+        iso_ish = text.replace("/", "-")
+        try:
+            return self._to_naive_utc(
+                datetime.fromisoformat(iso_ish.replace("Z", "+00:00"))
+            )
+        except (ValueError, AttributeError):
+            pass
+
+        try:
+            from dateutil import parser as date_parser
+
+            return self._to_naive_utc(date_parser.parse(text, fuzzy=True))
+        except Exception:
             return None
 
     def _extract_author_from_jsonld(self, author_data: Any) -> str | None:

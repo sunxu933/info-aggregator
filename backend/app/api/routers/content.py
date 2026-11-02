@@ -28,6 +28,8 @@ from app.db.base import get_db
 from app.models.article import Article
 from app.models.user import User
 
+from ._display import display_excerpt, display_title, time_fields
+
 router = APIRouter(
     prefix="/content",
     tags=["content"],
@@ -102,15 +104,15 @@ async def list_items(
         "limit": limit,
         "items": [
             {
+                **time_fields(article),
                 "id": article.id,
-                "title": article.title,
+                "title": display_title(article),
                 "url": article.url,
-                "excerpt": article.excerpt,
+                "excerpt": display_excerpt(article),
                 "source_name": article.source.name if article.source else None,
                 "domain_id": article.domain_id,
                 "domain_name": article.domain.name if article.domain else None,
                 "language": article.language,
-                "published_at": article.published_at.isoformat() if article.published_at else None,
                 "final_rank_score": article.final_rank_score,
                 "final_rank_percentile": article.final_rank_percentile,
                 "is_top20": article.is_top20,
@@ -160,10 +162,10 @@ async def get_item(
 
     return {
         "id": article.id,
-        "title": article.title,
+        "title": display_title(article),
         "url": article.url,
         "content": article.content,
-        "excerpt": article.excerpt,
+        "excerpt": display_excerpt(article),
         "author": article.author,
         "source_id": article.source_id,
         "source": {
@@ -177,7 +179,7 @@ async def get_item(
             "name": article.domain.name,
         } if article.domain else None,
         "language": article.language,
-        "published_at": article.published_at.isoformat() if article.published_at else None,
+        **time_fields(article),
         "fetched_at": article.fetched_at.isoformat() if article.fetched_at else None,
         "word_count": article.word_count,
         "is_duplicate": article.is_duplicate,
@@ -268,11 +270,11 @@ async def get_feed(
         "items": [
             {
                 "id": article.id,
-                "title": article.title,
+                "title": display_title(article),
                 "url": article.url,
-                "excerpt": article.excerpt,
+                "excerpt": display_excerpt(article),
                 "source_name": article.source.name if article.source else None,
-                "published_at": article.published_at.isoformat() if article.published_at else None,
+                **time_fields(article),
                 "final_rank_score": article.final_rank_score,
                 "final_rank_percentile": article.final_rank_percentile,
                 "daily_rank": article.daily_rank,
@@ -342,12 +344,12 @@ async def get_trending(
         "items": [
             {
                 "id": article.id,
-                "title": article.title,
+                "title": display_title(article),
                 "url": article.url,
-                "excerpt": article.excerpt,
+                "excerpt": display_excerpt(article),
                 "source_name": article.source.name if article.source else None,
                 "domain_name": article.domain.name if article.domain else None,
-                "published_at": article.published_at.isoformat() if article.published_at else None,
+                **time_fields(article),
                 "final_rank_score": article.final_rank_score,
                 "language": article.language,
             }
@@ -426,12 +428,12 @@ async def search_content(
         "items": [
             {
                 "id": article.id,
-                "title": article.title,
+                "title": display_title(article),
                 "url": article.url,
-                "excerpt": article.excerpt,
+                "excerpt": display_excerpt(article),
                 "source_name": article.source.name if article.source else None,
                 "domain_name": article.domain.name if article.domain else None,
-                "published_at": article.published_at.isoformat() if article.published_at else None,
+                **time_fields(article),
                 "final_rank_score": article.final_rank_score,
                 "language": article.language,
             }

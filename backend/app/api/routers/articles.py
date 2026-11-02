@@ -30,6 +30,8 @@ from app.schemas.article import (
     Top20Response,
 )
 
+from ._display import display_excerpt, display_published_at, display_title, time_fields
+
 router = APIRouter(prefix="/articles", tags=["articles"])
 
 
@@ -69,6 +71,13 @@ def _article_to_response_dict(article) -> dict:
     # Extract source_name from loaded relationship
     if hasattr(article, "source") and article.source is not None:
         data["source_name"] = getattr(article.source, "name", None)
+    # 发布日期缺失时回退到"收录时间"并打标记（见 _display.display_published_at）
+    data.update(time_fields(article))
+    # 有中文译文时，标题与摘要用译文（原文保留在 title/excerpt 里）
+    data["title"] = display_title(article)
+    data["excerpt"] = display_excerpt(article)
+    data["title_original"] = getattr(article, "title", None)
+    data["translated"] = bool(getattr(article, "title_zh", None))
     return data
 
 
@@ -267,13 +276,15 @@ async def get_global_top20(
         Top20Item(
             rank=idx + 1,
             article_id=article.id,
-            title=article.title,
+            title=display_title(article),
+            title_original=getattr(article, 'title', None),
+            translated=bool(getattr(article, 'title_zh', None)),
             url=article.url,
             source_name=article.source.name if article.source else "Unknown",
             published_at=article.published_at,
             final_score=round(article.final_rank_score or 0, 4),
             percentile=round(article.final_rank_percentile or 0, 2),
-            excerpt=article.excerpt,
+            excerpt=display_excerpt(article),
         )
         for idx, article in enumerate(articles)
     ]
@@ -365,13 +376,16 @@ async def get_top20(
         Top20Item(
             rank=idx + 1,
             article_id=article.id,
-            title=article.title,
+            title=display_title(article),
+            title_original=getattr(article, 'title', None),
+            translated=bool(getattr(article, 'title_zh', None)),
             url=article.url,
             source_name=article.source.name if article.source else "Unknown",
-            published_at=article.published_at,
+            published_at=display_published_at(article)[0],
+            published_at_estimated=display_published_at(article)[1],
             final_score=round(article.final_rank_score or 0, 4),
             percentile=round(article.final_rank_percentile or 0, 2),
-            excerpt=article.excerpt,
+            excerpt=display_excerpt(article),
         )
         for idx, article in enumerate(articles)
     ]
