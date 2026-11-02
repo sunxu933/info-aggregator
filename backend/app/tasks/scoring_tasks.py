@@ -1335,6 +1335,97 @@ async def _aggregate_scores_async(domain_id: int, date: str | None) -> dict[str,
         }
 
 
+def _parse_fast_track_domain_ids() -> list[int]:
+    """解析配置里的高频 Top20 域 ID 列表（逗号分隔）。
+
+    非法项跳过而不是抛错 —— 配置写错不该让整个 beat 任务失败。
+    """
+    raw = (settings.top20_fast_track_domain_ids or "").strip()
+    if not raw:
+        return []
+    ids: list[int] = []
+    for part in raw.replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            ids.append(int(part))
+        except ValueError:
+            logger.warning(f"Ignoring invalid fast-track domain id: {part!r}")
+    return ids
+
+
+async def _refresh_top20_for_domain(domain_id: int, date: str | None) -> dict[str, Any]:
+    """重算某域的最终分并重排 Top20（顺序执行，保证聚合先于排序）。
+
+    聚合与排序放在同一个协程里而不是各自 ``.delay()``：两个独立消息
+    落到多 worker 上时可能乱序，导致"用旧分数重排 Top20"。
+    """
+    agg = await _aggregate_scores_async(domain_id, date)
+    top = await _generate_top20_async(domain_id, date)
+    return {
+        "domain_id": domain_id,
+        "aggregated": agg.get("articles_updated", 0),
+        "top20_count": top.get("top20_count", 0),
+        "success": bool(top.get("success")),
+    }
+
+
+@celery_app.task(name="app.tasks.scoring_tasks.refresh_fast_track_top20_task")
+def refresh_fast_track_top20_task(date: str | None = None) -> dict[str, Any]:
+    """为时效敏感域高频刷新 Top20（默认每 30 分钟）。
+
+    背景：beat 的 Top20 生成只有每天一次（01:00）。对"及时了解各地房地产
+    新政"这类需求，新政即使当天抓进来了，榜单也要等到第二天才重排。
+
+    启用方式：在 .env 里设 ``TOP20_FAST_TRACK_DOMAIN_IDS=21``（逗号分隔）。
+    未配置时本任务直接空转，其余领域行为完全不变。
+    """
+    domain_ids = _parse_fast_track_domain_ids()
+    if not domain_ids:
+        return {
+            "success": True,
+            "domains_processed": 0,
+            "message": "No fast-track domains configured",
+        }
+
+    try:
+        return asyncio.run(_refresh_fast_track_top20_async(domain_ids, date))
+    except Exception as e:
+        logger.error(f"Error in refresh_fast_track_top20_task: {e}", exc_info=True)
+        return {
+            "success": False,
+            "error": str(e),
+            "domains_processed": 0,
+        }
+
+
+async def _refresh_fast_track_top20_async(
+    domain_ids: list[int], date: str | None
+) -> dict[str, Any]:
+    per_domain = []
+    for domain_id in domain_ids:
+        try:
+            result = await _refresh_top20_for_domain(domain_id, date)
+            per_domain.append(result)
+            logger.info(
+                f"Fast-track Top20 for domain {domain_id}: "
+                f"{result['aggregated']} aggregated, {result['top20_count']} in Top20"
+            )
+        except Exception as e:
+            logger.error(f"Fast-track Top20 failed for domain {domain_id}: {e}", exc_info=True)
+            per_domain.append(
+                {"domain_id": domain_id, "success": False, "error": str(e)}
+            )
+
+    return {
+        "success": True,
+        "domains_processed": len(domain_ids),
+        "domains_succeeded": sum(1 for r in per_domain if r.get("success")),
+        "per_domain": per_domain,
+    }
+
+
 @celery_app.task(name="app.tasks.scoring_tasks.generate_top20_task")
 def generate_top20_task(
     domain_id: int | None = None, date: str | None = None
@@ -1951,4 +2042,5 @@ __all__ = [
     "daily_scoring_workflow",
     "batch_daily_workflow",
     "cleanup_old_top20",
+    "refresh_fast_track_top20_task",
 ]

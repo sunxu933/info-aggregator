@@ -228,6 +228,17 @@ if settings.celery_beat_schedule_enabled:
             "schedule": crontab(hour=1, minute=0),
             "options": {"queue": "scoring"},
         },
+        # Fast-track Top20 refresh for time-sensitive domains
+        # (e.g. the real-estate policy domain). The daily Top20 job above
+        # would leave a freshly crawled policy out of the ranking until the
+        # next 01:00 run. Domains listed in TOP20_FAST_TRACK_DOMAIN_IDS get
+        # their final scores re-aggregated and Top20 re-ranked on this
+        # faster cadence. No-op when the setting is empty.
+        "generate-top20-fast-track": {
+            "task": "app.tasks.scoring_tasks.refresh_fast_track_top20_task",
+            "schedule": crontab(minute=f"*/{settings.top20_fast_track_interval_minutes}"),
+            "options": {"queue": "scoring"},
+        },
         # Batch daily workflow - daily at 3 AM
         "batch-daily-workflow": {
             "task": "app.tasks.scoring_tasks.batch_daily_workflow",

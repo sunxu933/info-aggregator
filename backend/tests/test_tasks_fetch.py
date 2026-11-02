@@ -1536,3 +1536,181 @@ class TestStaleFetchMarker:
             await fetch_tasks._mark_stale_fetches([1, 2, 3])
 
         assert marked == [[1, 2, 3]]
+
+
+@pytest.mark.unit
+class TestFetchIntervalOverride:
+    """fetch_interval_minutes 覆盖节奏（政策类时效敏感信源）。
+
+    默认节奏对政府政策栏目页太慢（web_scrape 每天一次）——地方住建局随时
+    可能发新政，"一天看一次"意味着最多迟到 24 小时。覆盖列让单源提频：
+    非空源按 last_fetch_at < now - N 分钟 精确到期，其余源行为不变。
+    """
+
+    def _scrape_source(
+        self,
+        source_id: int,
+        name: str,
+        last_fetch_at: datetime | None,
+        interval: int | None = None,
+        fetch_strategy: str = "web_scrape",
+    ) -> Source:
+        return Source(
+            id=source_id,
+            domain_id=1,
+            name=name,
+            url=f"https://gov.example.com/{source_id}",
+            fetch_strategy=fetch_strategy,
+            source_type="web",
+            status="active",
+            is_active=True,
+            consecutive_failures=0,
+            last_fetch_at=last_fetch_at,
+            fetch_interval_minutes=interval,
+        )
+
+    async def _run(self, db_session):
+        with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
+             patch("app.tasks.fetch_tasks.fetch_source_task") as mock_task:
+            mock_task.delay = Mock()
+            result = await _schedule_fetch_async()
+        return result, mock_task
+
+    @pytest.mark.asyncio
+    async def test_override_fetches_within_same_day(self, db_session):
+        """web_scrape 源当天已抓但已过覆盖间隔（60 分钟）→ 应入队（旧行为会跳过）。"""
+        domain = Domain(id=1, name="gov.cn")
+        db_session.add(domain)
+        await db_session.flush()
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        db_session.add(
+            self._scrape_source(1, "政策栏目页", now - timedelta(minutes=90), interval=60)
+        )
+        await db_session.commit()
+
+        result, mock_task = await self._run(db_session)
+
+        assert result["sources_queued"] == 1
+        assert mock_task.delay.call_count == 1
+        assert mock_task.delay.call_args[0][0] == 1
+
+    @pytest.mark.asyncio
+    async def test_override_not_yet_due_is_skipped(self, db_session):
+        """覆盖间隔 120 分钟，30 分钟前刚抓过 → 不入队。"""
+        domain = Domain(id=1, name="gov.cn")
+        db_session.add(domain)
+        await db_session.flush()
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        db_session.add(
+            self._scrape_source(1, "政策栏目页", now - timedelta(minutes=30), interval=120)
+        )
+        await db_session.commit()
+
+        result, mock_task = await self._run(db_session)
+
+        assert result["sources_queued"] == 0
+        mock_task.delay.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_default_daily_unchanged_without_override(self, db_session):
+        """无覆盖列的 web_scrape 源刚抓过 → 仍按每天一次节奏跳过（行为不变）。"""
+        domain = Domain(id=1, name="gov.cn")
+        db_session.add(domain)
+        await db_session.flush()
+
+        db_session.add(
+            self._scrape_source(1, "普通栏目页", datetime.now(UTC).replace(tzinfo=None))
+        )
+        await db_session.commit()
+
+        result, mock_task = await self._run(db_session)
+
+        assert result["sources_queued"] == 0
+        mock_task.delay.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_default_rss_hourly_unchanged_without_override(self, db_session):
+        """无覆盖列的 rss 源 90 分钟前抓过 → 每小时节奏照常入队（回归保护）。"""
+        domain = Domain(id=1, name="blog.com")
+        db_session.add(domain)
+        await db_session.flush()
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        db_session.add(
+            self._scrape_source(
+                1, "RSS 源", now - timedelta(minutes=90), fetch_strategy="rss"
+            )
+        )
+        await db_session.commit()
+
+        result, mock_task = await self._run(db_session)
+
+        assert result["sources_queued"] == 1
+
+    @pytest.mark.asyncio
+    async def test_default_rss_recently_fetched_skipped(self, db_session):
+        """无覆盖列的 rss 源 30 分钟前抓过 → 未到 1 小时，不入队（回归保护）。"""
+        domain = Domain(id=1, name="blog.com")
+        db_session.add(domain)
+        await db_session.flush()
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        db_session.add(
+            self._scrape_source(
+                1, "RSS 源", now - timedelta(minutes=30), fetch_strategy="rss"
+            )
+        )
+        await db_session.commit()
+
+        result, mock_task = await self._run(db_session)
+
+        assert result["sources_queued"] == 0
+        mock_task.delay.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_override_shortens_rss_interval(self, db_session):
+        """rss 源 30 分钟前抓过、覆盖 15 分钟 → 覆盖生效入队（默认节奏会跳过）。"""
+        domain = Domain(id=1, name="blog.com")
+        db_session.add(domain)
+        await db_session.flush()
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        db_session.add(
+            self._scrape_source(
+                1, "高频 RSS", now - timedelta(minutes=30),
+                interval=15, fetch_strategy="rss",
+            )
+        )
+        await db_session.commit()
+
+        result, mock_task = await self._run(db_session)
+
+        assert result["sources_queued"] == 1
+        assert mock_task.delay.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_mixed_sources_skipped_not_due_counted(self, db_session):
+        """粗筛候选集里的"未到期"源由精筛剔除，并计入 skipped_not_due。
+
+        A（覆盖 15 分钟，30 分钟前抓过）到期；B（覆盖 60 分钟，30 分钟前抓过）
+        被 SQL 粗筛带入（下界=15 分钟）但被精筛剔除。
+        """
+        domain = Domain(id=1, name="gov.cn")
+        db_session.add(domain)
+        await db_session.flush()
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        db_session.add_all([
+            self._scrape_source(1, "到期源", now - timedelta(minutes=30), interval=15),
+            self._scrape_source(2, "未到期源", now - timedelta(minutes=30), interval=60),
+        ])
+        await db_session.commit()
+
+        result, mock_task = await self._run(db_session)
+
+        assert result["sources_queued"] == 1
+        assert result["skipped_not_due"] == 1
+        assert mock_task.delay.call_count == 1
+        assert mock_task.delay.call_args[0][0] == 1

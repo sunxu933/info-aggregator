@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from redis.asyncio import from_url
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -866,25 +866,80 @@ def schedule_fetch_task() -> dict[str, Any]:
         }
 
 
+def _as_naive_utc(value: datetime) -> datetime:
+    """把 datetime 归一为 naive UTC。
+
+    DB 列 ``sources.last_fetch_at`` 是 naive UTC（TIMESTAMP WITHOUT TIME
+    ZONE），但调用方（测试、API 写入）可能传入 aware datetime。精筛在
+    Python 侧做比较，必须先统一时区，否则 aware/naive 混比会 TypeError。
+    """
+    if value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    return value
+
+
+def _source_fetch_due(
+    source: Source,
+    *,
+    now: datetime,
+    one_hour_ago: datetime,
+    today_start: datetime,
+) -> bool:
+    """逐源精确判定"按其生效采集节奏是否已到期"。
+
+    SQL 候选集是各节奏条件的并集（粗超集），此处收口：
+
+    - ``fetch_interval_minutes`` 非空（覆盖节奏）: last_fetch_at < now - 覆盖分钟
+    - 否则走策略默认: rss 每小时 / 其他每天一次
+    - suspended（冷却已过，由 _crawlable_filter 放行）与从未抓过的源恒到期
+    """
+    if source.status == "suspended":
+        return True
+    if source.last_fetch_at is None:
+        return True
+    last_fetch_at = _as_naive_utc(source.last_fetch_at)
+    if source.fetch_interval_minutes is not None:
+        return last_fetch_at < now - timedelta(
+            minutes=source.fetch_interval_minutes
+        )
+    if source.fetch_strategy == "rss":
+        return last_fetch_at < one_hour_ago
+    return last_fetch_at < today_start
+
+
 async def _schedule_fetch_async() -> dict[str, Any]:
     """
     Async implementation of scheduled fetch.
 
-    Fetch frequency by strategy:
-      - RSS sources: checked every hour (last_fetch_at < 1h ago)
-      - web_scrape sources: checked once per day (last_fetch_at < today_start)
+    Fetch frequency:
+      - Per-source override: fetch_interval_minutes wins over everything
+        (time-sensitive sources such as government policy pages)
+      - RSS sources (default): checked every hour (last_fetch_at < 1h ago)
+      - web_scrape sources (default): checked once per day (last_fetch_at < today_start)
       - Never-fetched sources: always included
       - Suspended sources: included for cooldown retry
+
+    The SQL WHERE is a coarse superset of all cadence branches; the exact
+    per-source decision is made in ``_source_fetch_due`` (interval
+    arithmetic is not portable across PostgreSQL / SQLite).
     """
     async with get_db_context() as db:
-        today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-        one_hour_ago = datetime.utcnow() - timedelta(hours=1)
+        now = datetime.utcnow()
+        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        one_hour_ago = now - timedelta(hours=1)
 
         # 0) 回收僵尸任务行，并收集仍在进行中的信源（去重锚点）
         reaped = await _reap_stale_fetch_tasks(db)
         if reaped:
             logger.warning(f"Reaped {reaped} stale fetch task rows")
         busy = await _open_task_source_ids(db)
+
+        # 覆盖节奏的 SQL 粗筛下界：全库最小覆盖值（NULL 不参与，缺省 60）。
+        # 逐源精确判定在 Python 侧 _source_fetch_due 完成。
+        min_override = (
+            await db.execute(select(func.min(Source.fetch_interval_minutes)))
+        ).scalar()
+        coarse_minutes = min_override if min_override is not None else 60
 
         query = select(Source).where(
             and_(
@@ -895,15 +950,20 @@ async def _schedule_fetch_async() -> dict[str, Any]:
                     Source.status == "suspended",
                     # Never fetched yet
                     Source.last_fetch_at.is_(None),
-                    # RSS: hourly check
+                    # Default RSS: hourly check
                     and_(
                         Source.fetch_strategy == "rss",
                         Source.last_fetch_at < one_hour_ago,
                     ),
-                    # web_scrape / others: daily check
+                    # Default web_scrape / others: daily check
                     and_(
                         Source.fetch_strategy != "rss",
                         Source.last_fetch_at < today_start,
+                    ),
+                    # Override cadence: coarse superset, refined per source below
+                    and_(
+                        Source.fetch_interval_minutes.isnot(None),
+                        Source.last_fetch_at < now - timedelta(minutes=coarse_minutes),
                     ),
                 ),
             )
@@ -913,14 +973,23 @@ async def _schedule_fetch_async() -> dict[str, Any]:
         candidates = result.scalars().all()
 
         # 已排队/执行中的信源不再重复入队 —— 这是队列自我放大的闸门
-        sources = [s for s in candidates if s.id not in busy]
-        skipped_queued = len(candidates) - len(sources)
+        due = [s for s in candidates if s.id not in busy]
+        sources = [
+            s
+            for s in due
+            if _source_fetch_due(
+                s, now=now, one_hour_ago=one_hour_ago, today_start=today_start
+            )
+        ]
+        skipped_queued = len(candidates) - len(due)
+        skipped_not_due = len(due) - len(sources)
 
         if not sources:
             return {
                 "success": True,
                 "sources_queued": 0,
                 "skipped_already_queued": skipped_queued,
+                "skipped_not_due": skipped_not_due,
                 "message": (
                     f"All {skipped_queued} due sources are already queued or running"
                     if skipped_queued
@@ -930,10 +999,15 @@ async def _schedule_fetch_async() -> dict[str, Any]:
 
         rss_count = sum(1 for s in sources if s.fetch_strategy == "rss")
         scrape_count = len(sources) - rss_count
+        override_count = sum(
+            1 for s in sources if s.fetch_interval_minutes is not None
+        )
         logger.info(
             f"Scheduling fetch for {len(sources)} sources "
             f"(rss={rss_count}, web_scrape={scrape_count}, "
-            f"skipped_already_queued={skipped_queued})"
+            f"interval_override={override_count}, "
+            f"skipped_already_queued={skipped_queued}, "
+            f"skipped_not_due={skipped_not_due})"
         )
 
         # Dispatch fetch tasks —— 先落 pending 锚点行，再入队
@@ -953,6 +1027,7 @@ async def _schedule_fetch_async() -> dict[str, Any]:
             "success": True,
             "sources_queued": queued,
             "skipped_already_queued": skipped_queued,
+            "skipped_not_due": skipped_not_due,
             "message": f"Queued {queued} sources for fetching",
         }
 

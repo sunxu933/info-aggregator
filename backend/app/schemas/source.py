@@ -47,6 +47,11 @@ class SourceUpdate(BaseModel):
     source_type: str | None = None
     is_active: bool | None = None
     status: str | None = None
+    fetch_interval_minutes: int | None = Field(
+        None,
+        ge=5,
+        description="Fetch cadence override in minutes (policy/time-sensitive sources)",
+    )
 
 
 class SourceQualityScores(BaseModel):
@@ -96,6 +101,11 @@ class SourceResponse(SourceBase, SourceQualityScores, SourceMetrics, TimestampSc
     id: int = Field(..., description="Source ID")
     is_active: bool = Field(default=True, description="Whether source is active")
     status: str = Field(default="active", description="Source status")
+    fetch_interval_minutes: int | None = Field(
+        None,
+        ge=5,
+        description="Fetch cadence override in minutes; null = strategy default",
+    )
     discovery_method: str | None = Field(None, description="Discovery method")
     discovery_confidence: float | None = Field(
         None, ge=0, le=1, description="Discovery confidence"

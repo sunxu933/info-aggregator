@@ -100,6 +100,14 @@ class Source(Base, IntegerIDMixin, TimestampMixin):
         default="rss",
     )
 
+    # 采集节奏覆盖（分钟）。NULL = 按策略默认（rss 每小时 / 其他每天一次）。
+    # 时效敏感源（如政府政策栏目页）设较小值（政策源 60），
+    # 调度器在 fetch_tasks._schedule_fetch_async / _source_fetch_due 消费。
+    fetch_interval_minutes: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+
     # Authority scoring
     authority_score: Mapped[float] = mapped_column(
         Float,

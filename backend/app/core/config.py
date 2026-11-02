@@ -147,6 +147,24 @@ class Settings(BaseSettings):
         default=30, description="Quality score interval in minutes"
     )
 
+    # Top20 高频刷新（时效敏感域）
+    #
+    # 默认的 Top20 生成是每天一次（beat: generate-top20-daily, 01:00），
+    # 对"及时了解各地房地产新政"这类需求太慢 —— 新政抓进来了，榜单却要
+    # 等到第二天才更新。
+    #
+    # 这里给时效敏感域开一条快车道：每隔 N 分钟重算这些域的最终分并重排
+    # Top20。取逗号分隔的域 ID 字符串（不用 int list，避免 .env 里 JSON
+    # 引号转义的坑）。为空 = 不启用（其余 6 个域行为不变）。
+    top20_fast_track_domain_ids: str = Field(
+        default="",
+        description="Comma-separated domain IDs to refresh Top20 frequently, e.g. '21'",
+    )
+    top20_fast_track_interval_minutes: int = Field(
+        default=30,
+        description="Top20 fast-track refresh interval in minutes (only for listed domains)",
+    )
+
     # Logging
     log_level: str = Field(default="INFO", description="Log level")
 
