@@ -5,6 +5,7 @@ Covers link extraction, URL normalization, article link detection,
 concurrent processing, and error handling.
 """
 
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -25,13 +26,21 @@ def _make_source(
     domain_id: int = 10,
     metadata: dict | None = None,
 ) -> MagicMock:
-    """Create a mock Source object."""
-    source = MagicMock(spec=["id", "url", "source_type", "domain_id", "metadata"])
+    """Create a mock Source object.
+
+    ``metadata`` 同时写到 ``metadata`` 与 ``discovery_metadata``：
+    生产实现读的是 ``discovery_metadata``（Source 上没有 metadata 列，
+    那个名字是 SQLAlchemy 的类级 MetaData）。
+    """
+    source = MagicMock(
+        spec=["id", "url", "source_type", "domain_id", "metadata", "discovery_metadata"]
+    )
     source.id = source_id
     source.url = url
     source.source_type = source_type
     source.domain_id = domain_id
     source.metadata = metadata or {}
+    source.discovery_metadata = metadata or {}
     return source
 
 
@@ -497,6 +506,185 @@ class TestIsArticleLink:
         assert not worker._is_article_link(
             "https://www.example.com/author/john", "https://www.example.com"
         )
+
+    # -- 中文政府站形态（2026-11-01 房地产政策域实测）------------------------
+
+    def test_accepts_chinese_gov_art_pattern(self) -> None:
+        """住建部: /gongkai/zc/wjk/art/2026/art_<hex>.html"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.mohurd.gov.cn/gongkai/zc/wjk/art/2026/art_4e701b22880944b3.html",
+            "https://www.mohurd.gov.cn/",
+        )
+
+    def test_accepts_chinese_gov_content_id(self) -> None:
+        """中国政府网: /zhengce/jiedu/tujie/202610/content_7084502.htm"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.gov.cn/zhengce/jiedu/tujie/202610/content_7084502.htm",
+            "https://www.gov.cn/zhengce/",
+        )
+
+    def test_accepts_chinese_gov_post_id(self) -> None:
+        """深圳住建局: /xxgk/tzgg/content/post_13045291.html"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://zjj.sz.gov.cn/xxgk/tzgg/content/post_13045291.html",
+            "https://zjj.sz.gov.cn/xxgk/tzgg/",
+        )
+
+    def test_accepts_chinese_gov_month_dir(self) -> None:
+        """自然资源部/上海房管局: /202610/ 或 /20260929/ 日期目录"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://www.mnr.gov.cn/dt/ywbb/202610/t20261030_2941506.html",
+            "https://www.mnr.gov.cn/dt/ywbb/",
+        )
+        assert worker._is_article_link(
+            "https://fgj.sh.gov.cn/zcjd/20260929/f64617131d774f929.html",
+            "https://fgj.sh.gov.cn/zcjd/index.html",
+        )
+
+    def test_accepts_province_cms_index_htm(self) -> None:
+        """省级政府站通用形态: 末段 index.shtml + 上一段是文章 ID。
+
+        北京住建委: /bjjs/xxgk/zcwj2024/gfxwj40/xxyx/744055110/index.shtml
+        末段本身没有数字，必须看倒数第二段。
+        """
+        worker = WebWorker(article_parser=MagicMock())
+        assert worker._is_article_link(
+            "https://zjw.beijing.gov.cn/bjjs/xxgk/zcwj2024/gfxwj40/xxyx/744055110/index.shtml",
+            "https://zjw.beijing.gov.cn/bjjs/zwgk46/zcwj8/index.shtml",
+        )
+
+    def test_rejects_column_index_htm_without_numeric_id(self) -> None:
+        """纯栏目页（末段 index.shtml 但上一段不是数字 ID）不算文章。"""
+        worker = WebWorker(article_parser=MagicMock())
+        assert not worker._is_article_link(
+            "https://zjw.beijing.gov.cn/bjjs/zwgk46/zcwj8/index.shtml",
+            "https://zjw.beijing.gov.cn/",
+        )
+
+
+@pytest.mark.unit
+class TestPlaywrightSwitch:
+    """信源级 JS 渲染开关（discovery_metadata.use_playwright）。
+
+    历史 bug: 读的是 ``source.metadata`` —— 那是 SQLAlchemy declarative 的
+    类级 MetaData 对象，**没有 .get()**，一调用就 AttributeError。
+    于是开关从未生效：JS 反爬页只能拿到 "Please enable JavaScript" 质询页
+    （实测天津市住建委-房地产市场管理公示 found=0）。
+    """
+
+    def test_defaults_to_false(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        source = MagicMock(spec=["id", "url", "source_type", "domain_id", "discovery_metadata"])
+        source.discovery_metadata = None
+        assert worker._use_playwright(source) is False
+
+    def test_reads_discovery_metadata(self) -> None:
+        worker = WebWorker(article_parser=MagicMock())
+        source = MagicMock(spec=["id", "url", "source_type", "domain_id", "discovery_metadata"])
+        source.discovery_metadata = {"use_playwright": True}
+        assert worker._use_playwright(source) is True
+
+    def test_survives_non_dict_metadata(self) -> None:
+        """脏数据不能让整个抓取挂掉。"""
+        worker = WebWorker(article_parser=MagicMock())
+        source = MagicMock(spec=["id", "url", "source_type", "domain_id", "discovery_metadata"])
+        source.discovery_metadata = ["not", "a", "dict"]
+        assert worker._use_playwright(source) is False
+
+    def test_does_not_touch_sqlalchemy_metadata(self) -> None:
+        """不能读 Source.metadata —— 那是类级 MetaData，没有 .get()。"""
+        from app.models.source import Source
+
+        assert not hasattr(Source.metadata, "get")
+
+
+class TestMainContainerSelection:
+
+    def test_container_must_be_capable_of_holding_links(self) -> None:
+        """容器必须能装下 <a>。
+
+        实测（南京市住建局 /dtxx/zwdt/）：_MAIN_SELECTORS 命中了
+        <input class="seah-con"> —— 一个输入框，里面一个链接都没有，
+        于是文章链接数直接归零（同页全页扫描能拿到 15 条）。
+        """
+        from bs4 import BeautifulSoup
+
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body>
+          <input class="content" name="q">
+          <div class="main-content"><a href="/a/1.html">x</a></div>
+        </body></html>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+        container = worker._pick_main_container(soup)
+        assert container.name in worker._CONTAINER_TAGS
+
+    def test_falls_back_to_full_page_when_container_has_no_articles(self) -> None:
+        """容器里拿不到文章链接时退回全页扫描。"""
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body>
+          <div class="main-content"><span>没有链接</span></div>
+          <ul><li><a href="/xxgk/tzgg/content/post_13045291.html">通知</a></li></ul>
+        </body></html>
+        """
+        links = worker._extract_links_from_html(html, "https://zjj.sz.gov.cn/xxgk/tzgg/")
+        assert "https://zjj.sz.gov.cn/xxgk/tzgg/content/post_13045291.html" in links
+
+    def test_listing_page_date_is_recorded(self) -> None:
+        """列表页上的发布日期要记下来（正文页通常没有日期）。"""
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body><ul>
+          <li><a href="/zcjd/20260929/f6461713.html">加强预售管理</a>
+              <span class="time">2026-09-29</span></li>
+        </ul></body></html>
+        """
+        worker._extract_links_from_html(html, "https://fgj.sh.gov.cn/zcjd/index.html")
+        assert worker._link_dates["https://fgj.sh.gov.cn/zcjd/20260929/f6461713.html"] == datetime(
+            2026, 9, 29
+        )
+
+    @pytest.mark.asyncio
+    async def test_listing_date_fills_missing_published_at(self) -> None:
+        """正文页解析不出日期时，用列表页日期补上。"""
+        from datetime import datetime
+
+        worker = WebWorker(article_parser=MagicMock())
+        html = """
+        <html><body><ul>
+          <li><a href="/zcjd/20260929/f6461713.html">加强预售管理</a>
+              <span class="time">2026-09-29</span></li>
+        </ul></body></html>
+        """
+        worker._extract_links_from_html(html, "https://fgj.sh.gov.cn/zcjd/index.html")
+
+        article = ArticleData(
+            title="加强预售管理 有序实施现房销售",
+            url="https://fgj.sh.gov.cn/zcjd/20260929/f6461713.html",
+            content="正文",
+            excerpt="",
+            author="",
+            published_at=None,
+            metadata={},
+        )
+        parser = MagicMock()
+        parser.parse = AsyncMock(return_value=article)
+        worker.article_parser = parser
+
+        with patch.object(worker, "fetch_page_http", AsyncMock(return_value="<html></html>")):
+            result = await worker.process_article_link(
+                "https://fgj.sh.gov.cn/zcjd/20260929/f6461713.html",
+                _make_source(),
+            )
+
+        assert result is not None
+        assert result.published_at == datetime(2026, 9, 29)
 
     def test_rejects_feed_links(self) -> None:
         worker = WebWorker(article_parser=MagicMock())

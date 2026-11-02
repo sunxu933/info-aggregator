@@ -6,6 +6,7 @@ Uses Playwright for JavaScript rendering and trafilatura for content extraction.
 
 import asyncio
 import re
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
@@ -16,6 +17,7 @@ from app.core.ssrf import validate_outbound_url
 from app.models.source import Source
 from app.utils.logger import get_logger
 
+from ..date_hints import find_date_near
 from ..models import ArticleData
 from ..parsers import ArticleParser
 from ..parsers.robots_checker import RobotsChecker
@@ -95,6 +97,21 @@ class WebWorker:
         r"/p/",
         r"-article-",
         r"/\d{4}/\d{2}/",  # Date patterns like /2024/01/
+        # -- 中文政府站 / 中文媒体 ------------------------------------------
+        # 这些站点的正文 URL 用日期段或长编号标识条目，不用 /news/ 这类
+        # 英文路径，实测 21 个候选政府/媒体源里有一半因此被判成非文章
+        # （北京住建委 /bjjs/xxgk/zcwj2024/gfxwj40/xxyx/744055110/index.shtml
+        #  一条都识别不出来）。四种实测形态：
+        #   住建部     /gongkai/zc/wjk/art/2026/art_<32位hex>.html   -> /art/
+        #   中国政府网 /zhengce/jiedu/tujie/202610/content_7084502.htm -> content_<数字>
+        #   自然资源部 /dt/ywbb/202610/t20261030_2941506.html        -> /20<数字>/
+        #   深圳住建局 /xxgk/tzgg/content/post_13045291.html         -> post_<数字>
+        r"/art(?:/|_)",
+        r"content_\d+",
+        r"post_\d+",
+        r"/20\d{4,}/",
+        r"/20\d{2}-\d{2}-\d{2}/",
+        r"t20\d{6}",
     ]
 
     # Patterns to skip
@@ -144,6 +161,17 @@ class WebWorker:
         "toolbar", "topbar", "subnav",
     )
 
+    # Phase 3A Step 2: 合法的主内容容器标签。
+    #
+    # 容器里必须能装下 <a>，否则选中了也等于没选。实测南京市住建局
+    # /dtxx/zwdt/ 的 _MAIN_SELECTORS 命中了 <input class="seah-con">
+    # ——一个输入框，里面一个链接都没有，于是文章链接数直接归零
+    # （同页全页扫描能拿到 15 条）。
+    _CONTAINER_TAGS = (
+        "div", "section", "main", "article", "ul", "ol", "table",
+        "tbody", "td", "body", "html", "dd", "dl", "nav", "aside",
+    )
+
     # Tracking parameters to remove from URLs
     TRACKING_PARAMS = {
         "utm_source",
@@ -174,6 +202,14 @@ class WebWorker:
         self._playwright = None
         self._browser = None
         self._browser_context = None
+
+        # 列表页上抓到的发布日期 {normalized_url: datetime}。
+        # 正文页解析不出日期时用它兜底（中文政府站的日期只在列表页）。
+        self._link_dates: dict[str, datetime] = {}
+
+        # 列表页上抓到的发布日期 {normalized_url: datetime}。
+        # 正文页解析不出日期时用它兜底（中文政府站的日期只在列表页）。
+        self._link_dates: dict[str, datetime] = {}
 
         # Semaphore for concurrency control
         self._semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_REQUESTS)
@@ -259,6 +295,22 @@ class WebWorker:
             )
         return self._client
 
+    def _use_playwright(self, source: Source) -> bool:
+        """该信源是否需要 Playwright 渲染（JS 反爬页面）。
+
+        信源级开关存在 ``discovery_metadata.use_playwright``。
+
+        历史 bug: 这里读的是 ``source.metadata`` —— 那是 SQLAlchemy declarative
+        的类级 ``MetaData`` 对象，**没有 .get()**，一调用就 AttributeError。
+        于是"JS 渲染"开关从未生效过：想抓 JS 反爬页的源只能拿到
+        "Please enable JavaScript" 的质询页（实测天津市住建委-房地产管理公示）。
+        """
+        metadata = getattr(source, "discovery_metadata", None) or {}
+        try:
+            return bool(metadata.get("use_playwright", False))
+        except AttributeError:
+            return False
+
     async def fetch(self, source: Source) -> list[ArticleData]:
         """
         Fetch articles from a web source.
@@ -276,7 +328,13 @@ class WebWorker:
             await validate_outbound_url(base_url)
 
             # Extract article links
-            article_links = await self.extract_article_links(base_url)
+            # 信源级 JS 渲染开关（discovery_metadata.use_playwright）：
+            # JS 反爬页（返回 "Please enable JavaScript" 质询页）必须走
+            # Playwright，纯 HTTP 拿到的页面里一条链接都没有。
+            use_playwright = self._use_playwright(source)
+            article_links = await self.extract_article_links(
+                base_url, use_playwright=use_playwright
+            )
 
             if not article_links:
                 self._logger.warning(f"No article links found for source {source.id}")
@@ -286,7 +344,9 @@ class WebWorker:
             article_links = article_links[: self.MAX_ARTICLES]
 
             # Process articles with concurrency control
-            articles = await self.process_article_links(article_links, source)
+            articles = await self.process_article_links(
+                article_links, source, use_playwright=use_playwright
+            )
 
             self._logger.info(
                 f"Fetched {len(articles)} articles from web source {source.id}"
@@ -442,6 +502,11 @@ class WebWorker:
             if container is None:
                 continue
 
+            # 容器必须能装下链接: <input class="seah-con"> 这种命中会让
+            # 文章链接数直接归零 (南京市住建局实测)。
+            if (container.name or "").lower() not in self._CONTAINER_TAGS:
+                continue
+
             # 检查容器及其父级是否含非文章关键词 (nav/sidebar 等)
             # 只检查标签的 class 和 id 属性
             has_skip_keyword = False
@@ -494,20 +559,15 @@ class WebWorker:
 
             # Phase 3A Step 2: 只在主内容容器内搜链接 (避免 nav/sidebar/footer)
             container = self._pick_main_container(soup)
+            links = self._collect_links(container, base_url)
 
-            # Find all links within the main container
-            for a_tag in container.find_all("a", href=True):
-                href = a_tag["href"]
-
-                # Resolve relative URLs
-                if not href.startswith("http"):
-                    href = urljoin(base_url, href)
-
-                # Check if it looks like an article
-                if self._is_article_link(href, base_url):
-                    # Normalize URL
-                    normalized = self._normalize_url(href)
-                    links.add(normalized)
+            # 容器选错/选窄了就等于没链接 (实测南京市住建局命中 input 标签)。
+            # 容器只是"缩小范围以避开导航"的手段，不是目的 —— 拿不到链接时
+            # 退回全页扫描，宁可多几个候选也不要零产出。
+            if not links:
+                fallback = soup.body or soup
+                if fallback is not container:
+                    links = self._collect_links(fallback, base_url)
 
             # Phase 3A Step 3: JSON-LD 提取 (并行链路, 与 HTML <a> 标签互补)
             jsonld_urls = self._extract_links_from_jsonld(html, base_url)
@@ -515,6 +575,34 @@ class WebWorker:
 
         except Exception as e:
             self._logger.debug(f"Error extracting links from HTML: {e}")
+
+        return links
+
+    def _collect_links(self, container, base_url: str) -> set[str]:
+        """在给定容器内收集文章链接。
+
+        同时把**列表页上的发布日期**记到 ``self._link_dates``：中文政府站
+        的发布日期只在列表页出现，正文页没有 ``article:published_time``
+        meta，实测 280 篇政策文章的 published_at 全部为空。
+        """
+        links: set[str] = set()
+        if container is None:
+            return links
+
+        for a_tag in container.find_all("a", href=True):
+            href = a_tag["href"]
+
+            # Resolve relative URLs
+            if not href.startswith("http"):
+                href = urljoin(base_url, href)
+
+            # Check if it looks like an article
+            if self._is_article_link(href, base_url):
+                # Normalize URL
+                normalized = self._normalize_url(href)
+                links.add(normalized)
+                if normalized not in self._link_dates:
+                    self._link_dates[normalized] = find_date_near(a_tag)
 
         return links
 
@@ -689,6 +777,14 @@ class WebWorker:
                 # 末段纯数字 ID (>= 3 位), 如 /digitalDetail/1649, /info/1034
                 if re.search(r"^\d{3,}$", last):
                     return True
+                # 省级政府站通用 CMS 形态: 末段 index.shtml + 上一段是文章 ID
+                #   北京住建委 /bjjs/xxgk/zcwj2024/gfxwj40/xxyx/744055110/index.shtml
+                # 末段本身没有数字（index.shtml），必须看倒数第二段。
+                if (
+                    re.fullmatch(r"index\.s?html?", last, re.I)
+                    and re.fullmatch(r"\d{4,}", segments[-2])
+                ):
+                    return True
 
         except Exception:
             return False
@@ -727,6 +823,7 @@ class WebWorker:
         self,
         links: list[str],
         source: Source,
+        use_playwright: bool = False,
     ) -> list[ArticleData]:
         """
         Process multiple article links with concurrency control.
@@ -734,6 +831,7 @@ class WebWorker:
         Args:
             links: List of article URLs
             source: Source instance
+            use_playwright: Whether to use Playwright for fetching articles
 
         Returns:
             List of ArticleData objects
@@ -749,7 +847,9 @@ class WebWorker:
                     link, default=self.REQUEST_DELAY
                 )
                 await asyncio.sleep(delay)
-                return await self.process_article_link(link, source)
+                return await self.process_article_link(
+                    link, source, use_playwright=use_playwright
+                )
 
         # Process all links concurrently
         tasks = [process_with_limit(link) for link in links]
@@ -796,6 +896,13 @@ class WebWorker:
             # Parse article content
             article = await self.article_parser.parse(url, html)
 
+            # 正文页解析不出日期时，用列表页上的日期兜底。
+            # 中文政府站的发布日期只在列表页出现（实测 published_at 全空）。
+            if article is not None and article.published_at is None:
+                hint = self._link_dates.get(self._normalize_url(url))
+                if hint is not None:
+                    article.published_at = hint
+
             if not article or not article.title:
                 return None
 
@@ -834,7 +941,7 @@ class WebWorker:
             # Extract article links
             article_links = await self.extract_article_links(
                 source.url,
-                use_playwright=source.metadata.get("use_playwright", False),
+                use_playwright=self._use_playwright(source),
             )
 
             if not article_links:

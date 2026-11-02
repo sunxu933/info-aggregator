@@ -6,6 +6,7 @@ article main content extraction, metadata extraction,
 and error handling.
 """
 
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -405,6 +406,212 @@ class TestArticleLinkFinding:
 
         links = html_fetcher._find_article_links(soup, "https://example.com")
         assert links == []
+
+    async def test_find_article_links_chinese_gov_url_patterns(self, html_fetcher: HTMLFetcher) -> None:
+        """中文政府站 URL 用日期段/长编号标识条目，必须能被识别为文章。
+
+        实测四种形态（来自 27 个候选政府/媒体站的探针结果）：
+          住建部     /gongkai/zc/wjk/art/2026/art_<hex>.html
+          中国政府网 /zhengce/jiedu/tujie/202610/content_7084502.htm
+          自然资源部 /dt/ywbb/202610/t20261030_2941506.html
+          上海房管局 /zcjd/20260929/<hash>.html
+          央行      /113469/2026101918374958873/index.html
+        """
+        from bs4 import BeautifulSoup
+
+        html = """
+        <html><body><ul>
+          <li class="date"><a href="/gongkai/zc/wjk/art/2026/art_1333320b01924a7aa34945db517d8f37.html">住建部文件</a></li>
+          <li class="date"><a href="/zhengce/jiedu/tujie/202610/content_7084502.htm">政策解读</a></li>
+          <li class="date"><a href="/dt/ywbb/202610/t20261030_2941506.html">要闻</a></li>
+          <li><a href="/zcjd/20260929/f64617131d774f929c69b83972d120f1.html">上海政策解读</a></li>
+          <li><a href="/goutongjiaoliu/113469/2026101918374958873/index.html">央行公告</a></li>
+        </ul></body></html>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+
+        links = html_fetcher._find_article_links(soup, "https://www.example.gov.cn/")
+
+        assert "https://www.example.gov.cn/gongkai/zc/wjk/art/2026/art_1333320b01924a7aa34945db517d8f37.html" in links
+        assert "https://www.example.gov.cn/zhengce/jiedu/tujie/202610/content_7084502.htm" in links
+        assert "https://www.example.gov.cn/dt/ywbb/202610/t20261030_2941506.html" in links
+        assert "https://www.example.gov.cn/zcjd/20260929/f64617131d774f929c69b83972d120f1.html" in links
+        assert "https://www.example.gov.cn/goutongjiaoliu/113469/2026101918374958873/index.html" in links
+
+    async def test_find_article_links_rejects_nav_links(self, html_fetcher: HTMLFetcher) -> None:
+        """新增的中文站模式不能把导航/栏目页当成文章。
+
+        回归点: ``/art/`` 若写成裸串会误伤 ``/start/``；栏目页（无日期段）
+        也不该被选中。
+        """
+        from bs4 import BeautifulSoup
+
+        html = """
+        <html><body>
+          <a href="/start/">开始页</a>
+          <a href="/gongkai/zc/">政策栏目</a>
+          <a href="/xxgk_70/tzgg/">通知公告栏目</a>
+          <a href="/art/2026/art_abc.html">真文章</a>
+        </body></html>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+
+        links = html_fetcher._find_article_links(soup, "https://www.example.gov.cn/")
+
+        assert "https://www.example.gov.cn/start/" not in links
+        assert "https://www.example.gov.cn/gongkai/zc/" not in links
+        assert "https://www.example.gov.cn/xxgk_70/tzgg/" not in links
+        assert "https://www.example.gov.cn/art/2026/art_abc.html" in links
+
+    async def test_find_article_links_post_id_pattern(self, html_fetcher: HTMLFetcher) -> None:
+        """深圳住建局形态: /xxgk/tzgg/content/post_13045291.html 必须能识别。"""
+        from bs4 import BeautifulSoup
+
+        html = """
+        <html><body><ul>
+          <li><a href="/xxgk/tzgg/content/post_13045291.html">关于安居型商品房选房有关事项的通知</a></li>
+          <li><a href="/xxgk/ghjh/">规划计划栏目</a></li>
+        </ul></body></html>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+
+        links = html_fetcher._find_article_links(soup, "https://zjj.sz.gov.cn/xxgk/tzgg/")
+
+        assert "https://zjj.sz.gov.cn/xxgk/tzgg/content/post_13045291.html" in links
+
+    async def test_find_article_links_falls_back_when_only_nav_matched(
+        self, html_fetcher: HTMLFetcher
+    ) -> None:
+        """主选择器只命中栏目导航时，必须继续走 fallback 拿到正文。
+
+        实测（深圳住建局 /xxgk/tzgg/）：主选择器命中 15 条全是 /xxgk/xxx/
+        栏目链接，真正的正文链接在表格/无 class 的 li 里。只走主选择器的
+        旧行为会让源"能抓但产出为零"。
+        """
+        from bs4 import BeautifulSoup
+
+        html = """
+        <html><body>
+          <h3><a href="/xxgk/ghjh/">规划计划</a></h3>
+          <h3><a href="/xxgk/tjsj/">统计数据</a></h3>
+          <ul>
+            <li><a href="/xxgk/tzgg/content/post_13045291.html">通知一</a></li>
+            <li><a href="/xxgk/tzgg/content/post_13045267.html">通知二</a></li>
+          </ul>
+        </body></html>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+
+        links = html_fetcher._find_article_links(soup, "https://zjj.sz.gov.cn/xxgk/tzgg/")
+
+        assert "https://zjj.sz.gov.cn/xxgk/tzgg/content/post_13045291.html" in links
+        assert "https://zjj.sz.gov.cn/xxgk/tzgg/content/post_13045267.html" in links
+
+    async def test_nav_links_dropped_when_fallback_takes_over(
+        self, html_fetcher: HTMLFetcher
+    ) -> None:
+        """主选择器命中的导航在 fallback 接管时必须被丢弃。
+
+        实测（广州住建局）："联系我们"/"主题党日活动"这类栏目/栏目页会被
+        主选择器命中，混进结果后会被当成文章抓一遍，正文抓不到内容只剩标题。
+        """
+        from bs4 import BeautifulSoup
+
+        html = """
+        <html><body>
+          <h3><a href="/gkmlpt/guide">联系我们</a></h3>
+          <h3><a href="/gkmlpt/index">首页</a></h3>
+          <ul>
+            <li><a href="/zwgk/zcfg/2026/content/post_12345.html">关于印发管理办法的通知</a></li>
+          </ul>
+        </body></html>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+
+        links = html_fetcher._find_article_links(soup, "http://zfcj.gz.gov.cn/zwgk/zcfg/index.html")
+
+        assert "http://zfcj.gz.gov.cn/gkmlpt/guide" not in links
+        assert "http://zfcj.gz.gov.cn/gkmlpt/index" not in links
+        assert "http://zfcj.gz.gov.cn/zwgk/zcfg/2026/content/post_12345.html" in links
+
+
+@pytest.mark.unit
+class TestListingPageDateHint:
+    """列表页就近取发布日期。
+
+    中文政府站把发布日期放在列表页（广州 span.time / 住建部 span.date-info /
+    上海 表格 td），正文页反而不带标准 published 结构 —— 实测 151 篇政策
+    文章的 published_at 100% 为空。
+    """
+
+    async def test_date_found_next_to_link(self, html_fetcher: HTMLFetcher) -> None:
+        from bs4 import BeautifulSoup
+
+        html = """
+        <html><body><ul>
+          <li><a href="/zcjd/20260929/f6461713.html">加强预售管理 有序实施现房销售</a>
+              <span class="time">2026-09-29</span></li>
+          <li><a href="/zcjd/20260820/90818bba.html">上海优化房地产政策措施</a>
+              <span class="time">2026-08-20</span></li>
+        </ul></body></html>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+
+        pairs = html_fetcher._find_article_links_with_dates(
+            soup, "https://fgj.sh.gov.cn/zcjd/index.html"
+        )
+        by_url = dict(pairs)
+
+        assert by_url["https://fgj.sh.gov.cn/zcjd/20260929/f6461713.html"] is not None
+        assert by_url["https://fgj.sh.gov.cn/zcjd/20260929/f6461713.html"].date() == (
+            datetime(2026, 9, 29).date()
+        )
+        assert by_url["https://fgj.sh.gov.cn/zcjd/20260820/90818bba.html"].date() == (
+            datetime(2026, 8, 20).date()
+        )
+
+    async def test_date_found_in_sibling_table_cell(self, html_fetcher: HTMLFetcher) -> None:
+        """表格排版：标题与日期在同一行的不同 td。"""
+        from bs4 import BeautifulSoup
+
+        html = """
+        <html><body><table><tbody>
+          <tr><td><a href="/zcjd/20260731/a0781bf3.html">政策解读材料</a></td>
+              <td>2026.07.31</td></tr>
+        </tbody></table></body></html>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+
+        pairs = html_fetcher._find_article_links_with_dates(
+            soup, "https://fgj.sh.gov.cn/zcjd/index.html"
+        )
+        by_url = dict(pairs)
+
+        hint = by_url["https://fgj.sh.gov.cn/zcjd/20260731/a0781bf3.html"]
+        assert hint is not None
+        assert (hint.year, hint.month, hint.day) == (2026, 7, 31)
+
+    async def test_no_date_yields_none_hint(self, html_fetcher: HTMLFetcher) -> None:
+        """附近没有日期时提示为 None（不猜）。"""
+        from bs4 import BeautifulSoup
+
+        html = '<html><body><h2><a href="/article/one">标题</a></h2></body></html>'
+        soup = BeautifulSoup(html, "html.parser")
+
+        pairs = html_fetcher._find_article_links_with_dates(
+            soup, "https://example.com/"
+        )
+        assert dict(pairs)["https://example.com/article/one"] is None
+
+    async def test_date_parsing_supports_common_formats(
+        self, html_fetcher: HTMLFetcher
+    ) -> None:
+        """2026-10-28 / 2026.09.29 / 2026/10/28 / 2026年10月29日 都能解析。"""
+        assert html_fetcher._parse_date_from_text("发布于 2026-10-28") == datetime(2026, 10, 28)
+        assert html_fetcher._parse_date_from_text("2026.09.29") == datetime(2026, 9, 29)
+        assert html_fetcher._parse_date_from_text("2026/10/28") == datetime(2026, 10, 28)
+        assert html_fetcher._parse_date_from_text("2026年10月29日") == datetime(2026, 10, 29)
+        assert html_fetcher._parse_date_from_text("没有日期") is None
 
 
 @pytest.mark.asyncio
