@@ -263,18 +263,25 @@ alembic downgrade -1                                # 回滚
 
 ---
 
-## 编码陷阱(Windows 中文环境,踩过两次)
+## 编码陷阱(Windows 中文环境,踩过三次)
 
 1. **`open()` 的默认编码是 cp936**。任何库用 `open(path)` 读 UTF-8 文件都会炸。
    本项目已修:slowapi 不再读 `.env`(`backend/app/core/rate_limit.py` 指向专用的
    ASCII 文件 `backend/ratelimit.env`);`backend/app/utils/console.py` 提供
    `setup_safe_console()` 兜底所有脚本的中文输出。
-2. **`.bat` 文件必须是纯 ASCII + CRLF**。cmd.exe 按代码页解码批处理文件,
+2. **`.env` 必须保持纯 ASCII**(2026-11-02 新增,踩过)。
+   starlette 的 `Config` 会用**平台默认编码**读 `.env` —— 中文 Windows 上就是 cp936。
+   在 `.env` 里写中文注释 → `UnicodeDecodeError: 'gbk' codec can't decode byte ...`
+   → 后端起不来、`tests/test_rate_limit.py` 两个用例直接失败。
+   **`.env` 里的注释一律写英文**;要写中文说明就放 `CLAUDE.md` 或 `.env.example`。
+   (`.env.example` 不参与运行时读取,那里可以写中文。)
+3. **`.bat` 文件必须是纯 ASCII + CRLF**。cmd.exe 按代码页解码批处理文件,
    UTF-8 的中文内容 + `chcp 936` 会把路径解码成乱码(`ѧϰ`),导致 WSL 启动静默失败。
    所有 `.bat` 已重写为 ASCII + CRLF,路径用 `%~dp0` 动态拼接。
-3. **`wmic` 在新版 Windows 已移除**。查进程用 PowerShell
+4. **`wmic` 在新版 Windows 已移除**。查进程用 PowerShell
    `Get-CimInstance Win32_Process`(见 `scripts/_celery_guard.py`、`scripts/stop_all.py`)。
-4. **启动器统一设 `PYTHONUTF8=1`**,避免任何 `.env`/源码编码问题。
+5. **启动器统一设 `PYTHONUTF8=1`**,避免任何 `.env`/源码编码问题。
+   (注意:`PYTHONUTF8=1` **管不到** starlette 读 `.env` 那条路径 —— 见第 2 条。)
 
 ---
 
@@ -1114,3 +1121,8 @@ secondary (1.0): 城市更新/老旧小区改造/土地供应/容积率/契税/�
 - **日期覆盖率不是 100%**:少数列表页的日期不在链接旁边(如"2026年"这种年份标签)。
 - **"今日"口径**:`score_date` 是**评分日**(抓到的当天),不是政策发布日 ——
   一份上周发布、本周才被政策栏目收录的新政,会出现在本周的榜单里。
+- **抓取队列有积压**(实测 `skipped_already_queued=273`):政策源虽然 60 分钟就到期,
+  但要排在队列里等。调度器按 `last_fetch_at` 升序取源(最久没抓的优先),
+  政策源通常排在前面,但极端情况下仍可能延迟。
+- **`.env` 必须纯 ASCII**:starlette 用平台默认编码(cp936)读 `.env`,中文注释会
+  直接让后端起不来。见「编码陷阱」第 2 条。
