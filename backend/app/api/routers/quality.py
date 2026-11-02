@@ -17,7 +17,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.auth import get_current_user
-from app.core.authz import require_article_access, require_domain_owner
+from app.core.authz import (
+    not_deleted_articles,
+    require_article_access,
+    require_domain_owner,
+)
 from app.core.rate_limit import limiter
 from app.core.task_broker import broker_delay
 from app.db.base import get_db
@@ -273,6 +277,7 @@ async def list_domain_scores(
         Article.domain_id == domain_id,
         Article.final_rank_score.is_not(None),
         Article.hidden_by_feedback.is_not(True),
+        not_deleted_articles(),
     ).order_by(Article.final_rank_score.desc())
 
     if date:
@@ -581,6 +586,7 @@ async def list_unscored_articles(
         Article.processing_status == "fetched",
         Article.final_rank_score.is_(None),
         Article.hidden_by_feedback.is_not(True),
+        not_deleted_articles(),
     ).order_by(Article.published_at.desc())
 
     # Get total count

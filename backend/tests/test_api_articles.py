@@ -2213,6 +2213,117 @@ class TestGetTop20FullEndpoint:
         assert "LowScore" in titles
 
     @pytest.mark.asyncio
+    async def test_top20_excludes_soft_deleted(
+        self, db_session: AsyncSession, client: AsyncClient
+    ):
+        """Soft-deleted articles are excluded from Top20.
+
+        `articles.is_deleted` is the existing "do not show this" flag, but the
+        listing endpoints never read it — so a cleaned-up article still showed
+        up in the feed with its score and a Top20 badge (2026-11-02: a
+        "2026年" category page left over from the real-estate policy cleanup).
+        """
+        domain = Domain(name="Top20SoftDeleted", description="Soft delete test")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = Source(
+            name="Top20SoftDeletedSrc",
+            url="https://top20softdeleted.com",
+            source_type="rss",
+            domain_id=domain.id,
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        today = datetime.now(UTC).replace(tzinfo=None).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        today_str = today.strftime("%Y-%m-%d")
+
+        kept = Article(
+            source_id=source.id,
+            domain_id=domain.id,
+            title="KeptArticle",
+            url="https://top20softdeleted.com/kept",
+            fetched_at=today + timedelta(hours=1),
+            processing_status="completed",
+            final_rank_score=0.90,
+            final_rank_percentile=99.0,
+            hidden_by_feedback=False,
+            is_deleted=False,
+            is_top20=True,
+            score_date=today.date(),
+        )
+        deleted = Article(
+            source_id=source.id,
+            domain_id=domain.id,
+            title="SoftDeletedArticle",
+            url="https://top20softdeleted.com/deleted",
+            fetched_at=today + timedelta(hours=2),
+            processing_status="completed",
+            final_rank_score=0.95,
+            final_rank_percentile=99.5,
+            hidden_by_feedback=False,
+            is_deleted=True,
+            is_top20=True,
+            score_date=today.date(),
+        )
+        db_session.add_all([kept, deleted])
+        await db_session.commit()
+
+        response = await client.get(
+            f"/api/v1/articles/top20/{domain.id}?score_date={today_str}"
+        )
+        assert response.status_code == 200
+        titles = [item["title"] for item in response.json()["items"]]
+        assert "SoftDeletedArticle" not in titles
+        assert "KeptArticle" in titles
+
+    @pytest.mark.asyncio
+    async def test_article_list_excludes_soft_deleted(
+        self, db_session: AsyncSession, client: AsyncClient
+    ):
+        """The feed listing must not resurface soft-deleted articles."""
+        domain = Domain(name="FeedSoftDeleted", description="Soft delete feed test")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = Source(
+            name="FeedSoftDeletedSrc",
+            url="https://feedsoftdeleted.com",
+            source_type="rss",
+            domain_id=domain.id,
+        )
+        db_session.add(source)
+        await db_session.flush()
+
+        kept = Article(
+            source_id=source.id,
+            domain_id=domain.id,
+            title="FeedKeptArticle",
+            url="https://feedsoftdeleted.com/kept",
+            processing_status="completed",
+            is_deleted=False,
+        )
+        deleted = Article(
+            source_id=source.id,
+            domain_id=domain.id,
+            title="FeedSoftDeletedArticle",
+            url="https://feedsoftdeleted.com/deleted",
+            processing_status="completed",
+            is_deleted=True,
+        )
+        db_session.add_all([kept, deleted])
+        await db_session.commit()
+
+        response = await client.get(f"/api/v1/articles?domain_id={domain.id}")
+        assert response.status_code == 200
+        titles = [item["title"] for item in response.json()["items"]]
+        assert "FeedSoftDeletedArticle" not in titles
+        assert "FeedKeptArticle" in titles
+
+    @pytest.mark.asyncio
     async def test_top20_hidden_promotes_21st_into_top20(
         self, db_session: AsyncSession, client: AsyncClient
     ):

@@ -19,6 +19,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.auth import get_current_user
 from app.core.authz import (
+    not_deleted_articles,
     require_article_access,
     require_domain_owner,
     user_source_ids,
@@ -67,6 +68,7 @@ async def list_items(
     query = select(Article).order_by(Article.final_rank_score.desc())
     query = query.where(Article.source_id.in_(user_source_ids(current_user.id)))
     query = query.where(Article.hidden_by_feedback.is_not(True))
+    query = query.where(not_deleted_articles())
 
     # Apply filters
     if domain_id is not None:
@@ -247,6 +249,7 @@ async def get_feed(
             Article.final_rank_score >= min_score,
             Article.is_duplicate.is_not(True),
             Article.hidden_by_feedback.is_not(True),
+            not_deleted_articles(),
         )
         .order_by(Article.final_rank_score.desc())
         .limit(limit)
@@ -315,6 +318,7 @@ async def get_trending(
             Article.published_at >= cutoff_time,
             Article.is_duplicate.is_not(True),
             Article.hidden_by_feedback.is_not(True),
+            not_deleted_articles(),
             Article.source_id.in_(user_source_ids(current_user.id)),
         )
         .order_by(
@@ -390,6 +394,7 @@ async def search_content(
             ),
             Article.is_duplicate.is_not(True),
             Article.hidden_by_feedback.is_not(True),
+            not_deleted_articles(),
             Article.source_id.in_(user_source_ids(current_user.id)),
         )
         .order_by(Article.final_rank_score.desc())

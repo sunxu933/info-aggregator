@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.auth import get_current_user
-from app.core.authz import require_domain_owner
+from app.core.authz import not_deleted_articles, require_domain_owner
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.source import Source
@@ -150,6 +150,8 @@ async def list_articles(
     query = query.where(_user_article_scope(current_user.id))
     # Articles hidden by negative feedback must not resurface in listings.
     query = query.where(Article.hidden_by_feedback.is_not(True))
+    # Soft-deleted articles must not resurface either (see authz.not_deleted_articles).
+    query = query.where(not_deleted_articles())
 
     if domain_id is not None:
         query = query.where(Article.domain_id == domain_id)
@@ -231,6 +233,7 @@ async def get_global_top20(
         Article.is_top20.is_(True),
         Article.final_rank_score.is_not(None),
         Article.hidden_by_feedback.is_not(True),
+        not_deleted_articles(),
         date_condition,
         Article.is_duplicate.is_not(True),
     ]
@@ -325,6 +328,7 @@ async def get_top20(
                 Article.is_top20.is_(True),
                 Article.final_rank_score.is_not(None),
                 Article.hidden_by_feedback.is_not(True),
+                not_deleted_articles(),
                 date_condition,
                 Article.is_duplicate.is_not(True),
             )
@@ -347,6 +351,7 @@ async def get_top20(
                 Article.domain_id == domain_id,
                 Article.final_rank_score.is_not(None),
                 Article.hidden_by_feedback.is_not(True),
+                not_deleted_articles(),
                 Article.is_duplicate.is_not(True),
                 date_condition,
             )
@@ -420,6 +425,7 @@ async def get_daily_articles(
             Article.fetched_at >= query_date,
             Article.fetched_at < next_date,
             Article.hidden_by_feedback.is_not(True),
+            not_deleted_articles(),
         )
     )
     query = query.where(_user_article_scope(current_user.id))
@@ -480,6 +486,7 @@ async def search_articles(
     conditions = [
         Article.is_duplicate.is_not(True),
         Article.hidden_by_feedback.is_not(True),
+        not_deleted_articles(),
     ]
 
     # Search across title, excerpt, and content

@@ -31,7 +31,25 @@ SET processing_status = 'pending',
     p1_raw_score = NULL, p1_raw_confidence = NULL,
     score_date = NULL,
     updated_at = now()
-WHERE domain_id = :d AND processing_status <> 'pending'
+WHERE domain_id = :d
+  AND processing_status <> 'pending'
+  AND is_deleted = false
+"""
+
+# 已软删除的文章不该带着分数 —— 它们不参与 Top20/评分，但分数会让人误以为
+# 这条内容被评估过（实测清理噪音后，被删的"2026年"栏目页仍带着 0.52 分）。
+CLEAR_DELETED_SCORES_SQL = """
+UPDATE articles
+SET p1_relevance_score = NULL, p1_relevance_confidence = NULL,
+    p1_timeliness_score = NULL, p1_timeliness_confidence = NULL,
+    p1_importance_score = NULL, p1_importance_confidence = NULL,
+    p1_raw_score = NULL, p1_raw_confidence = NULL,
+    p2_raw_score = NULL, p2_raw_confidence = NULL,
+    final_rank_score = NULL, final_rank_confidence = NULL,
+    final_rank_percentile = NULL,
+    score_date = NULL,
+    updated_at = now()
+WHERE domain_id = :d AND is_deleted = true
 """
 
 
@@ -48,6 +66,8 @@ async def main(reset: bool) -> None:
         if reset:
             res = await conn.execute(text(RESET_SQL), {"d": dom})
             print(f"已重置 {res.rowcount} 篇文章的阶段一分数（等待重算）")
+            cleared = await conn.execute(text(CLEAR_DELETED_SCORES_SQL), {"d": dom})
+            print(f"已清空 {cleared.rowcount} 篇已软删除文章的分数")
 
     s1 = await _score_stage1_async(dom, None)
     print(f"阶段一: {s1}")
