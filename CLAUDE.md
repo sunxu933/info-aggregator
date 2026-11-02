@@ -293,6 +293,26 @@ alembic downgrade -1                                # 回滚
 4. **验证领域**:PropTech(地产科技化),通过 `scripts/init_proptech.py` 初始化种子数据
 5. **反馈闭环**:人工反馈 → 写入 `article.human_*` → 聚合任务重算 `final_rank_score`
 
+### 前端改动必须重新 build(2026-11-02 踩过)
+
+前端跑的是 **`next start` 生产模式**(distDir=`.next-prod`),**不是** `next dev`
+—— 生产模式是默认,因为 `next dev` 每个冷路由要重编译 50-80 秒。
+**后果:改了 `frontend/**/*.tsx` 不重新 build,页面照样跑旧代码**。
+
+实测:改了 `components/article-card.tsx` 加"原文: …"标注,后端字段都正确返回了,
+页面上就是没有 —— 因为 `.next-prod/BUILD_ID` 还是 **2026-10-29** 那天的。
+
+```powershell
+Set-Location 'F:\学习\opensearch\info-aggregator\frontend'
+$env:NEXT_DIST_DIR='.next-prod'   # 与 launch_frontend.py 选的一致,默认 build 输出到 .next
+npm run build
+# 然后重启前端(见 scripts/start_all.py / stop_all.py)
+```
+
+`launch_frontend.py` 的 dist_dir 逻辑:存在 `.next-prod/BUILD_ID` 就用 `.next-prod`,
+否则用 `.next`。两套目录并存,build 时不带 `NEXT_DIST_DIR` 会 build 到 `.next`,
+而启动器仍然 serve `.next-prod` —— 改了也看不见。
+
 ---
 
 ## 当前状态(2026-10-27 全量审计 + 修复后)
