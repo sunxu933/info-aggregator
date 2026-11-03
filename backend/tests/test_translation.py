@@ -284,3 +284,21 @@ class TestBeatSchedule:
             entry["task"]
             == "app.tasks.translation_tasks.translate_pending_articles_task"
         )
+
+    def test_task_arguments_live_in_top_level_kwargs(self) -> None:
+        """任务参数必须在顶层 kwargs，放进 options 里任务根本不会被派发。
+
+        Celery 的 beat 入口是 ``apply_async(args, kwargs, **options)`` ——
+        options 里再带一个 "kwargs" 键就会抛
+        ``Task.apply_async() got multiple values for argument 'kwargs'``，
+        beat 每次都报 "Couldn't apply scheduled task"，任务一次都没跑过。
+        """
+        from app.tasks.celery_app import celery_app
+
+        schedule = celery_app.conf.beat_schedule
+        for name in ("translate-pending-articles", "backfill-published-dates"):
+            entry = schedule[name]
+            assert "kwargs" not in entry.get("options", {}), (
+                f"{name}: kwargs must not live in options"
+            )
+            assert "kwargs" in entry, f"{name}: kwargs must be top-level"

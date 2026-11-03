@@ -313,6 +313,32 @@ npm run build
 否则用 `.next`。两套目录并存,build 时不带 `NEXT_DIST_DIR` 会 build 到 `.next`,
 而启动器仍然 serve `.next-prod` —— 改了也看不见。
 
+### beat 带任务参数时,kwargs 必须在顶层(2026-11-02 踩过)
+
+```python
+# 错:任务永远不会被派发
+"my-task": {
+    "task": "app.tasks.x.y_task",
+    "schedule": crontab(minute=20),
+    "options": {"queue": "default", "kwargs": {"limit": 100}},
+},
+# 对
+"my-task": {
+    "task": "app.tasks.x.y_task",
+    "schedule": crontab(minute=20),
+    "kwargs": {"limit": 100},
+    "options": {"queue": "default"},
+},
+```
+
+Celery 的 beat 入口是 `apply_async(args, kwargs, **options)` —— `options` 里再带一个
+`kwargs` 键就会抛 `Task.apply_async() got multiple values for argument 'kwargs'`。
+beat 日志里每次都报 `Couldn't apply scheduled task`,但**任务一次都没跑过**,而且
+报错只在 beat 日志里,不影响任何健康检查 —— 极易漏掉。
+
+`backend/tests/test_translation.py::TestBeatSchedule::test_task_arguments_live_in_top_level_kwargs`
+锁住了这个约定。
+
 ---
 
 ## 当前状态(2026-10-27 全量审计 + 修复后)

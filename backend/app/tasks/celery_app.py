@@ -220,10 +220,11 @@ if settings.celery_beat_schedule_enabled:
         "backfill-published-dates": {
             "task": "app.tasks.fetch_tasks.backfill_published_dates_task",
             "schedule": crontab(minute=20),
-            "options": {
-                "queue": "default",
-                "kwargs": {"limit": settings.published_date_backfill_batch_size},
-            },
+            # 任务参数放**顶层 kwargs** —— 放进 options 里会报
+            # "Task.apply_async() got multiple values for argument 'kwargs'"，
+            # 任务根本不会被派发。
+            "kwargs": {"limit": settings.published_date_backfill_batch_size},
+            "options": {"queue": "default"},
         },
         # Auto-translate non-Chinese articles into Chinese.
         # 18.7% of the corpus is English-source (1514 articles with
@@ -233,10 +234,9 @@ if settings.celery_beat_schedule_enabled:
         "translate-pending-articles": {
             "task": "app.tasks.translation_tasks.translate_pending_articles_task",
             "schedule": crontab(minute=40),
-            "options": {
-                "queue": "scoring",
-                "kwargs": {"limit": settings.translation_batch_size},
-            },
+            # kwargs 必须在顶层（见 backfill-published-dates 的说明）
+            "kwargs": {"limit": settings.translation_batch_size},
+            "options": {"queue": "scoring"},
         },
         # Stage 2 scoring - every 2 hours
         "score-stage2-hourly": {

@@ -106,9 +106,10 @@ async def translate_pending_articles(
                     )
                     .order_by(Article.id)
                     # 扫描范围比翻译数大得多：确认一篇中文只要一次 UPDATE，
-                    # 而翻译一篇要花一次 LLM 调用。让一次扫描消化掉大量
-                    # 中文文章，扫描队列才能尽快排到英文文章。
-                    .limit(max(limit * 10, 200))
+                    # 而翻译一篇要花一次 LLM 调用（成本差一个数量级）。
+                    # 扫描倍数放大到能一轮消化掉存量中文 —— 实测 8000 篇中文
+                    # 按 limit*10 每小时只消化 450 篇，要 18 小时；放大后 4 轮够。
+                    .limit(max(limit * 40, 2000))
                 )
             )
             .all()
