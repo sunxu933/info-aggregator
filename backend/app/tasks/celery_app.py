@@ -86,6 +86,7 @@ celery_app = Celery(
         "app.tasks.embedding_tasks",
         "app.tasks.monitor_tasks",
         "app.tasks.translation_tasks",
+        "app.tasks.policy_tasks",
     ],
 )
 
@@ -224,6 +225,18 @@ if settings.celery_beat_schedule_enabled:
             # "Task.apply_async() got multiple values for argument 'kwargs'"，
             # 任务根本不会被派发。
             "kwargs": {"limit": settings.published_date_backfill_batch_size},
+            "options": {"queue": "default"},
+        },
+        # Extract structured policy fields (issuer / region / document number /
+        # document type / effective date) for the policy domain.
+        #
+        # Rule-based, so it costs no LLM quota — but it reads the article body,
+        # which is why it runs on its own schedule instead of inline.
+        "extract-policy-fields": {
+            "task": "app.tasks.policy_tasks.extract_policy_fields_task",
+            "schedule": crontab(minute=50),
+            # kwargs 必须在顶层（见 backfill-published-dates 的说明）
+            "kwargs": {"domain_id": 23, "limit": 200},
             "options": {"queue": "default"},
         },
         # Auto-translate non-Chinese articles into Chinese.

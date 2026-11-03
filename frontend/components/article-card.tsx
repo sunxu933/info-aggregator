@@ -32,6 +32,13 @@ interface ArticleCardProps {
     daily_rank?: number
     content_summary?: string
     excerpt?: string
+    /** 政策文件的结构化字段（只有政策类文章会有值） */
+    doc_issuing_authority?: string | null
+    doc_region?: string | null
+    doc_number?: string | null
+    doc_type?: string | null
+    doc_effective_date?: string | null
+    has_policy_fields?: boolean
   }
   showRank?: boolean
   /** 额外操作区（如反馈按钮） */
@@ -129,6 +136,34 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
                 {article.uniqueness_score !== undefined && (
                   <Badge variant="outline" className="text-xs">
                     独特性: {article.uniqueness_score.toFixed(2)}
+                  </Badge>
+                )}
+              </div>
+            )}
+
+            {article.has_policy_fields && (
+              <div className="flex flex-wrap gap-2 mt-2">
+                {article.doc_type && (
+                  <Badge className="text-xs">{article.doc_type}</Badge>
+                )}
+                {article.doc_region && (
+                  <Badge variant="outline" className="text-xs">
+                    {article.doc_region}
+                  </Badge>
+                )}
+                {article.doc_number && (
+                  <Badge variant="outline" className="text-xs font-mono">
+                    {article.doc_number}
+                  </Badge>
+                )}
+                {article.doc_issuing_authority && (
+                  <Badge variant="outline" className="text-xs">
+                    {article.doc_issuing_authority}
+                  </Badge>
+                )}
+                {article.doc_effective_date && (
+                  <Badge variant="outline" className="text-xs">
+                    {article.doc_effective_date} 起施行
                   </Badge>
                 )}
               </div>

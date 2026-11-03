@@ -1,0 +1,375 @@
+"""政策文件的结构化字段抽取（纯规则，不调 LLM）。
+
+为什么要抽
+----------
+政策域的文章标题长且格式乱："建督撤字〔2026〕279号"、"重庆市住房和城乡建设
+委员会-\n公示公告"、"市住房城乡建设委关于印发《…》的通知"。要"及时了解各地
+新政"，用户真正关心的是四件事：
+
+- **谁发的**（发布机构）
+- **哪发的**（地区）
+- **哪份文件**（文号，如 建督撤字〔2026〕279号）
+- **什么类型**（文种：通知/办法/意见/条例…）
+- **什么时候生效**（生效日期）
+
+规则而不是 LLM
+--------------
+公文的这几项都有稳定的外部形式（文号有固定括号格式、文种有固定词、
+生效日期有"自X年X月X日起施行"句式），规则抽取**免费、瞬时、可复现**，
+而且不引入 LLM 的日配额竞争。判断不了就留空 —— 空值比猜错强。
+
+抽取不到不是失败：返回的 dataclass 里未命中的字段就是 None。
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass
+from datetime import date
+
+# ---------------------------------------------------------------------------
+# 文号
+# ---------------------------------------------------------------------------
+
+# 机关代字 + 〔年份〕 + 序号 + 号
+#   建督撤字〔2026〕279号 / 住保售〔2026〕077号 / 京建发〔2021〕15号
+_DOC_NUMBER_FULL = re.compile(
+    r"(?P<authority>[一-龥]{1,10})\s*"
+    r"[〔【\[（(]\s*(?P<year>\d{4})\s*[〕】\]）)]\s*"
+    r"(?P<serial>\d{1,6})\s*号"
+)
+
+# 没有机关代字的形式：〔2026〕279号
+_DOC_NUMBER_BARE = re.compile(
+    r"[〔【\[（(]\s*(?P<year>\d{4})\s*[〕】\]）)]\s*(?P<serial>\d{1,6})\s*号"
+)
+
+# 本文件自己的文号：紧跟在《文件名》后面的括号文号
+#   《天津市新建商品房预售资金监管办法》（津政办规〔2021〕11号）
+# 没有这条规则时，正文里**引用**的别的文件的文号会被误取（实测把
+# 北京市的通知标成了"国办发〔2021〕22号"）。
+_DOC_NUMBER_OWN = re.compile(
+    r"[》】\]]\s*[（(【\[]\s*"
+    r"(?P<full>[一-龥]{0,10}[〔【\[（(]\s*\d{4}\s*[〕】\]）)]\s*\d{1,6}\s*号)"
+    r"\s*[）)】\]]"
+)
+
+# ---------------------------------------------------------------------------
+# 文种
+# ---------------------------------------------------------------------------
+
+# 长词优先：先匹配"实施细则"再匹配"细则"，否则会被短词截胡。
+#
+# **公文种类优先**：一份公文可能同时含两个文种 —— "关于印发《管理办法》的
+# 通知" 里的"管理办法"是被引文件的名称，真正的文种是"通知"。所以先看
+# 公文种类（通知/公告/通告/公示/决定/批复/意见），没有才退到文件名类
+# 文种（条例/办法/规定/细则/方案/指引/解读…）。
+DOC_TYPES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    # 公文种类
+    ("通知", ("通知", "通知书")),
+    ("公告", ("公告",)),
+    ("通告", ("通告",)),
+    ("公示", ("公示",)),
+    ("决定", ("决定",)),
+    ("批复", ("批复",)),
+    ("意见", ("实施意见", "指导意见", "若干意见")),
+    # 文件名类文种
+    ("实施细则", ("实施细则",)),
+    ("管理办法", ("管理办法", "实施办法", "暂行办法")),
+    ("若干规定", ("若干规定",)),
+    ("条例", ("条例",)),
+    ("规定", ("规定",)),
+    ("办法", ("办法",)),
+    ("细则", ("细则",)),
+    ("行动计划", ("行动计划", "行动方案")),
+    ("工作方案", ("工作方案", "实施方案", "三年行动方案", "专项整治方案")),
+    ("规划", ("规划", "专项规划", "五年规划")),
+    ("指引", ("指引", "导则", "守则", "准则")),
+    ("规则", ("规则",)),
+    ("解读", ("政策解读", "解读")),
+)
+
+# ---------------------------------------------------------------------------
+# 发布机构
+# ---------------------------------------------------------------------------
+
+# 标题里的"动作词"，它之前的那一段就是发布机构
+_AUTHORITY_ACTION_WORDS = (
+    "关于印发",
+    "关于发布",
+    "关于公布",
+    "关于公布",
+    "关于制定",
+    "关于修订",
+    "关于废止",
+    "关于同意",
+    "关于开展",
+    "关于申报",
+    "关于组织",
+    "关于做好",
+    "关于加强",
+    "关于进一步",
+    "关于调整",
+    "关于规范",
+    "印发",
+    "发布",
+    "公布",
+    "制定",
+    "修订",
+    "废止",
+    "同意",
+    "批复",
+    "转发",
+    "关于",
+)
+
+# ---------------------------------------------------------------------------
+# 地区
+# ---------------------------------------------------------------------------
+
+# 省级行政区 + 计划单列市 + 主要地级市（长的排前面，避免"海南"抢"海口"）
+REGIONS: tuple[str, ...] = (
+    "内蒙古", "广西", "西藏", "宁夏", "新疆", "香港", "澳门", "台湾",
+    "黑龙江", "吉林", "辽宁", "河北", "山西", "北京", "天津", "上海", "重庆",
+    "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南", "湖北", "湖南",
+    "广东", "海南", "四川", "贵州", "云南", "陕西", "甘肃", "青海",
+    "大连", "青岛", "宁波", "厦门", "深圳",
+    "石家庄", "太原", "沈阳", "长春", "哈尔滨", "南京", "杭州", "苏州", "无锡",
+    "常州", "南通", "合肥", "福州", "泉州", "济南", "郑州", "武汉", "长沙",
+    "广州", "东莞", "佛山", "南宁", "海口", "成都", "贵阳", "昆明", "西安",
+    "兰州", "西宁", "银川", "乌鲁木齐", "拉萨", "呼和浩特",
+)
+
+# ---------------------------------------------------------------------------
+# 生效日期
+# ---------------------------------------------------------------------------
+
+_EFFECTIVE_DATE = re.compile(
+    r"自\s*(?P<year>\d{4})\s*年\s*(?P<month>\d{1,2})\s*月\s*(?P<day>\d{1,2})\s*日"
+    r"\s*起\s*(?:施行|实施|执行|实行)"
+)
+
+
+@dataclass
+class PolicyFields:
+    """一份政策文件的结构化字段（抽不到就是 None）。"""
+
+    issuing_authority: str | None = None
+    region: str | None = None
+    doc_number: str | None = None
+    doc_type: str | None = None
+    effective_date: date | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        d = asdict(self)
+        d["effective_date"] = (
+            self.effective_date.isoformat() if self.effective_date else None
+        )
+        return d
+
+    @property
+    def is_empty(self) -> bool:
+        return not any(
+            (
+                self.issuing_authority,
+                self.region,
+                self.doc_number,
+                self.doc_type,
+                self.effective_date,
+            )
+        )
+
+
+def _pick_doc_number(
+    candidates: list[tuple[str, str | None, int]], authority: str | None
+) -> tuple[str | None, str | None]:
+    """在多个文号候选里挑最像"本文件自己"的那个。
+
+    正文里常常先出现**引用**的别的文件（"根据《国务院办公厅关于…的通知》
+    （国办发〔2021〕22号）的要求"），再出现本文件的文号。位置优先会取错。
+
+    所以用发文机关校准：机关代字与机构名有共同字（"京建规" ↔ 北京市住房
+    和城乡建设委员会）的那个才是本文件的文号。
+
+    Args:
+        candidates: [(文号, 机关代字, 出现位置)]，位置越小越靠前
+        authority: 已知/推测的发文机关
+
+    Returns:
+        (文号, 机关代字)
+    """
+    if not candidates:
+        return None, None
+
+    def score(item: tuple[str, str | None, int]) -> tuple[int, int]:
+        _number, code, position = item
+        if not authority or not code:
+            return (0, -position)
+        auth = authority
+        hits = sum(1 for ch in code if ch in auth)
+        if code[0] in auth:
+            hits += 1
+        return (hits, -position)
+
+    best = max(candidates, key=score)
+    return best[0], best[1]
+
+
+def extract_doc_number(
+    text: str, content: str | None = None, authority: str | None = None
+) -> tuple[str | None, str | None]:
+    """抽文号，返回 (文号, 机关代字)。
+
+    "建督撤字〔2026〕279号" -> ("建督撤字〔2026〕279号", "建督撤字")
+    "〔2026〕279号"          -> ("〔2026〕279号", None)
+
+    标题里没有就翻正文前 3000 字 —— 实测标题里有文号的只占 1%，
+    公文的文号基本都写在正文抬头（"…（穗建规字〔2023〕2号）"）。
+
+    Args:
+        text: 标题
+        content: 正文
+        authority: 发文机关（已知时用来校准"引用文号"与"本文件文号"）
+    """
+    candidates: list[tuple[str, str | None, int]] = []
+
+    if text:
+        for m in _DOC_NUMBER_FULL.finditer(text):
+            candidates.append((m.group(0).strip(), m.group("authority"), m.start()))
+        if not candidates:
+            for m in _DOC_NUMBER_BARE.finditer(text):
+                candidates.append((m.group(0).strip(), None, m.start()))
+
+    if not candidates and content:
+        head = content[:3000]
+        for m in _DOC_NUMBER_OWN.finditer(head):
+            own = m.group("full").strip()
+            inner = _DOC_NUMBER_FULL.search(own)
+            candidates.append(
+                (own, inner.group("authority") if inner else None, m.start())
+            )
+        if not candidates:
+            for m in _DOC_NUMBER_FULL.finditer(head):
+                candidates.append(
+                    (m.group(0).strip(), m.group("authority"), m.start())
+                )
+        if not candidates:
+            for m in _DOC_NUMBER_BARE.finditer(head):
+                candidates.append((m.group(0).strip(), None, m.start()))
+
+    return _pick_doc_number(candidates, authority)
+
+
+def extract_doc_type(title: str) -> str | None:
+    """抽文种（通知 / 办法 / 意见 / 条例 …）。
+
+    按 DOC_TYPES 的顺序匹配 —— 长词在前，"实施细则"不会被截成"细则"。
+    """
+    if not title:
+        return None
+    for label, keywords in DOC_TYPES:
+        for kw in keywords:
+            if kw in title:
+                return label
+    return None
+
+
+def extract_authority(title: str) -> str | None:
+    """抽发布机构：标题里第一个"动作词"之前的那一段。
+
+    "北京市住房和城乡建设委员会等4部门关于发布…的实施意见"
+        -> "北京市住房和城乡建设委员会等4部门"
+    "住房城乡建设部 中国人民银行关于印发《…》的通知"
+        -> "住房城乡建设部 中国人民银行"
+    """
+    if not title:
+        return None
+    best: str | None = None
+    for word in _AUTHORITY_ACTION_WORDS:
+        idx = title.find(word)
+        if idx > 0 and (best is None or idx < best[1]):
+            best = (title[:idx], idx)
+    if not best:
+        return None
+    authority = best[0].strip(" 　的-—_|、,，。;；:：")
+    # 标题前缀里的噪声："一图读懂|关于…"、"图解|…"、"解读|…"
+    for noise in ("一图读懂", "图解", "政策解读", "解读", "一图看懂"):
+        if authority.startswith(noise):
+            authority = authority[len(noise) :].strip(" 　|")
+    if len(authority) < 2 or len(authority) > 60:
+        return None
+    return authority
+
+
+def extract_region(*texts: str | None) -> str | None:
+    """抽地区：在给定文本里找第一个行政区/城市名。"""
+    for text in texts:
+        if not text:
+            continue
+        for region in REGIONS:
+            if region in text:
+                return region
+    return None
+
+
+def extract_effective_date(content: str) -> date | None:
+    """抽生效日期："自2026年1月1日起施行"。"""
+    if not content:
+        return None
+    m = _EFFECTIVE_DATE.search(content)
+    if not m:
+        return None
+    try:
+        return date(
+            int(m.group("year")), int(m.group("month")), int(m.group("day"))
+        )
+    except ValueError:
+        return None
+
+
+def extract_policy_fields(
+    title: str,
+    content: str | None = None,
+    source_name: str | None = None,
+) -> PolicyFields:
+    """从一篇政策文章里抽结构化字段。
+
+    Args:
+        title: 文章标题（机构、文号、文种主要在这里）
+        content: 正文（生效日期在这里）
+        source_name: 信源名（作为机构的兜底）
+
+    Returns:
+        PolicyFields —— 抽不到的字段是 None
+    """
+    title = (title or "").strip()
+
+    doc_type = extract_doc_type(title)
+    authority = extract_authority(title)
+
+    # 机关代字比标题前缀更可靠："建督撤字〔2026〕279号" 这种纯文号标题
+    # 抽不出标题前缀，但文号里的代字就是发文机关。
+    if not authority:
+        _number, code = extract_doc_number(title, content, None)
+        if code:
+            authority = code
+    if not authority and source_name:
+        # 信源名形如 "北京市住建委-政策文件"，取第一段
+        head = source_name.split("-")[0].strip()
+        if 2 <= len(head) <= 30:
+            authority = head
+
+    # 文号要用机构校准：正文里引用的别的文件文号会排在本文件文号前面
+    doc_number, number_authority = extract_doc_number(title, content, authority)
+    if not authority and number_authority:
+        authority = number_authority
+
+    region = extract_region(authority, title, source_name)
+    effective = extract_effective_date(content or "")
+
+    return PolicyFields(
+        issuing_authority=authority,
+        region=region,
+        doc_number=doc_number,
+        doc_type=doc_type,
+        effective_date=effective,
+    )

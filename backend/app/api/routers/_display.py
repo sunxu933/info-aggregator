@@ -76,3 +76,20 @@ def translation_fields(article: Any) -> dict[str, Any]:
         "title_original": getattr(article, "title", None),
         "translated": bool(title_zh),
     }
+
+
+def policy_fields(article: Any) -> dict[str, Any]:
+    """政策结构化字段片段。
+
+    抽不到就是 None，前端据此不渲染那几行徽标。``has_policy_fields``
+    让前端一眼判断"这条是不是政策文件"。
+    """
+    fields = {
+        "doc_issuing_authority": getattr(article, "doc_issuing_authority", None),
+        "doc_region": getattr(article, "doc_region", None),
+        "doc_number": getattr(article, "doc_number", None),
+        "doc_type": getattr(article, "doc_type", None),
+        "doc_effective_date": getattr(article, "doc_effective_date", None),
+    }
+    fields["has_policy_fields"] = any(v is not None for v in fields.values())
+    return fields

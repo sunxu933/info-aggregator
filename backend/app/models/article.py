@@ -280,7 +280,6 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
     #
     # 平台里有大量英文源（实测 1514 篇 language=en、1574 篇标题非中文，
     # 占全库 18.7%），中文用户看到的是英文标题与摘要。
-    #
     # 译文**另存**而不是覆盖原文 —— 原文要保留以便追溯与重新翻译。
     title_zh: Mapped[str | None] = mapped_column(
         String(500),
@@ -321,6 +320,46 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
     human_quality_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     human_feedback_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     human_reviewed_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+    # 政策文件的结构化字段（只有政策类文章会有值）
+    #
+    # 为什么需要：政策文章的标题又长又乱（"建督撤字〔2026〕279号"、
+    # "市住房城乡建设委关于印发《…》的通知"），用户真正关心的是四件事：
+    # 谁发的、哪发的、哪份文件、什么类型、什么时候生效。
+    #
+    # 抽取走纯规则（app/services/policy/fields.py）：公文有稳定的外部形式
+    # ——文号是"机关代字〔年份〕序号号"、文种是固定词、生效日期是
+    # "自X年X月X日起施行"。规则免费、瞬时、可复现，也不跟评分抢 LLM 配额。
+    doc_issuing_authority: Mapped[str | None] = mapped_column(
+        String(200),
+        nullable=True,
+        comment="Issuing authority of the policy document",
+    )
+    doc_region: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+        comment="Region/city the policy applies to",
+    )
+    doc_number: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        comment="Official document number, e.g. 建督撤字〔2026〕279号",
+    )
+    doc_type: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+        comment="Document type by 文种: 通知/办法/意见/条例/公告…",
+    )
+    doc_effective_date: Mapped[date | None] = mapped_column(
+        Date,
+        nullable=True,
+        comment="Date the document takes effect",
+    )
+    doc_fields_extracted_at: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        nullable=True,
+        comment="When the policy fields were extracted (null = not yet)",
+    )
 
     # Relationships
     source = relationship(

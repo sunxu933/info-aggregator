@@ -145,8 +145,37 @@ class HumanFeedback(BaseModel):
     )
 
 
+class PolicyFields(BaseModel):
+    """政策文件的结构化字段（只有政策类文章会有值）。
+
+    政策文章标题又长又乱，用户真正要的是"谁发的、哪发的、哪份文件、
+    什么类型、什么时候生效"——这五项由规则抽取器给出
+    （``app/services/policy/fields.py``）。
+    """
+
+    doc_issuing_authority: str | None = Field(
+        None, description="Issuing authority of the policy document"
+    )
+    doc_region: str | None = Field(
+        None, description="Region/city the policy applies to"
+    )
+    doc_number: str | None = Field(
+        None, description="Official document number, e.g. 建督撤字〔2026〕279号"
+    )
+    doc_type: str | None = Field(
+        None, description="Document type by 文种: 通知/办法/意见/条例/公告…"
+    )
+    doc_effective_date: date | None = Field(
+        None, description="Date the document takes effect"
+    )
+    has_policy_fields: bool = Field(
+        default=False,
+        description="True when at least one policy field was extracted",
+    )
+
+
 class ArticleResponse(
-    ArticleBase, ArticleMetadata, Phase1Scores, Phase2Scores, FinalRank, HumanFeedback, TimestampSchema
+    ArticleBase, ArticleMetadata, Phase1Scores, Phase2Scores, FinalRank, HumanFeedback, TimestampSchema, PolicyFields
 ):
     """Schema for article response."""
 
@@ -205,7 +234,7 @@ class ArticleListResponse(BaseModel):
     pages: int = Field(..., description="Total number of pages")
 
 
-class Top20Item(BaseModel):
+class Top20Item(PolicyFields):
     """Schema for Top20 article item."""
 
     rank: int = Field(..., ge=1, le=20, description="Rank position")

@@ -30,7 +30,13 @@ from app.schemas.article import (
     Top20Response,
 )
 
-from ._display import display_excerpt, display_published_at, display_title, time_fields
+from ._display import (
+    display_excerpt,
+    display_published_at,
+    display_title,
+    policy_fields,
+    time_fields,
+)
 
 router = APIRouter(prefix="/articles", tags=["articles"])
 
@@ -78,6 +84,8 @@ def _article_to_response_dict(article) -> dict:
     data["excerpt"] = display_excerpt(article)
     data["title_original"] = getattr(article, "title", None)
     data["translated"] = bool(getattr(article, "title_zh", None))
+    # 政策文件的结构化字段（机构/地区/文号/文种/生效日期）
+    data.update(policy_fields(article))
     return data
 
 
@@ -285,6 +293,7 @@ async def get_global_top20(
             final_score=round(article.final_rank_score or 0, 4),
             percentile=round(article.final_rank_percentile or 0, 2),
             excerpt=display_excerpt(article),
+            **policy_fields(article),
         )
         for idx, article in enumerate(articles)
     ]
@@ -386,6 +395,7 @@ async def get_top20(
             final_score=round(article.final_rank_score or 0, 4),
             percentile=round(article.final_rank_percentile or 0, 2),
             excerpt=display_excerpt(article),
+            **policy_fields(article),
         )
         for idx, article in enumerate(articles)
     ]

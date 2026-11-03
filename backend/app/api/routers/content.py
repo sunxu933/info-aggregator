@@ -31,6 +31,7 @@ from app.models.user import User
 from ._display import (
     display_excerpt,
     display_title,
+    policy_fields,
     time_fields,
     translation_fields,
 )
@@ -112,6 +113,7 @@ async def list_items(
                 **time_fields(article),
                 "id": article.id,
                 **translation_fields(article),
+                **policy_fields(article),
                 "title": display_title(article),
                 "url": article.url,
                 "excerpt": display_excerpt(article),
@@ -186,6 +188,7 @@ async def get_item(
         } if article.domain else None,
         "language": article.language,
         **time_fields(article),
+        **policy_fields(article),
         "fetched_at": article.fetched_at.isoformat() if article.fetched_at else None,
         "word_count": article.word_count,
         "is_duplicate": article.is_duplicate,
@@ -277,6 +280,7 @@ async def get_feed(
             {
                 "id": article.id,
                 **translation_fields(article),
+                **policy_fields(article),
                 "title": display_title(article),
                 "url": article.url,
                 "excerpt": display_excerpt(article),
@@ -352,6 +356,7 @@ async def get_trending(
             {
                 "id": article.id,
                 **translation_fields(article),
+                **policy_fields(article),
                 "title": display_title(article),
                 "url": article.url,
                 "excerpt": display_excerpt(article),
@@ -440,6 +445,7 @@ async def search_content(
             {
                 "id": article.id,
                 **translation_fields(article),
+                **policy_fields(article),
                 "title": display_title(article),
                 "url": article.url,
                 "excerpt": display_excerpt(article),
