@@ -8,6 +8,7 @@ These tasks handle:
 """
 import asyncio
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -1034,7 +1035,7 @@ async def _schedule_fetch_async() -> dict[str, Any]:
 
 
 @celery_app.task(name="app.tasks.fetch_tasks.backfill_published_dates_task")
-def backfill_published_dates_task(limit: int = 100) -> dict[str, Any]:
+def backfill_published_dates_task(limit: int | None = None) -> dict[str, Any]:
     """给缺发布日期的存量文章补日期（重抓一次正文页，只取日期）。
 
     背景
@@ -1052,12 +1053,22 @@ def backfill_published_dates_task(limit: int = 100) -> dict[str, Any]:
     重跑抓取会重新入库、重新评分、重新生成 embedding —— 代价远大于"补一个
     日期"。这个任务只抓一次正文页，把日期抽出来写回。
 
+    「已尝试」标记
+    -------------
+    取不到日期的文章会让候选查询永远命中它们（``published_at IS NULL`` 且
+    按 id 排序 → 同一批队头文章每小时被重抓一次，实测连续 9 小时 0/100，
+    后面几千篇永远轮不到）。所以每篇文章**无论成功失败**都写
+    ``published_at_checked_at``，并在 ``published_date_backfill_retry_days``
+    天后才允许重试。
+
     Args:
-        limit: 本轮最多处理多少篇
+        limit: 本轮最多处理多少篇（None = 用配置里的批量大小）
 
     Returns:
         {"success": bool, "filled": int, "still_missing": int, ...}
     """
+    if limit is None:
+        limit = settings.published_date_backfill_batch_size
     try:
         return asyncio.run(_backfill_published_dates_async(limit))
     except Exception as e:
@@ -1073,6 +1084,24 @@ async def _backfill_published_dates_async(limit: int) -> dict[str, Any]:
     from app.core.http_headers import browser_headers
     from app.services.content_fetcher.parsers.article_parser import ArticleParser
 
+    if limit <= 0:
+        return {
+            "success": True,
+            "processed": 0,
+            "filled": 0,
+            "still_missing": 0,
+            "message": "Nothing to do (limit <= 0)",
+        }
+
+    retry_days = settings.published_date_backfill_retry_days
+    max_seconds = settings.published_date_backfill_max_seconds
+    timeout = settings.published_date_backfill_timeout
+    cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=retry_days)
+
+    # 候选 = 缺日期 且 (没试过 或 上次试过已超过重试窗口)。
+    #
+    # 排序把「没试过的」排在最前（PG 默认 NULLS LAST，必须显式反着排），
+    # 其次是最久没试过的 —— 保证每轮都在往前推进，而不是在队头原地打转。
     pick_sql = """
         SELECT a.id, a.url
         FROM articles a
@@ -1082,32 +1111,68 @@ async def _backfill_published_dates_async(limit: int) -> dict[str, Any]:
           AND a.is_duplicate = false
           AND a.url IS NOT NULL
           AND s.fetch_strategy = 'web_scrape'
-        ORDER BY a.id
+          AND (
+                a.published_at_checked_at IS NULL
+                OR a.published_at_checked_at < :cutoff
+              )
+        ORDER BY (a.published_at_checked_at IS NOT NULL) ASC,
+                 a.published_at_checked_at ASC,
+                 a.id ASC
         LIMIT :limit
+    """
+    remaining_sql = """
+        SELECT count(*)
+        FROM articles a
+        JOIN sources s ON s.id = a.source_id
+        WHERE a.published_at IS NULL
+          AND a.is_deleted = false
+          AND a.is_duplicate = false
+          AND a.url IS NOT NULL
+          AND s.fetch_strategy = 'web_scrape'
+          AND (
+                a.published_at_checked_at IS NULL
+                OR a.published_at_checked_at < :cutoff
+              )
     """
 
     async with get_db_context() as db:
         rows = (
-            await db.execute(sql_text(pick_sql), {"limit": limit})
+            await db.execute(sql_text(pick_sql), {"limit": limit, "cutoff": cutoff})
         ).all()
+        remaining = (await db.execute(sql_text(remaining_sql), {"cutoff": cutoff})).scalar()
 
     if not rows:
         return {
             "success": True,
+            "processed": 0,
             "filled": 0,
             "still_missing": 0,
-            "message": "No articles missing published_at",
+            "remaining": int(remaining or 0),
+            "message": "No articles waiting for a published_at backfill",
         }
 
     parser = ArticleParser()
     headers = browser_headers({"User-Agent": WebWorker.DEFAULT_USER_AGENT})
     filled = 0
     still_missing = 0
+    processed = 0
+    budget_hit = False
+    started = time.monotonic()
+    checked_at = datetime.now(UTC).replace(tzinfo=None)
 
     async with httpx.AsyncClient(
-        timeout=25, headers=headers, follow_redirects=True
+        timeout=timeout, headers=headers, follow_redirects=True
     ) as client:
         for aid, url in rows:
+            # 单轮有墙钟预算：这个任务和调度/清理任务共用 default 队列，
+            # 不能因为一批死链把 worker 占满。
+            if time.monotonic() - started >= max_seconds:
+                budget_hit = True
+                logger.info(
+                    f"Backfill hit the {max_seconds}s budget after {processed} articles"
+                )
+                break
+
             published = None
             try:
                 resp = await client.get(url)
@@ -1119,27 +1184,47 @@ async def _backfill_published_dates_async(limit: int) -> dict[str, Any]:
             except Exception as exc:
                 logger.debug(f"Backfill fetch failed for article {aid}: {exc}")
 
-            if published is None:
-                still_missing += 1
-                continue
-
+            # 成功失败都落「已尝试」标记 —— 这正是原来空转的根因。
+            #
+            # 时间戳在 Python 侧算好再传参（不用 now() / AT TIME ZONE）：一是
+            # published_at_checked_at 要跟 published_at / fetched_at 一样是
+            # naive UTC，直接写 now() 会按会话时区转换（Asia/Shanghai 实例
+            # 上偏 8 小时）；二是这套 SQL 也要能在 SQLite 测试库里跑。
             async with get_db_context() as db:
                 await db.execute(
                     sql_text(
-                        "UPDATE articles SET published_at = :p, updated_at = now() "
+                        "UPDATE articles "
+                        "SET published_at = COALESCE(:p, published_at), "
+                        "    published_at_checked_at = :checked_at, "
+                        "    updated_at = :updated_at "
                         "WHERE id = :id"
                     ),
-                    {"p": published, "id": aid},
+                    {
+                        "p": published,
+                        "checked_at": checked_at,
+                        "updated_at": checked_at,
+                        "id": aid,
+                    },
                 )
                 await db.commit()
-            filled += 1
 
-    logger.info(f"Backfilled published_at for {filled}/{len(rows)} articles")
+            processed += 1
+            if published is None:
+                still_missing += 1
+            else:
+                filled += 1
+
+    logger.info(
+        f"Backfilled published_at for {filled}/{processed} articles "
+        f"({still_missing} without a date, budget_hit={budget_hit})"
+    )
     return {
         "success": True,
-        "processed": len(rows),
+        "processed": processed,
         "filled": filled,
         "still_missing": still_missing,
+        "budget_hit": budget_hit,
+        "remaining": max(int(remaining or 0) - processed, 0),
     }
 
 

@@ -174,8 +174,27 @@ class Settings(BaseSettings):
         description="Periodically backfill published_at for existing articles",
     )
     published_date_backfill_batch_size: int = Field(
-        default=100,
+        default=300,
         description="Articles to backfill per run",
+    )
+    published_date_backfill_retry_days: int = Field(
+        default=7,
+        description=(
+            "Re-attempt an article this many days after a failed date extraction. "
+            "Articles whose date could not be extracted are otherwise retried "
+            "forever, which starves the queue of articles that still can be fixed."
+        ),
+    )
+    published_date_backfill_max_seconds: int = Field(
+        default=300,
+        description=(
+            "Wall-clock budget for one backfill run. The task shares the 'default' "
+            "queue with other periodic work, so it must never hog the worker."
+        ),
+    )
+    published_date_backfill_timeout: int = Field(
+        default=12,
+        description="Per-article HTTP timeout in seconds while backfilling dates",
     )
 
     # 自动翻译（非中文文章 -> 中文）

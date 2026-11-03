@@ -185,6 +185,15 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
     published_at: Mapped[datetime | None] = mapped_column(
         nullable=True,
     )
+    # 上次尝试抽取发布日期的时间戳（成功或失败都写）。
+    #
+    # 为什么需要：回填任务的候选是「published_at IS NULL 按 id 排序」，没有
+    # 这列的话，取不到日期的文章会永远排在队头被每小时重抓一次 —— 实测连续
+    # 9 小时 0/100，后面几千篇永远轮不到。有这列就能跳过近期试过的，
+    # 并留出 ``published_date_backfill_retry_days`` 天后重试的窗口。
+    published_at_checked_at: Mapped[datetime | None] = mapped_column(
+        nullable=True,
+    )
     fetched_at: Mapped[datetime] = mapped_column(
         nullable=False,
         default=_naive_utc_now,
