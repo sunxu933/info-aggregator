@@ -339,6 +339,65 @@ beat 日志里每次都报 `Couldn't apply scheduled task`,但**任务一次都�
 `backend/tests/test_translation.py::TestBeatSchedule::test_task_arguments_live_in_top_level_kwargs`
 锁住了这个约定。
 
+### ORM 关系 `lazy="selectin"` 会拖出整张表(2026-11-03 踩过,真凶)
+
+**症状**:`alembic upgrade` 被无限期挂住,`pg_stat_activity` 里一个
+`idle in transaction` 会话握着 `articles` 的 ACCESS SHARE 锁。
+CLAUDE.md 早期把这条记成"周期性 idle-in-transaction 饿死,用
+`pg_terminate_backend` 绕过去" —— **那只是症状,不是病因**。
+
+**真凶**:`app/models/domain.py` 里 `Domain.articles` 与 `Domain.sources`
+写成了 `lazy="selectin"`。selectin 会在**每次** `select(Domain)` 时自动
+把整个域的数据拉进内存 —— `articles` 尤其致命,每篇带着全文 `content`
+和 768 维 `embedding` 向量。
+
+实测:`select(Domain).where(id=23)` 触发一条 200+ 列宽的
+`SELECT articles.*`,**跑 4 分 30 秒**,整段时间持有 articles 的锁;
+`ALTER TABLE` 要 ACCESS EXCLUSIVE,于是迁移被堵死。
+
+连锁反应更糟:`select(Article)` → selectin 加载 `Article.domain`
+→ 再 selectin 加载 `Domain.articles` → 把整个语料库拉回来。
+
+**修法**:反向集合一律 `lazy="dynamic"`(和 `Source.articles` 一致)。
+业务代码没有任何一处访问 `domain.articles` / `domain.sources`,
+所以零行为变化。修后 `select(Domain)` 310ms、单域 4.6ms,
+DDL 探针(加列再删列)从"堵 16 分钟"变成 **4ms**。
+
+`backend/tests/test_domain_relationship_loading.py` 锁住了这个约定:
+反向集合不能是 eager,且 `select(Domain)` / `select(Article)` 都不该
+产生第二条 articles 查询。
+
+> 排查手法:`before_cursor_execute` 事件里打 `traceback.format_stack()`。
+> 注意 SQLAlchemy 的 greenlet 边界会截掉栈顶的应用层帧(只剩
+> `session.execute` 以下),但**栈底那几帧已经够定位** ——
+> `strategies.py:_load_for_path` → `_load_via_parent` 就是
+> "ORM 在物化对象时顺手加载了关系"的铁证。
+
+### 任务候选查询必须带"已尝试"标记(2026-11-03 踩过)
+
+`backfill_published_dates_task` 的候选是 `published_at IS NULL ORDER BY id`。
+取不到日期的文章(死链、以及根本不是文章的列表页/标签页/产品页)
+会永远排在队头被每小时重抓一次 —— 实测**连续 9 小时 0/100**,
+后面 5,500 篇永远轮不到。
+
+修法:加 `articles.published_at_checked_at` 列(迁移 `e0f1a2b3c4d5`),
+**成功失败都落标记**,候选跳过 `published_date_backfill_retry_days`(默认 7 天)
+内试过的。实测两轮各 30 篇,**抓到的是完全不同的两批**,队头正常前进。
+
+同类模式:`translation_checked` 列(翻译任务)也是同一个道理 ——
+"处理过"和"处理成功"必须分开记,否则队列会在同一批死数据上空转。
+
+### 长事务不要跨 HTTP 等待(2026-11-03 踩过)
+
+`evaluate_sources_task` 原来用**一个事务**罩住全部 1,600+ 个信源,
+每个源的评估要发多次 HTTP(RDAP / `/author` `/about` / schema.org,
+每次 10 秒超时)。事务全程开着 → `sources`/`articles` 的锁全程不释放。
+
+修法:`evaluate_source_quality` 在每次网络等待前后 `commit()`,
+`_evaluate_sources_async` 改成每 25 个源提交一次(和同文件的
+`validate_sources_task` 一样)。单轮还有墙钟预算
+(`published_date_backfill_max_seconds`),不和别的任务抢 worker。
+
 ---
 
 ## 当前状态(2026-10-27 全量审计 + 修复后)
@@ -348,9 +407,9 @@ beat 日志里每次都报 `Couldn't apply scheduled task`,但**任务一次都�
 | 项 | 状态 |
 |---|---|
 | Redis | ✅ Windows 原生 **Memurai 4.1.8** 服务(`D:\Memurai`),`127.0.0.1:6379`(**旧的 6380 是失效的 netsh portproxy,已删除**) |
-| PostgreSQL | ✅ Windows 原生 16,`localhost:5433`,Alembic head **`f4a5b6c7d8e9`** |
+| PostgreSQL | ✅ Windows 原生 16,`localhost:5433`,Alembic head **`e0f1a2b3c4d5`** |
 | Backend / Celery / Frontend | ✅ 一键启动后全部在线,PID 写入 `logs/*.pid` |
-| 测试 | **3513 用例全绿**(6m31s),`ruff check app/ tests/` 全绿,`tsc --noEmit` 全绿,契约断言 13 条全过 |
+| 测试 | **3741 用例全绿**(5m31s),`ruff check app/ tests/` 全绿,`tsc --noEmit` 全绿,契约断言 13 条全过 |
 | 常驻内存 | 4 个真实进程 Private 合计 **3.07GB → 1.62GB(空闲)/2.12GB(稳态)**(重依赖懒加载后;稳态更高是因为 fetch worker 真的在用 sklearn/trafilatura) |
 | 数据库 | 195MB → **125MB**(删除从未被查询的 70MB IVFFlat 向量索引) |
 
