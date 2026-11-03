@@ -79,7 +79,7 @@ class TestRefreshFastTrackTop20:
             calls.append("aggregate")
             return {"articles_updated": 7}
 
-        async def _fake_top20(domain_id, date):
+        async def _fake_top20(domain_id, date, **kwargs):
             calls.append("top20")
             return {"success": True, "top20_count": 3}
 
@@ -108,7 +108,7 @@ class TestRefreshFastTrackTop20:
             seen.update(kwargs)
             return {"articles_updated": 1}
 
-        async def _fake_top20(domain_id, date):
+        async def _fake_top20(domain_id, date, **kwargs):
             return {"success": True, "top20_count": 1}
 
         with patch(
@@ -117,6 +117,38 @@ class TestRefreshFastTrackTop20:
             await _refresh_top20_for_domain(23, None)
 
         assert seen.get("include_stage1_only") is True
+        # 快车道还要按时效性重算排序，否则昨天"今天发布"的文章会压着
+        # 今天新抓的政策（p1_raw_score 存的是首次评分那天的时效性）。
+        assert seen.get("recompute_timeliness") is True
+
+    @pytest.mark.asyncio
+    async def test_fast_track_uses_rolling_window(self) -> None:
+        """榜单要保留最近几天的新政，不能只留当天评分的。
+
+        ``score_date`` 记的是**首次评分那天**，严格按当天取时，
+        时效敏感域的榜单隔天就只剩两三篇（实测策展后只剩 3 篇）。
+        """
+        from app.tasks.scoring_tasks import (
+            TOP20_ROLLING_WINDOW_DAYS,
+            _refresh_top20_for_domain,
+        )
+
+        seen: dict[str, object] = {}
+
+        async def _fake_aggregate(domain_id, date, **kwargs):
+            return {"articles_updated": 1}
+
+        async def _fake_top20(domain_id, date, **kwargs):
+            seen.update(kwargs)
+            return {"success": True, "top20_count": 1}
+
+        with patch(
+            "app.tasks.scoring_tasks._aggregate_scores_async", _fake_aggregate
+        ), patch("app.tasks.scoring_tasks._generate_top20_async", _fake_top20):
+            await _refresh_top20_for_domain(23, None)
+
+        assert seen.get("rolling_days") == TOP20_ROLLING_WINDOW_DAYS
+        assert TOP20_ROLLING_WINDOW_DAYS > 0
 
     @pytest.mark.asyncio
     async def test_one_domain_failure_does_not_stop_others(self) -> None:

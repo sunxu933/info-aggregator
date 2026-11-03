@@ -449,6 +449,15 @@ def _count_matched_groups(
 # 阶段一默认权重（方案设计 Section 6.2）：相关性40% + 时效性30% + 启发式30%
 DEFAULT_STAGE1_WEIGHTS = {"relevance": 0.40, "timeliness": 0.30, "importance": 0.30}
 
+# 快车道 Top20 的滚动窗口（天）。
+#
+# 为什么需要滚动窗口：``score_date`` 记的是**首次评分那天**（阶段一只给
+# 没评过分的文章打分，之后不再改），所以严格按"当天评分的"取 Top20 时，
+# 时效敏感域的榜单会在建域第二天就空掉 —— 实测策展后只剩 3 篇，新政明明
+# 还在却因为"不是今天评的分"全部出局。一周窗口 + 按时效性重算的排序，
+# 既保留最近的新政，又让最新的自然排前面。
+TOP20_ROLLING_WINDOW_DAYS = 7
+
 
 def _resolve_stage1_weights(semantic_config: dict | None) -> dict[str, float]:
     """阶段一的三维权重，允许域级覆盖。
@@ -1265,10 +1274,73 @@ def _apply_feedback_calibration(
     return max(0.0, min(1.0, calibrated)), True
 
 
+def _hits_required_groups(
+    title: str, required_groups: dict[str, list[str]]
+) -> bool:
+    """必需语义组（白名单）：命中任意一组即算通过。
+
+    与 ``_off_topic_penalty`` 相反的判定：负向表说"什么不要"，
+    白名单说"要什么" —— 后者更可靠，因为要什么可以穷举，不要什么列不全。
+
+    **只看标题**：公文文种写在标题里（"…的通知""…办法"），而摘要里
+    经常顺带提到"政策""措施"这类词。实测用标题+摘要判定时，
+    "存量时代下核心城市发挥稳楼市带动作用"这类评论稿会因为摘要里的
+    "政策"二字混进榜单。
+
+    Args:
+        title: 文章标题
+        required_groups: 组名 -> 关键词列表
+
+    Returns:
+        True = 命中至少一组（通过）
+    """
+    t = (title or "").lower()
+    if not required_groups:
+        # 没有配置必需组 = 没有要求，一律通过
+        return True
+    for _group, keywords in required_groups.items():
+        for kw in keywords:
+            if kw and kw.lower() in t:
+                return True
+    return False
+
+
+async def _recompute_p1_raw_score(
+    article: Article,
+    target_date: datetime,
+    weights: dict[str, float],
+) -> float:
+    """按目标日期重算时效性，返回重建后的阶段一总分。
+
+    相关性与重要性沿用库里已算好的值 —— 只有时效性随时间变化，需要重算。
+    阶段一原本的三项是 ``relevance/timeliness/importance`` 加权，
+    这里用同样的权重重建 p1_raw_score。
+    """
+    relevance = article.p1_relevance_score
+    importance = article.p1_importance_score
+    if relevance is None and importance is None:
+        return article.p1_raw_score or 0.5
+
+    timeliness, _ = await _calculate_timeliness(article, target_date)
+
+    parts = (
+        (relevance if relevance is not None else 0.5),
+        timeliness,
+        (importance if importance is not None else 0.5),
+    )
+    raw = (
+        parts[0] * weights["relevance"]
+        + parts[1] * weights["timeliness"]
+        + parts[2] * weights["importance"]
+    )
+    return max(0.0, min(1.0, raw))
+
+
 async def _aggregate_scores_async(
     domain_id: int,
     date: str | None,
     include_stage1_only: bool = False,
+    recompute_timeliness: bool = False,
 ) -> dict[str, Any]:
     """
     分数聚合的异步实现.
@@ -1287,11 +1359,26 @@ async def _aggregate_scores_async(
             而 final_rank_score 只由聚合写入。默认口径下，"当天刚抓到的政策
             文章要等阶段二（LLM，每 2 小时 + 每日配额）跑完才可能进榜"，
             时效敏感域（如房地产政策）拿不到及时榜单。
+        recompute_timeliness: 是否按目标日期**重算时效性**再算阶段一总分.
+
+            默认 False（历史行为）：直接用库里存的 p1_raw_score。
+            True 时只用重算后的时效性重建 p1_raw_score（相关性与重要性
+            沿用原值），并只影响 final_rank_score，不回写 p1_*。
+
+            为什么需要：p1_raw_score 是**首次评分那天**算的，存的是当时的
+            时效性。几天后重排时，昨天"今天发布"的文章仍带着 0.99 的
+            时效性，而今天新抓的只有 0.87 —— 新政反而排在旧政后面。
 
     Returns:
         聚合结果字典
     """
-
+    # 目标日期（重算时效性时用它当参照点）。口径与阶段一完全一致。
+    if date:
+        target_date = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=None)
+    else:
+        target_date = datetime.now(UTC).replace(
+            tzinfo=None, hour=0, minute=0, second=0, microsecond=0
+        )
 
     async with get_db_context() as db:
         # 获取领域
@@ -1393,6 +1480,38 @@ async def _aggregate_scores_async(
                         f"{domain_id} (fast-track)"
                     )
 
+            # 必需语义组（白名单）：命中**任意一组**才算该域要的东西。
+            #
+            # 为什么需要白名单：政策域的噪声里有一大类是"评论/宣传/综述"稿
+            # ——"存量时代：房地产高质量发展的新起点"、"城市更新要速度更要
+            # 温度"、"浙江实施房屋建筑赋码应用"。它们既不命中任何负向词，
+            # 又因为满是"房地产""城市更新"这类域内词而相关性很高，靠负向
+            # 词表根本过滤不掉。
+            #
+            # 而"真新政"有稳定的外部特征：**公文文种**（通知/办法/意见/
+            # 规定/条例/细则/公告/通告/指引…）。白名单比逐个列负向词可靠 ——
+            # 负向词永远列不全，白名单只需说清"要什么"。
+            required_groups = _semantic_groups(semantic_config, "required_groups")
+            if required_groups:
+                kept = []
+                skipped_missing = 0
+                for article in articles:
+                    if not _hits_required_groups(
+                        article.title or "", required_groups
+                    ):
+                        skipped_missing += 1
+                        article.final_rank_score = None
+                        article.final_rank_confidence = None
+                        article.final_rank_percentile = None
+                        continue
+                    kept.append(article)
+                articles = kept
+                if skipped_missing:
+                    logger.info(
+                        f"Skipped {skipped_missing} articles missing required "
+                        f"semantic groups in domain {domain_id} (fast-track)"
+                    )
+
         if not articles:
             logger.info(f"No articles to aggregate for domain {domain_id} on {date}")
             return {
@@ -1409,10 +1528,23 @@ async def _aggregate_scores_async(
         # 计算最终分数和百分位
         total_count = len(articles)
 
+        # 快车道重排时效性（见 recompute_timeliness 参数说明）
+        stage1_weights = _resolve_stage1_weights(domain.semantic_config)
+
         for idx, article in enumerate(articles):
             # 最终分数 = 阶段一 * 0.3 + 阶段二 * 0.7
             p1_score = article.p1_raw_score or 0.5
             p2_score = article.p2_raw_score or 0.5
+
+            if recompute_timeliness:
+                # 用"今天"重新计算时效性：文章的阶段一分数是**首次评分那天**
+                # 算的, 存的是当时的时效性。几天后重排时, 昨天的"今天发布"
+                # 还带着 0.99 的时效性, 而今天新抓的文章只有 0.87 —— 新政
+                # 反而排在旧政后面。重新按当天算一次, 时间衰减才真正起作用。
+                # 只影响 final_rank_score, 不回写 p1_* (日榜仍用阶段一原值)。
+                p1_score = await _recompute_p1_raw_score(
+                    article, target_date, stage1_weights
+                )
 
             if include_stage1_only and article.p2_raw_score is None:
                 # 没跑阶段二（LLM 精排）的文章：阶段二是 70% 权重的主项，
@@ -1479,9 +1611,22 @@ async def _refresh_top20_for_domain(domain_id: int, date: str | None) -> dict[st
     ``include_stage1_only=True``：把只有阶段一分数的文章也纳入聚合
     （p2 用 0.5 兜底）。否则"当天刚抓到的政策文章"必须等阶段二（LLM，
     每 2 小时 + 每日配额）跑完才可能进榜 —— 时效敏感域等不起。
+
+    ``recompute_timeliness=True``：按当天重算时效性再排序，否则昨天
+    "今天发布"的老文章会一直压着今天新抓的政策。
+
+    ``rolling_days``：榜单取最近 N 天评分的文章，而不是只取当天评分的
+    （score_date 记的是首次评分那天，严格按当天取会让榜单隔天就空掉）。
     """
-    agg = await _aggregate_scores_async(domain_id, date, include_stage1_only=True)
-    top = await _generate_top20_async(domain_id, date)
+    agg = await _aggregate_scores_async(
+        domain_id,
+        date,
+        include_stage1_only=True,
+        recompute_timeliness=True,
+    )
+    top = await _generate_top20_async(
+        domain_id, date, rolling_days=TOP20_ROLLING_WINDOW_DAYS
+    )
     return {
         "domain_id": domain_id,
         "aggregated": agg.get("articles_updated", 0),
@@ -1632,13 +1777,28 @@ async def _generate_top20_all_domains(date: str | None) -> dict[str, Any]:
     }
 
 
-async def _generate_top20_async(domain_id: int, date: str | None) -> dict[str, Any]:
+async def _generate_top20_async(
+    domain_id: int,
+    date: str | None,
+    rolling_days: int = 0,
+) -> dict[str, Any]:
     """
     Top20生成的异步实现.
 
     Args:
         domain_id: 领域ID
         date: 目标日期
+        rolling_days: 滚动窗口天数（0 = 严格取目标日期当天评分的文章）
+
+            大于 0 时，入选范围放宽到「目标日期往前 rolling_days 天内评分的
+            文章」。
+
+            为什么需要：``score_date`` 记的是**首次评分那天**，阶段一只给
+            没评过分的文章打分，所以老文章的 score_date 会一直停在那天。
+            严格按当天取时，时效敏感域（房地产政策）的榜单会在建域第二天
+            就只剩两三篇 —— 新政明明还在，却因为"不是今天评的分"全部
+            出局（实测策展后只剩 3 篇）。滚动窗口让榜单保留最近一周的
+            新政，配合按时效性重算的排序，最新的政策自然排前面。
 
     Returns:
         Top20生成结果字典
@@ -1681,16 +1841,41 @@ async def _generate_top20_async(domain_id: int, date: str | None) -> dict[str, A
         )
 
         # 合格文章（已完成评分，非重复，未删除，且属于目标评分日）
+        score_date_condition = (
+            Article.score_date
+            >= (target_date - timedelta(days=rolling_days)).date()
+            if rolling_days > 0
+            else Article.score_date == target_date.date()
+        )
+
+        # 时效闸门：只看最近 N 天发布的文章（域级配置 top20_max_age_days）。
+        #
+        # 为什么需要：政策域的存量里混着建站时一次性抓来的**一年前**的旧文
+        # （政策解读、征求意见稿），它们的相关性高、篇幅长，照样能挤进榜单，
+        # 而用户要的是"各地**新政**"。没有发布日期的（published_at 为空）
+        # 不排除 —— 它们大多是刚抓到的。
+        semantic_config = domain.semantic_config or {}
+        raw_max_age = semantic_config.get("top20_max_age_days")
+        max_age_days = int(raw_max_age) if isinstance(raw_max_age, (int, float)) else 0
+        age_condition = None
+        if max_age_days > 0:
+            age_cutoff = target_date - timedelta(days=max_age_days)
+            age_condition = or_(
+                Article.published_at.is_(None),
+                Article.published_at >= age_cutoff,
+            )
+
         qualified_query = (
             select(Article)
             .where(
                 and_(
                     Article.domain_id == domain_id,
-                    Article.score_date == target_date.date(),
+                    score_date_condition,
                     Article.final_rank_score.is_not(None),
                     Article.hidden_by_feedback.is_not(True),
                     Article.is_duplicate == False,  # noqa: E712
                     Article.is_deleted == False,  # noqa: E712
+                    *([age_condition] if age_condition is not None else []),
                 )
             )
             .order_by(desc(Article.final_rank_score))
