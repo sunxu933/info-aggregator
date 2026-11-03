@@ -77,15 +77,31 @@ class Domain(Base, IntegerIDMixin, TimestampMixin, VectorMixin):
     )
 
     # Relationships (reverse side of Source.domain / Article.domain)
+    #
+    # 这两个反向集合必须是 dynamic（按需查询），**不能是 selectin**。
+    #
+    # 为什么: selectin 会在**每次** select(Domain) 时自动把整个域的数据拉进
+    # 内存。articles 尤其致命 —— 每篇文章带着全文 content 和 768 维
+    # embedding 向量。实测一次 `select(Domain).where(id=23)` 会触发一条
+    # 宽度 200+ 列的 SELECT articles.*，跑 4 分半钟，并且在整段时间里
+    # 持有 articles 的 ACCESS SHARE 锁 —— ALTER TABLE 要 ACCESS EXCLUSIVE,
+    # 于是 alembic upgrade 被整整堵了 16 分钟（"DDL 被 idle-in-transaction
+    # 饿死"这个老毛病的真正成因）。
+    #
+    # 连锁反应更糟: select(Article) → selectin 加载 Article.domain →
+    # 再 selectin 加载 Domain.articles → 把整个语料库拉回来。
+    #
+    # 业务代码没有任何一处访问 domain.articles / domain.sources（文章和
+    # 信源数量都用 count/聚合查），所以改成 dynamic 零行为变化。
     sources = relationship(
         "Source",
         back_populates="domain",
-        lazy="selectin",
+        lazy="dynamic",
     )
     articles = relationship(
         "Article",
         back_populates="domain",
-        lazy="selectin",
+        lazy="dynamic",
     )
 
     # Indexes
