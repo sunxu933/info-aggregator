@@ -39,6 +39,13 @@ VALIDATE_BATCH_LIMIT = 200
 # blocked DDL for the whole run and lost everything if it failed midway.
 VALIDATE_BATCH_SIZE = 200
 
+# How many sources are evaluated (and committed) per database transaction.
+# Same reason as VALIDATE_BATCH_SIZE: evaluating one source issues several HTTP
+# requests (10s timeout each), so evaluating the whole pool of 1,600+ sources
+# in one transaction holds locks for hours -- which blocks DDL migrations and
+# loses every result if the task fails midway.
+EVALUATE_BATCH_SIZE = 25
+
 
 def _relevance_text(discovery: SourceDiscovery) -> str:
     """Text used for topical relevance scoring (name + description + url)."""
@@ -520,47 +527,70 @@ async def _evaluate_sources_async(
     from app.services.source_management.services.source_service import SourceService
 
     async with get_db_context() as db:
-        # Build query
-        query = select(Source).where(
-            and_(
-                Source.is_active,
-                Source.status == "active",
+        # 分批处理,每批提交一次。
+        #
+        # 为什么必须分批: 评估一个源要发多次 HTTP(RDAP / /author / /about /
+        # schema.org, 每次 10 秒超时), 全库 1,600+ 个源意味着一次几小时的
+        # 等待。如果整个循环只提交一次, 这个事务会一直挂在 sources 和
+        # articles 上 —— 既挡住 DDL 迁移, 又让中途失败时前面所有评估全部
+        # 白做。分批提交把锁的持有时间压到一批。
+        service = SourceService(db)
+        evaluated = 0
+        failed = 0
+        total = 0
+        last_id = 0
+
+        while True:
+            query = (
+                select(Source)
+                .where(
+                    and_(
+                        Source.id > last_id,
+                        Source.is_active,
+                        Source.status == "active",
+                    )
+                )
+                .order_by(Source.id)
+                .limit(EVALUATE_BATCH_SIZE)
             )
-        )
 
-        if domain_id:
-            query = query.where(Source.domain_id == domain_id)
+            if domain_id:
+                query = query.where(Source.domain_id == domain_id)
 
-        if source_ids:
-            query = query.where(Source.id.in_(source_ids))
+            if source_ids:
+                query = query.where(Source.id.in_(source_ids))
 
-        result = await db.execute(query)
-        sources = result.scalars().all()
+            result = await db.execute(query)
+            sources = result.scalars().all()
+            if not sources:
+                break
 
-        if not sources:
+            last_id = sources[-1].id
+            total += len(sources)
+
+            for source in sources:
+                try:
+                    await service.evaluate_source_quality(source.id)
+                    evaluated += 1
+                except Exception as e:
+                    logger.error(f"Error evaluating source {source.id}: {e}")
+                    failed += 1
+
+            # 每批提交一次：锁的持有时间被压到一批，而不是整轮。
+            await db.commit()
+
+        if total == 0:
             return {
                 "success": True,
                 "evaluated": 0,
                 "message": "No sources to evaluate",
             }
 
-        service = SourceService(db)
-        evaluated = 0
-        failed = 0
-
-        for source in sources:
-            try:
-                await service.evaluate_source_quality(source.id)
-                evaluated += 1
-            except Exception as e:
-                logger.error(f"Error evaluating source {source.id}: {e}")
-                failed += 1
-
         return {
             "success": True,
             "evaluated": evaluated,
             "failed": failed,
-            "total": len(sources),
+            "total": total,
         }
 
 

@@ -241,6 +241,15 @@ class SourceService:
         if not source:
             raise ValueError(f"Source {source_id} not found")
 
+        # 结束读事务再去发网络请求。
+        #
+        # 下面的 evaluator 会发 HTTP（RDAP 查询、/author 与 /about 探测、
+        # schema.org 抓取，每次 10 秒超时）。等待期间如果事务一直开着，
+        # `sources` / `articles` 上的锁就一直不释放 —— ALTER TABLE 要
+        # ACCESS EXCLUSIVE，会被整个挡住。这正是"alembic upgrade 一直
+        # 卡住"的真实成因（实测一次评估任务把迁移堵了 16 分钟）。
+        await self.session.commit()
+
         results = {}
 
         # Evaluate each component
@@ -259,6 +268,9 @@ class SourceService:
             self._logger.error(f"Authority evaluation failed: {e}")
             results["authority_error"] = str(e)
 
+        # 每个 evaluator 之后提交一次：网络等待不持有事务。
+        await self.session.commit()
+
         try:
             originality = await originality_eval.calculate_originality_score(source)
             results["originality_score"] = originality
@@ -268,6 +280,8 @@ class SourceService:
         except Exception as e:
             self._logger.error(f"Originality evaluation failed: {e}")
             results["originality_error"] = str(e)
+
+        await self.session.commit()
 
         try:
             influence = await influence_eval.calculate_influence_score(source)
@@ -291,6 +305,10 @@ class SourceService:
 
         await self.session.commit()
         await self.session.refresh(source)
+        # refresh() 自己会开一个事务（一次 SELECT）。不关掉它的话，连接会
+        # 以 idle in transaction 的状态挂在池里 —— 下一个源还没开始就已经
+        # 挡住 DDL 了。
+        await self.session.commit()
 
         return results
 

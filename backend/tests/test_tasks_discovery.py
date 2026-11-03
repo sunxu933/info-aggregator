@@ -640,6 +640,46 @@ class TestEvaluateSourcesAsync:
             assert result["evaluated"] == 2
             assert mock_service.evaluate_source_quality.call_count == 2
 
+    async def test_evaluate_sources_async_commits_per_batch(
+        self, db_session: AsyncSession
+    ) -> None:
+        """评估必须分批提交，不能一个事务罩住全部源。
+
+        背景：评估一个源要发多次 HTTP（10 秒超时），全库 1,600+ 个源在
+        同一个事务里跑，锁会挂几个小时 —— 既挡住 DDL 迁移，又让中途失败
+        时前面的评估全白做。
+        """
+        from app.tasks.discovery_tasks import EVALUATE_BATCH_SIZE
+
+        sources = [
+            Source(
+                name=f"Batched Source {i}",
+                url=f"https://batched{i}.example.com",
+                source_type="rss",
+                status="active",
+                is_active=True,
+            )
+            for i in range(EVALUATE_BATCH_SIZE + 5)
+        ]
+        db_session.add_all(sources)
+        await db_session.flush()
+
+        with patch("app.tasks.discovery_tasks.get_db_context", _make_db_context_patch(db_session)), \
+             patch("app.services.source_management.services.source_service.SourceService") as mock_service_cls:
+            mock_service = AsyncMock()
+            mock_service.evaluate_source_quality = AsyncMock()
+            mock_service_cls.return_value = mock_service
+
+            with patch.object(
+                db_session, "commit", wraps=db_session.commit
+            ) as commit_spy:
+                result = await _evaluate_sources_async()
+
+        assert result["success"] is True
+        assert result["evaluated"] == EVALUATE_BATCH_SIZE + 5
+        # 两批 -> 至少提交两次
+        assert commit_spy.await_count >= 2
+
     async def test_evaluate_sources_async_with_domain_filter(self, db_session: AsyncSession) -> None:
         """Test evaluation with domain filter."""
         domain = Domain(name="Tech", description="Tech domain", status="active")

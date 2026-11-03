@@ -802,6 +802,52 @@ class TestSourceQualityEvaluation:
             assert results["originality_score"] == 0.75
             assert results["influence_score"] == 0.90
 
+    async def test_evaluate_source_quality_closes_transaction(
+        self, db_session: AsyncSession
+    ) -> None:
+        """评估结束后不能留下未关闭的事务。
+
+        留着事务 = 连接以 idle in transaction 挂在池里 = ALTER TABLE 被挡。
+        实测一次信源评估任务把 alembic upgrade 堵了 16 分钟。
+
+        提交点共 5 处：读源之后、authority 之后、originality 之后、
+        最终保存、refresh 之后（refresh 自己会开事务）。
+        """
+        service = SourceService(db_session)
+
+        source = await service.create_source({
+            "name": "Transaction Test",
+            "url": "https://transactiontest.com",
+            "source_type": "academic",
+        })
+
+        with patch(
+            "app.services.source_management.evaluators.AuthorityEvaluator"
+        ) as mock_auth_eval, \
+        patch(
+            "app.services.source_management.evaluators.OriginalityEvaluator"
+        ) as mock_orig_eval, \
+        patch(
+            "app.services.source_management.evaluators.InfluenceEvaluator"
+        ) as mock_impact_eval:
+
+            mock_auth_eval.return_value = AsyncMock(
+                calculate_authority_score=AsyncMock(return_value=0.85)
+            )
+            mock_orig_eval.return_value = AsyncMock(
+                calculate_originality_score=AsyncMock(return_value=0.75)
+            )
+            mock_impact_eval.return_value = AsyncMock(
+                calculate_influence_score=AsyncMock(return_value=0.90)
+            )
+
+            with patch.object(
+                db_session, "commit", wraps=db_session.commit
+            ) as commit_spy:
+                await service.evaluate_source_quality(source.id)
+
+        assert commit_spy.await_count >= 5
+
     async def test_evaluate_source_quality_not_found(self, db_session: AsyncSession) -> None:
         """Test evaluating non-existent source."""
         service = SourceService(db_session)
