@@ -92,7 +92,7 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
 
   const chartData = (historyData?.history || []).map((h: any) => ({
     time: new Date(h.checked_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-    '采集成功率': h.values?.['fetch_success_rate'] != null ? +(h.values['fetch_success_rate'] * 100).toFixed(1) : null,
+    '采集成功率(1h)': h.values?.['fetch_success_rate'] != null ? +(h.values['fetch_success_rate'] * 100).toFixed(1) : null,
     '队列积压': h.values?.['queues'] ?? null,
     'LLM空分率': h.values?.['llm_failure_rate'] != null ? +(h.values['llm_failure_rate'] * 100).toFixed(1) : null,
     '信源失效率': h.values?.['source_failure_rate'] != null ? +(h.values['source_failure_rate'] * 100).toFixed(1) : null,
@@ -170,7 +170,7 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
                   <YAxis fontSize={11} />
                   <Tooltip />
                   <Legend />
-                  <Line type="monotone" dataKey="采集成功率" stroke="#22c55e" dot={false} strokeWidth={2} connectNulls />
+                  <Line type="monotone" dataKey="采集成功率(1h)" stroke="#22c55e" dot={false} strokeWidth={2} connectNulls />
                   <Line type="monotone" dataKey="队列积压" stroke="#3b82f6" dot={false} strokeWidth={2} connectNulls />
                   <Line type="monotone" dataKey="LLM空分率" stroke="#eab308" dot={false} strokeWidth={2} connectNulls />
                   <Line type="monotone" dataKey="信源失效率" stroke="#ef4444" dot={false} strokeWidth={2} connectNulls />
