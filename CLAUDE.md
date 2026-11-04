@@ -1223,10 +1223,25 @@ secondary (1.0): 城市更新/老旧小区改造/土地供应/容积率/契税/�
 城市名**不放进词表** —— 域 1 的教训:泛词(如 "AI")会把泛 AI 站点放行;城市名(如 "上海")
 会让"提到上海的普通新闻"也算相关。城市维度由**信源**(各市住建局栏目页)承载。
 
+> **域 1 的 "AI" 已经删了(2026-11-04)** —— 泛词的代价实测:域 1 曾有 32 个
+> 名字/URL 含 ai 的信源(NVIDIA Blog、langchain-ai、Berkeley AI Research、
+> 阿里云百炼 CLI…)、1157 篇文章里 217 篇(18.7%)标题摘要含 ai。改法是删
+> "AI"(0.9)换成更精确的 **AIOT / 智慧工地 / 智能建造**,并停用那 6 个纯 AI 源、
+> 软删它们已入库的 15 篇文章。词表里剩下的"智能家居/机器人/物联网/智慧建筑"
+> 才是这个域真正要的东西。
+
+**改词表必须重建域中心向量** —— `generate_domain_center_embedding` 是用
+「域名 + 描述 + **关键词名**」拼文本生成向量的(权重不参与),而且**向量已存在
+就直接跳过**。所以改完 `domains.keywords` 必须先 `UPDATE domains SET
+embedding = NULL` 再跑生成任务,否则余弦相关性还是按老中心算。
+`backend/scripts/_rebuild_domain1_center.py` 是现成的做法。
+
 `semantic_config` 三部分(政策域专用,其他域不受影响):
 - `tech_groups` 5 组(调控工具/供给侧/改造更新/交易与信贷/行业治理)—— 命中越多相关性越高
-- `off_topic_groups` 3 组(时政党建/证券行情/军事外交)—— 命中扣分
-- `scoring_weights` `{relevance 0.6, timeliness 0.2, importance 0.2}` —— **域级权重覆盖**
+- `off_topic_groups` 7 组(时政党建/证券行情/军事外交 + 人事资质/非房建标准/会议活动/民生服务)—— 命中扣分
+- `scoring_weights` `{relevance 0.4, timeliness 0.4, importance 0.2}` —— **域级权重覆盖**
+- `required_groups` 白名单(公文文种)—— 命中任意一组才入选,**只看标题**
+- `top20_max_age_days` 90 —— 域级时效闸门
 
 #### 5) 修掉的五个真缺陷(都在生产抓取链路上)
 
