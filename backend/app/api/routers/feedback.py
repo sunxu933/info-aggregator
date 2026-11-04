@@ -92,10 +92,18 @@ async def get_article_feedback(
     await require_article_access(article_id, session, current_user)
 
     # Get feedback
+    #
+    # 排序必须带 **id 作为次级键**：`created_at` 是 `server_default=func.now()`，
+    # 同一秒创建的反馈时间戳**完全相同**（SQLite 的 CURRENT_TIMESTAMP 精度到
+    # 秒，PostgreSQL 的 now() 是事务级时间戳）—— 只按 created_at 排序时，
+    # 并列记录的先后由实现决定，不稳定。
+    #
+    # 不稳定的后果不只是"顺序看着乱"：用户反馈列表是**分页**的
+    # （offset/limit），次序不定就可能出现跨页重复或漏条。
     result = await session.execute(
         select(ScoringFeedback)
         .where(ScoringFeedback.article_id == article_id)
-        .order_by(ScoringFeedback.created_at.desc())
+        .order_by(ScoringFeedback.created_at.desc(), ScoringFeedback.id.desc())
     )
     feedback_list = result.scalars().all()
 
@@ -152,7 +160,9 @@ async def get_user_feedback(
     total = total_result.scalar() or 0
 
     # Get paginated results
-    query = query.order_by(ScoringFeedback.created_at.desc()).offset(skip).limit(limit)
+    query = query.order_by(
+        ScoringFeedback.created_at.desc(), ScoringFeedback.id.desc()
+    ).offset(skip).limit(limit)
     result = await session.execute(query)
     feedback_list = result.scalars().all()
 

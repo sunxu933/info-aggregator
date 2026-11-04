@@ -8,6 +8,7 @@ Covers:
 - GET  /api/v1/feedback/stats/{domain_id}/{date_str} - feedback statistics
 """
 
+from collections import Counter
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -575,17 +576,23 @@ class TestGetArticleFeedbackScoreConversion:
         assert data["total"] == len(test_cases)
 
         # Verify each feedback entry has the expected converted scores
+        #
+        # 断言**顺序无关**：反馈记录的 created_at 是 server_default=func.now()，
+        # 同一秒创建的记录时间戳完全相同，API 用 created_at DESC + id DESC
+        # 排序 —— 顺序是确定的，但**不保证等于插入顺序**（id DESC 是逆序）。
+        # 而且同秒并列时单靠 created_at 排序的次序本就不稳定（SQLite 的
+        # CURRENT_TIMESTAMP 精度到秒），按位置断言会随机挂。
         items = data["items"]
-        for i, (_rel, _qual, expected_rel, expected_qual) in enumerate(test_cases):
-            item = items[i]
-            assert item["relevance_score"] == expected_rel, (
-                f"Feedback {i}: expected relevance_score={expected_rel}, "
-                f"got {item['relevance_score']}"
-            )
-            assert item["quality_score"] == expected_qual, (
-                f"Feedback {i}: expected quality_score={expected_qual}, "
-                f"got {item['quality_score']}"
-            )
+        expected = Counter(
+            (expected_rel, expected_qual)
+            for _rel, _qual, expected_rel, expected_qual in test_cases
+        )
+        actual = Counter(
+            (item["relevance_score"], item["quality_score"]) for item in items
+        )
+        assert actual == expected, (
+            f"expected {dict(expected)}, got {dict(actual)}"
+        )
 
 
 @pytest.mark.asyncio
