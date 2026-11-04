@@ -15,23 +15,17 @@ from app.core.http_headers import browser_headers  # noqa: E402
 from app.services.content_fetcher.workers.web_worker import WebWorker  # noqa: E402
 
 # (显示名, 城市, URL)
+# 成都住建局官网(cdzj.chengdu.gov.cn) 被 WAF 412 挡, 郑州 public 站 robots 全站
+# 禁止 —— 改走**市政府门户的政策文件库**和省级住建厅这些替代渠道。
 CANDIDATES = [
-    ("成都市住建局-行政规范性文件", "成都",
-     "https://cdzj.chengdu.gov.cn/gkml/xzgfxwj/column-index-1.shtml"),
-    ("成都市住建局-其他文件", "成都",
-     "https://cdzj.chengdu.gov.cn/gkml/qtwj/column-index-1.shtml"),
-    ("杭州市房管局-政策文件及解读", "杭州",
-     "https://fgj.hangzhou.gov.cn/col/col1229243528/index.html"),
-    ("杭州市城乡建设委员会-行政规范性文件", "杭州",
-     "https://cxjw.hangzhou.gov.cn/col/col1229486199"),
-    ("武汉市住房和城市更新局-规范性文件", "武汉",
-     "https://zgj.wuhan.gov.cn/xxgk"),
-    ("武汉市住房和城市更新局-城市更新政策", "武汉",
-     "https://zgj.wuhan.gov.cn/ztzl/wgshcsgx/"),
-    ("苏州市住建局-政策法规", "苏州",
-     "https://zfcjj.suzhou.gov.cn/szszjj/zcfg1/nav_list_zcfgfl.shtml"),
-    ("西安市住建局-法规文件", "西安",
-     "https://zjj.xa.gov.cn/zw/zfxxgkml/fgwj/1.html"),
+    ("四川省住建厅-规范性文件", "四川省",
+     "https://jst.sc.gov.cn/scjst/gfxwj/public_gfxwj.shtml"),
+    ("四川省住建厅-文件通知", "四川省",
+     "https://jst.sc.gov.cn/scjst/c101428/article_list.shtml"),
+    ("河南省住建厅-规范性文件", "河南省",
+     "https://hnjs.henan.gov.cn/xxgk/xxgkml/zcfg/gfxwj/"),
+    ("河南省住建厅-政策解读", "河南省",
+     "https://hnjs.henan.gov.cn/xxgk/zcjd/"),
 ]
 
 # 政策类文种（判定链接是否像政策文件）
