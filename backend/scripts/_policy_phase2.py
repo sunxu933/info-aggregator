@@ -41,6 +41,21 @@ REQUIRED_GROUPS = {
         "政策",
         "发文",
     ],
+    # 新政信号：报道"某地出了什么新政策"的稿子。
+    #
+    # 为什么这一组必要：政策跟踪的载体有两种 —— 政策原文（通知/办法）和
+    # 报道新政的新闻（"南京市出台商品住房销售新政"）。只认公文文种会把
+    # 后者全挡掉，但它们恰恰是"及时了解各地新政"最直接的来源。
+    # 而纯宣传稿（"托起安居梦 筑就幸福家"、"津彩时光·'城'意满满"）和
+    # 会议稿（"…大会在沪举行"）两组都不命中，会被正确排除。
+    "新政信号": [
+        "新政",
+        "新规",
+        "出台",
+        "印发",
+        "修订",
+        "废止",
+    ],
 }
 
 # 时效闸门：榜单只看最近多少天发布的文章
@@ -103,7 +118,10 @@ async def main() -> None:
         kept = []
         for r in pool:
             t = (r[1] or "").replace(" ", "")
-            if not any(kw in t for kw in REQUIRED_GROUPS["政策文种"]):
+            # 命中任意一组即通过（与 _hits_required_groups 同口径）
+            if not any(
+                kw in t for words in REQUIRED_GROUPS.values() for kw in words
+            ):
                 continue
             if r[2] is not None and r[2] < cutoff:
                 continue

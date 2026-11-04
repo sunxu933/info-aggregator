@@ -1421,6 +1421,21 @@ async def _aggregate_scores_async(
                     Article.p2_raw_score.is_(None),
                     Article.processing_status == ProcessingStatus.STAGE1_COMPLETED,
                 ),
+                # 已聚合完成、但没人给过人工反馈的文章。
+                #
+                # 为什么必须把它们拉回来: 聚合一次后状态就推进到 completed
+                # (终态), 而 stage2_eligible 只认 stage2_completed 或者
+                # "completed 且有人工反馈" —— 于是这类文章**从此不再被评估**。
+                # 后果是任何"聚合期过滤"(跑题组 / 文种白名单)对它们彻底失效:
+                # 旧分数一直留在库里, 它们就一直占着 Top20 的位置。
+                # 实测政策域 Top20 前 10 位是"托起安居梦 筑就幸福家"这类宣传稿
+                # 和"2026世界城市日…大会在沪举行"这类会议稿 —— 文种白名单
+                # 明明应该挡掉它们, 但它们 status=completed, 根本没进候选集。
+                and_(
+                    Article.p2_raw_score.is_not(None),
+                    Article.processing_status == ProcessingStatus.COMPLETED,
+                    Article.human_reviewed_at.is_(None),
+                ),
             )
         else:
             eligible = and_(

@@ -285,6 +285,44 @@ class TestFastTrackExclusions:
         await db_session.refresh(article)
         assert article.final_rank_score is not None
 
+    @pytest.mark.asyncio
+    async def test_aggregated_articles_are_re_evaluated(
+        self, db_session: AsyncSession, policy_domain: Domain
+    ) -> None:
+        """已聚合完成(终态)的文章必须能被重新评估。
+
+        聚合一次后状态推进到 completed，而候选集只认 stage2_completed 或
+        "completed 且有人工反馈" —— 于是这类文章**从此不再被评估**，任何
+        聚合期过滤（跑题组 / 文种白名单）对它们彻底失效，旧分数一直占着
+        Top20 的位置（实测政策域 Top20 前 10 位是宣传稿和会议稿）。
+        """
+        today = datetime.now(UTC).replace(tzinfo=None)
+        article = await _seed(
+            db_session,
+            policy_domain,
+            title="托起安居梦　筑就幸福家",  # 宣传稿，没有公文文种
+            url="https://example.com/propaganda-1",
+            published_at=today,
+            score_date=today.date(),
+            final_score=0.75,
+        )
+        # 模拟"聚合过一次"：有 p2 分数、状态是终态 completed
+        article.p2_raw_score = 0.75
+        article.processing_status = "completed"
+        article.human_reviewed_at = None
+        await db_session.commit()
+
+        with patch_db_context(db_session):
+            await _aggregate_scores_async(
+                policy_domain.id, None, include_stage1_only=True
+            )
+
+        await db_session.flush()
+        await db_session.refresh(article)
+        assert article.final_rank_score is None, (
+            "已完成的文章没有被重新评估 —— 白名单对它失效了"
+        )
+
 
 def patch_db_context(db_session: AsyncSession):
     """返回一个可 with 的补丁上下文（get_db_context -> 测试 session）。"""
