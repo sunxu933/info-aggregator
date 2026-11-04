@@ -202,6 +202,8 @@ class WebWorker:
         self._playwright = None
         self._browser = None
         self._browser_context = None
+        # 浏览器按需启动，并发下只启一次
+        self._browser_lock = asyncio.Lock()
 
         # 列表页上抓到的发布日期 {normalized_url: datetime}。
         # 正文页解析不出日期时用它兜底（中文政府站的日期只在列表页）。
@@ -218,7 +220,37 @@ class WebWorker:
         self._rate_limiter = asyncio.Semaphore(self.MAX_CONCURRENT_REQUESTS)
 
     async def init(self) -> None:
-        """Initialize Playwright browser."""
+        """Prepare the worker.
+
+        **浏览器按需启动** —— 这里不再启动 Playwright。
+
+        之前这里无条件启动浏览器，而 ``ContentFetcher.init_workers()`` 在
+        **每个**抓取任务开始时都会调它 —— 等于每个源都启一次浏览器
+        （几秒 + 几百 MB 内存），哪怕它只用纯 HTTP。日志里那条
+        "Bundled playwright browser unavailable... falling back to local
+        chromium" 警告就是这么来的（每个源刷一遍）。
+
+        但**不能**简单地不启动：``extract_article_links`` 里是
+        ``if use_playwright and self._browser_context:`` —— 浏览器没起来时，
+        需要 JS 渲染的源会**静默降级成纯 HTTP**，拿到 "Please enable
+        JavaScript" 的质询页（历史 bug，CLAUDE.md 有记）。
+
+        所以改成：``init()`` 只做准备工作，真正要渲染时由
+        ``_ensure_browser()`` 启动（带锁，并发只启一次）。
+        """
+        self._logger.debug("WebWorker ready (Playwright starts on demand)")
+
+    async def _ensure_browser(self) -> None:
+        """确保 Playwright 浏览器已启动（按需，只启一次）。"""
+        if self._browser_context is not None:
+            return
+        async with self._browser_lock:
+            if self._browser_context is not None:
+                return
+            await self._start_browser()
+
+    async def _start_browser(self) -> None:
+        """启动 Playwright 浏览器并建好 context。"""
         try:
             from playwright.async_api import Browser, async_playwright
 
@@ -379,6 +411,9 @@ class WebWorker:
 
         try:
             # Fetch page content
+            if use_playwright:
+                # 按需启动浏览器（纯 HTTP 的源不会走到这里）
+                await self._ensure_browser()
             if use_playwright and self._browser_context:
                 html = await self.fetch_page(base_url, wait_for_selector=wait_for_selector)
             else:
@@ -1025,6 +1060,8 @@ class WebWorker:
         """
         try:
             # Fetch article content
+            if use_playwright:
+                await self._ensure_browser()
             if use_playwright and self._browser_context:
                 html = await self.fetch_page(url)
             else:

@@ -1446,7 +1446,11 @@ class TestExtractArticleLinksEdgeCases:
 
     @pytest.mark.asyncio
     async def test_uses_http_when_no_browser_context(self) -> None:
-        """Test that HTTP is used when Playwright is not available."""
+        """浏览器起不来时降级到 HTTP。
+
+        新语义：``use_playwright=True`` 会先按需启动浏览器
+        （``_ensure_browser``），启动失败（context 仍为 None）才降级纯 HTTP。
+        """
         worker = WebWorker(article_parser=MagicMock())
         worker._browser_context = None
 
@@ -1456,14 +1460,48 @@ class TestExtractArticleLinksEdgeCases:
             worker, "fetch_page_http", new_callable=AsyncMock, return_value=html,
         ), patch.object(
             worker, "fetch_page", new_callable=AsyncMock,
-        ) as mock_pw_fetch:
+        ) as mock_pw_fetch, patch.object(
+            worker, "_ensure_browser", new_callable=AsyncMock,
+        ):
             await worker.extract_article_links(
                 "https://www.example.com",
-                use_playwright=True,  # Even when True, should fall back to HTTP
+                use_playwright=True,  # 启动不了 -> 降级
             )
 
             # Playwright fetch should NOT be called since no browser context
             mock_pw_fetch.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_starts_browser_on_demand_when_playwright_requested(self) -> None:
+        """要 JS 渲染时按需启动浏览器 —— 不能静默降级成纯 HTTP。
+
+        历史 bug：浏览器没初始化时 ``use_playwright=True`` 会静默走纯 HTTP，
+        拿到 "Please enable JavaScript" 的质询页。现在先 ``_ensure_browser()``。
+        """
+        worker = WebWorker(article_parser=MagicMock())
+        worker._browser_context = None
+
+        html = '<html><body><a href="/article/1">Link</a></body></html>'
+        calls: list[str] = []
+
+        async def _fake_ensure() -> None:
+            calls.append("ensure")
+            worker._browser_context = MagicMock()
+
+        with patch.object(
+            worker, "fetch_page", new_callable=AsyncMock, return_value=html,
+        ) as mock_pw_fetch, patch.object(
+            worker, "fetch_page_http", new_callable=AsyncMock,
+        ) as mock_http_fetch, patch.object(
+            worker, "_ensure_browser", new_callable=AsyncMock, side_effect=_fake_ensure,
+        ):
+            await worker.extract_article_links(
+                "https://www.example.com", use_playwright=True
+            )
+
+        assert calls == ["ensure"]
+        mock_pw_fetch.assert_called_once()
+        mock_http_fetch.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -1472,11 +1510,23 @@ class TestExtractArticleLinksEdgeCases:
 
 
 class TestInitPlaywrightSuccess:
-    """Tests for WebWorker.init() success path and exception handling."""
+    """Tests for WebWorker 的按需浏览器启动（_ensure_browser）。"""
 
     @pytest.mark.asyncio
-    async def test_init_success_initializes_browser(self) -> None:
-        """Test init() successfully initializes Playwright browser and context."""
+    async def test_init_does_not_start_browser(self) -> None:
+        """init() 不再启动浏览器 —— 浏览器按需启动。
+
+        ``ContentFetcher.init_workers()`` 在**每个**抓取任务开始时都调
+        ``init()``；无条件启动浏览器等于每个源都启一次（几秒 + 几百 MB）。
+        """
+        worker = WebWorker(article_parser=MagicMock())
+        await worker.init()
+        assert worker._browser is None
+        assert worker._browser_context is None
+
+    @pytest.mark.asyncio
+    async def test_ensure_browser_initializes_browser(self) -> None:
+        """_ensure_browser() 真正启动浏览器并建好 context。"""
         worker = WebWorker(article_parser=MagicMock())
 
         mock_playwright = AsyncMock()
@@ -1485,7 +1535,7 @@ class TestInitPlaywrightSuccess:
         mock_playwright.chromium.launch = AsyncMock(return_value=mock_browser)
         mock_browser.new_context = AsyncMock(return_value=mock_context)
 
-        # Patch the playwright module imported inside init()
+        # Patch the playwright module imported inside _start_browser()
         mock_module = MagicMock()
         mock_module.async_playwright = MagicMock(return_value=mock_playwright)
         # async_playwright() returns an object with .start()
@@ -1494,7 +1544,7 @@ class TestInitPlaywrightSuccess:
         mock_module.async_playwright = MagicMock(return_value=mock_playwright_obj)
 
         with patch.dict("sys.modules", {"playwright.async_api": mock_module}):
-            await worker.init()
+            await worker._ensure_browser()
 
         assert worker._browser is mock_browser
         assert worker._browser_context is mock_context
@@ -1505,8 +1555,21 @@ class TestInitPlaywrightSuccess:
         assert "--no-sandbox" in launch_kwargs["args"]
 
     @pytest.mark.asyncio
+    async def test_ensure_browser_is_idempotent(self) -> None:
+        """已经启动过就不重复启动（并发下也只启一次）。"""
+        worker = WebWorker(article_parser=MagicMock())
+        worker._browser_context = MagicMock()
+
+        with patch.object(
+            worker, "_start_browser", new_callable=AsyncMock
+        ) as mock_start:
+            await worker._ensure_browser()
+
+        mock_start.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_init_handles_generic_exception(self) -> None:
-        """Test init() handles generic exception during browser launch."""
+        """Test _ensure_browser handles generic exception during browser launch."""
         worker = WebWorker(article_parser=MagicMock())
 
         mock_playwright_obj = AsyncMock()
@@ -1517,7 +1580,7 @@ class TestInitPlaywrightSuccess:
 
         with patch.dict("sys.modules", {"playwright.async_api": mock_module}):
             # Should not raise
-            await worker.init()
+            await worker._ensure_browser()
 
         # Browser context should not be set due to exception
         assert worker._browser_context is None
