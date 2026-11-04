@@ -387,6 +387,57 @@ DDL 探针(加列再删列)从"堵 16 分钟"变成 **4ms**。
 同类模式:`translation_checked` 列(翻译任务)也是同一个道理 ——
 "处理过"和"处理成功"必须分开记,否则队列会在同一批死数据上空转。
 
+### 抓取失败必须留下原因,瞬时错误要重试(2026-11-04 踩过)
+
+全局告警一直报"采集成功率 87.7% < 95%(216/1761 失败)",看起来像持续性故障。
+拆开查之后发现**三件事叠在一起**:
+
+1. **失败任务根本没记原因**。`fetch_source_task` 只把 `success` 写进
+   `FetchTask`,`error_message` 全是 NULL —— 实测 24h 内 216 次失败里
+   **211 次 error_message 为 NULL**。监控只看到一个数字,排查无从下手。
+   (原因其实在 `result_summary` JSON 里,`fetch_tasks._extract_fetch_error`
+   负责从两种返回形状 —— `"error"` 字符串 / `"errors"` 列表 —— 里取出来。)
+
+2. **瞬时错误从不重试**。DNS 抖动/超时/连接中断走的是"正常返回"分支
+   (`success=False` 但**不抛异常**),所以进不了 celery 的 `self.retry()`。
+   `fetch_tasks._is_transient_fetch_error` 按错误文本判定瞬时性。
+
+3. **重试会被统计成失败**。之前每次重试都先标一条 failed,于是系统的
+   自我修复在监控里算成失败 —— 成功率被自己稀释。现在重试前把记录
+   **退回 pending**(`_mark_fetch_task_pending`),重试时由
+   `_claim_fetch_task_row` 复用同一条 pending 行。**一次抓取无论重试几次
+   都只产生一条 FetchTask**。
+
+**告警本身没坏**:把失败按小时铺开,219 次失败**全部集中在
+11-03 21:00–23:59 UTC**(北京时间 11-04 凌晨 5–8 点)这三个小时,
+成功率 0%;其余 20 个小时都是 95–100%。那是一次**外部断网**
+(本机 DNS 实测 100 次解析零失败,平均 2ms,系统 DNS 没问题)。
+一次 3 小时的断网会把 24h 窗口的告警拖住 21 小时 —— 这是 24h 窗口的
+固有钝感,不是 bug。
+
+`backend/tests/test_fetch_failure_diagnostics.py` 锁住了这三条约定。
+
+### robots 禁止要算**失败**,不能算"抓到但没新文章"(2026-11-04)
+
+`ContentFetcher.fetch_source` 原来把**所有**"抓到 0 篇"都标成 `PARTIAL`
+("No articles fetched"),而 `fetch_tasks` 又把 `PARTIAL` 当成功
+(`status in (SUCCESS, PARTIAL)`)。于是:
+
+- robots 禁止的源被记成"抓取成功"→ 不计入失败率、**永远不会被自动隔离**,
+  每小时白抓一次;
+- 连续失败次数不涨,源也就不会进 `suspended` 冷却池。
+
+修法:抓到 0 篇时用 worker 的 robots 检查器复查一次(`_is_blocked_by_robots`,
+检查器有 per-domain 缓存,几乎无额外开销):
+
+- robots 明确禁止 → `FetchStatus.FAILED` + "Blocked by robots.txt"
+  → 连续失败 +1 → 5 次后自动隔离;
+- robots 允许、只是这次没新文章 → 仍是 `PARTIAL`(正常,不该隔离)。
+
+注意别重复调 `source.record_crawl_result()` —— 上面
+`record_crawl_result(len(articles) > 0)` 已经调过一次,再调会把连续失败
+次数**翻倍**。
+
 ### 长事务不要跨 HTTP 等待(2026-11-03 踩过)
 
 `evaluate_sources_task` 原来用**一个事务**罩住全部 1,600+ 个信源,
@@ -448,6 +499,19 @@ DDL 探针(加列再删列)从"堵 16 分钟"变成 **4ms**。
   `discovery_metadata = {"use_playwright": True}`。杭州/武汉的频道页纯 HTTP
   只能拿到 0 条链接, 开 playwright 后分别拿到 25/40 条。开关读的是
   `source.discovery_metadata`(不是 `source.metadata`)。
+- **浏览器按需启动,不要在 init 时无条件启**(2026-11-04):
+  `ContentFetcher.init_workers()` 在**每个**抓取任务开始时都会调
+  `WebWorker.init()` —— 之前那里无条件启动 Playwright,等于**每个源都启
+  一次浏览器**(几秒 + 几百 MB 内存),哪怕它只用纯 HTTP。日志里每个源刷
+  一遍 "Bundled playwright browser unavailable... falling back to local
+  chromium" 就是这么来的。
+
+  但**不能**简单地不启动:`extract_article_links` 里是
+  `if use_playwright and self._browser_context:` —— 浏览器没起来时,需要
+  JS 渲染的源会**静默降级成纯 HTTP**,拿到 "Please enable JavaScript"
+  的质询页(历史 bug)。所以改成按需:`init()` 只做准备,真正要渲染时
+  由 `_ensure_browser()` 启动(带锁,并发只启一次),`use_playwright=True`
+  时**先**调它再判断 context。
 - **robots 禁止就不抓**: 郑州 `public.zhengzhou.gov.cn` 的 robots.txt 是
   `Disallow: /`(全站禁止)→ 停用。成都住建局两个栏目都是 WAF `412` →
   停用。**不绕过 robots**。
@@ -526,7 +590,8 @@ DDL 探针(加列再删列)从"堵 16 分钟"变成 **4ms**。
 - **征求意见稿**:还没生效的草案,标题稳定带"公开征求/意见征集/草案"。
   对"及时了解各地新政"没有价值 —— 新政是已发布的文件。
 - **住建系统的非房产领域**:施工安全、管廊、燃气、供热、计价定额、
-  电子文件、档案…… 这些确实是公文(能过白名单),但和房地产政策无关。
+  电子文件、档案、建材产业(墙体材料/散装水泥)、绿色建筑(可再生能源建筑/
+  建筑节能)…… 这些确实是公文(能过白名单),但和房地产政策无关。
 
 **为什么不用 `off_topic_groups` 一层搞定**:那个组参与相关性的乘性惩罚,
 排除词会把相关性压低、挤掉真正的边缘政策;而且判定含摘要 → 误杀。
