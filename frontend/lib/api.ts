@@ -93,6 +93,22 @@ export const apiClient = {
         : api.get('/articles/top20', { params: { score_date: date } }).then(r => r.data),
   },
 
+  // 政策相关（按地区/文种/发文机关查各地新政）
+  policy: {
+    documents: (params?: {
+      domain_id?: number
+      region?: string
+      doc_type?: string
+      authority?: string
+      q?: string
+      days?: number
+      sort?: 'published_at' | 'score'
+      skip?: number
+      limit?: number
+    }) => api.get('/policy/documents', { params }).then(r => r.data),
+    facets: () => api.get('/policy/facets').then(r => r.data),
+  },
+
   // 反馈相关
   feedback: {
     submit: (data: {

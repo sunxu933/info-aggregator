@@ -276,6 +276,37 @@ def extract_doc_number(
     return _pick_doc_number(candidates, authority)
 
 
+def hits_required_groups(
+    title: str, required_groups: dict[str, list[str]]
+) -> bool:
+    """必需语义组（白名单）：命中任意一组即算通过。
+
+    与 ``_off_topic_penalty`` 相反的判定：负向表说"什么不要"，
+    白名单说"要什么" —— 后者更可靠，因为要什么可以穷举，不要什么列不全。
+
+    **只看标题**：公文文种写在标题里（"…的通知""…办法"），而摘要里
+    经常顺带提到"政策""措施"这类词。实测用标题+摘要判定时，
+    "存量时代下核心城市发挥稳楼市带动作用"这类评论稿会因为摘要里的
+    "政策"二字混进榜单。
+
+    Args:
+        title: 文章标题
+        required_groups: 组名 -> 关键词列表
+
+    Returns:
+        True = 命中至少一组（通过）
+    """
+    t = (title or "").lower()
+    if not required_groups:
+        # 没有配置必需组 = 没有要求，一律通过
+        return True
+    for _group, keywords in required_groups.items():
+        for kw in keywords:
+            if kw and kw.lower() in t:
+                return True
+    return False
+
+
 def extract_doc_type(title: str) -> str | None:
     """抽文种（通知 / 办法 / 意见 / 条例 …）。
 

@@ -32,6 +32,8 @@
   "GET /api/v1/monitor/history",
   "GET /api/v1/monitor/metrics",
   "GET /api/v1/monitor/status",
+  "GET /api/v1/policy/documents",
+  "GET /api/v1/policy/facets",
   "GET /api/v1/quality/feedback/{domain_id}",
   "GET /api/v1/quality/scores/article/{article_id}",
   "GET /api/v1/quality/scores/{domain_id}",

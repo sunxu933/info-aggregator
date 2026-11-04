@@ -3,13 +3,14 @@
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { cn } from '@/lib/utils'
-import { Newspaper, Search, Settings, LogOut, User, LayoutList } from 'lucide-react'
+import { Newspaper, Search, Settings, LogOut, User, LayoutList, Landmark } from 'lucide-react'
 import { useAuth } from '@/lib/auth-context'
 import { Button } from '@/components/ui/button'
 
 const READER_NAV = [
   { href: '/', label: '内容流', icon: LayoutList },
   { href: '/articles/daily', label: '每日Top20', icon: Newspaper },
+  { href: '/policies', label: '新政速览', icon: Landmark },
   { href: '/search', label: '搜索', icon: Search },
 ]
 

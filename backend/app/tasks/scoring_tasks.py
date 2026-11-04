@@ -47,6 +47,7 @@ from app.models.domain_feedback_aggregation import DomainFeedbackAggregation
 from app.models.scoring_feedback import ScoringFeedback
 from app.services.llm_scoring.batch_scorer import BatchScorer
 from app.services.llm_scoring.factory import create_llm_client
+from app.services.policy.fields import hits_required_groups
 from app.services.scoring.aggregator import ScoreAggregator
 from app.services.scoring.stage1.timeliness_scorer import TimelinessScorer
 from app.tasks.celery_app import celery_app
@@ -1279,30 +1280,10 @@ def _hits_required_groups(
 ) -> bool:
     """必需语义组（白名单）：命中任意一组即算通过。
 
-    与 ``_off_topic_penalty`` 相反的判定：负向表说"什么不要"，
-    白名单说"要什么" —— 后者更可靠，因为要什么可以穷举，不要什么列不全。
-
-    **只看标题**：公文文种写在标题里（"…的通知""…办法"），而摘要里
-    经常顺带提到"政策""措施"这类词。实测用标题+摘要判定时，
-    "存量时代下核心城市发挥稳楼市带动作用"这类评论稿会因为摘要里的
-    "政策"二字混进榜单。
-
-    Args:
-        title: 文章标题
-        required_groups: 组名 -> 关键词列表
-
-    Returns:
-        True = 命中至少一组（通过）
+    实现在 ``app/services/policy/fields.py`` —— 政策语义判定属于那一层，
+    榜单接口（/policy/documents）也要用同一套口径。
     """
-    t = (title or "").lower()
-    if not required_groups:
-        # 没有配置必需组 = 没有要求，一律通过
-        return True
-    for _group, keywords in required_groups.items():
-        for kw in keywords:
-            if kw and kw.lower() in t:
-                return True
-    return False
+    return hits_required_groups(title, required_groups)
 
 
 async def _recompute_p1_raw_score(

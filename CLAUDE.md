@@ -470,7 +470,32 @@ DDL 探针(加列再删列)从"堵 16 分钟"变成 **4ms**。
 另一个坑:**机构名必须含机构特征词**(局/委/部/厅/中心/政府…)。否则
 "关于印发《…》的通知"会切出机构名"关于"。
 
-### 已完成(终态)的文章会永久退出评估(2026-11-03 踩过)
+### 政策查询接口与"新政速览"页(2026-11-04)
+
+政策跟踪要回答的是"**哪些城市、什么时候、出台了什么文件**",不是"分数最高的
+20 篇"。所以单独一套接口,不用通用文章列表:
+
+- `GET /api/v1/policy/documents` —— 查政策文件。支持 `region` / `doc_type` /
+  `authority`(模糊) / `q`(标题·文号·机关) / `days` / `since` / `until` /
+  `domain_id`,默认 **按发布时间倒序**(`sort=published_at`),`sort=score` 才是按得分。
+- `GET /api/v1/policy/facets` —— 可选的地区 / 文种 / 发文机关 / 领域清单。
+- 前端 `frontend/app/policies/page.tsx` —— "新政速览"页(导航栏第二项之后)。
+
+三个实现要点:
+
+1. **口径与 Top20 完全一致**: 速览用域级白名单
+   (`domains.semantic_config.required_groups`)做 Python 侧精筛,和 Top20 的
+   过滤是同一套词表 —— 用户在两处看到的"真政策"是同一批,只是排序不同。
+   粗筛在 SQL(有文种/文号/标题含新政信号),精筛在 Python,**精筛必须在分页
+   之前**,否则 total / pages 算错。
+2. **PostgreSQL 的 `DESC` 默认 NULLS FIRST** —— 没发布日期的会排到最前面。
+   政策速览要"最新",必须显式 `.nullslast()`。
+3. **租户隔离**: 与所有文章类端点一致,按 `sources.user_id` 过滤。
+
+另: `hits_required_groups` 实现放在 `app/services/policy/fields.py`(政策语义层),
+`scoring_tasks` 和 policy 路由都从那里导入 —— 两边口径必须同源。
+
+---
 
 聚合一次后 `processing_status` 推进到 `completed`(终态),而候选集只认
 `stage2_completed` 或 "completed 且有人工反馈" —— 于是这类文章**从此不再被
