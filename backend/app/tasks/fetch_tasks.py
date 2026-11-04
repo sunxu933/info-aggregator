@@ -42,6 +42,10 @@ async def _claim_fetch_task_row(
     优先复用调度器预建的 pending 锚点行（同一信源只留一条记录，
     pending -> running）；没有 pending 行时（例如 API 直接触发的抓取）
     才新建一条 running 行。
+
+    重试也走这条路：重试前我们把记录退回 pending（``_mark_fetch_task_pending``），
+    于是重试时接上的还是**同一条**记录 —— 一次抓取无论重试几次都只产生
+    一条 FetchTask，成功率统计不被系统的自我修复稀释。
     """
     existing = (
         await db.execute(
@@ -294,6 +298,101 @@ def _to_naive_utc(dt: datetime | None) -> datetime | None:
     return dt
 
 
+def _mark_fetch_task_pending(task_id: int | None) -> None:
+    """把 FetchTask 记录退回 pending（等待重试）。
+
+    重试前**不能**把记录标成 failed —— 那是系统的自我修复，统计上不该
+    算失败（监控的"采集成功率"被自己稀释：重试成功了，统计里却记了
+    一次失败）。
+
+    退回 pending 正好合适：重试时 ``_claim_fetch_task_row`` 会复用这条
+    pending 行（同一信源只留一条记录），一次抓取无论重试几次都只产生
+    一条记录。
+
+    Args:
+        task_id: FetchTask 行 id
+    """
+    if task_id is None:
+        return
+    try:
+        async def _update() -> None:
+            async with get_db_context() as db:
+                row = await db.get(FetchTask, task_id)
+                if row is None:
+                    return
+                row.status = "pending"
+                row.completed_at = None
+                await db.commit()
+
+        asyncio.run(_update())
+    except Exception as exc:
+        logger.warning(f"Failed to reset FetchTask record {task_id} to pending: {exc}")
+
+
+def _is_transient_fetch_error(reason: str | None) -> bool:
+    """判断失败原因是不是**瞬时**的（值得重试）。
+
+    瞬时 = 网络/服务端的短暂抖动，重试一次大概率就成功了：
+
+    - DNS 解析失败（本机实测 24h 内 195 次失败全是这一类，来自一次凌晨断网）
+    - 连接超时 / 读取超时
+    - 连接被重置/拒绝 / 服务端断开
+
+    不可重试的：404/403（robots 禁止）、内容解析不出链接、源被停用 ——
+    重试多少次结果都一样，只会白白消耗 worker。
+    """
+    if not reason:
+        return False
+    low = reason.lower()
+    markers = (
+        "dns resolution failed",
+        "name or service not known",
+        "temporary failure in name resolution",
+        "nodename nor servname",
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection refused",
+        "connection aborted",
+        "connection error",
+        "remote end closed connection",
+        "server disconnected",
+        "eof occurred",
+        "broken pipe",
+    )
+    return any(m in low for m in markers)
+
+
+def _extract_fetch_error(result: dict[str, Any]) -> str | None:
+    """从抓取结果里取出失败原因。
+
+    抓取链路有两种返回形状：
+
+    - ``_empty_result`` / 异常分支 → ``"error": "<单条消息>"``
+    - service 链（``ContentFetcher.fetch_source``）→ ``"errors": ["...", ...]``
+
+    之前 ``fetch_source_task`` 只把 ``success`` 写进 FetchTask，**没写
+    error_message** —— 于是"抓取正常执行但结果失败"的任务全是空错误信息，
+    监控告警只能看到一个数字，查不出任何原因。实测最近 24h 的 216 次失败
+    里有 **211 次 error_message 为 NULL**。
+
+    Args:
+        result: 抓取结果字典
+
+    Returns:
+        失败原因文本；没有可用信息时返回 None
+    """
+    err = result.get("error")
+    if isinstance(err, str) and err.strip():
+        return err.strip()[:500]
+    errs = result.get("errors")
+    if isinstance(errs, list):
+        msgs = [str(e).strip() for e in errs if str(e).strip()]
+        if msgs:
+            return "; ".join(msgs[:3])[:500]
+    return None
+
+
 @celery_app.task(
     bind=True,
     max_retries=3,
@@ -331,26 +430,57 @@ def fetch_source_task(self, source_id: int) -> dict[str, Any]:
     try:
         # Run async fetch in sync context
         result = asyncio.run(_fetch_source_async(source_id))
+        ok = bool(result.get("success", True))
+        reason = None if ok else _extract_fetch_error(result)
+
+        if not ok and _is_transient_fetch_error(reason):
+            # 瞬时错误（DNS 抖动/超时/连接中断）—— 重试一次。
+            #
+            # **重试前不把记录标成 failed**：这条记录留在 running，重试时
+            # 由 ``_claim_fetch_task_row`` 复用（同一信源只留一条记录）。
+            # 之前每次重试都留一条 failed，监控的"采集成功率"被系统的
+            # 自我修复稀释 —— 重试成功了，统计上却算失败。
+            if self.request.retries < self.max_retries:
+                logger.warning(
+                    f"Transient fetch failure for source {source_id} "
+                    f"(attempt {self.request.retries + 1}/{self.max_retries}): "
+                    f"{reason}"
+                )
+                # 记录退回 pending（而不是标成 failed）：重试时复用同一条，
+                # 且系统的自我修复不会被统计成失败。
+                _mark_fetch_task_pending(task_row_id)
+                raise self.retry(
+                    exc=RuntimeError(f"transient fetch failure: {reason}"),
+                    countdown=300 * (2 ** self.request.retries),
+                )
+
         _finish_fetch_task_record(
             task_row_id,
-            success=bool(result.get("success", True)),
+            success=ok,
             articles_fetched=result.get("articles_added", 0),
             articles_failed=result.get("articles_failed", 0) or 0,
+            # 失败必须留下原因 —— 否则监控只看到一个失败数字，
+            # 排查时无从下手（error_message 全 NULL 的实测见
+            # _extract_fetch_error 的 docstring）。
+            error_message=reason,
             summary=result,
         )
         return result
     except Exception as e:
         logger.error(f"Error in fetch_source_task for source {source_id}: {e}", exc_info=True)
+
+        # Retry on transient errors
+        if self.request.retries < self.max_retries:
+            # 同上：重试前把记录退回 pending，重试时复用同一条
+            _mark_fetch_task_pending(task_row_id)
+            raise self.retry(exc=e, countdown=300 * (2 ** self.request.retries))
+
         _finish_fetch_task_record(
             task_row_id,
             success=False,
             error_message=str(e),
             summary={"error": str(e)},
         )
-
-        # Retry on transient errors
-        if self.request.retries < self.max_retries:
-            raise self.retry(exc=e, countdown=300 * (2 ** self.request.retries))
 
         return {
             "success": False,

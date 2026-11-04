@@ -279,6 +279,45 @@ class TestFetchSource:
         assert len(result.articles) == 0
 
     @pytest.mark.asyncio
+    async def test_fetch_source_failed_when_blocked_by_robots(self) -> None:
+        """robots.txt 禁止 = **失败**，不是"抓到但没新文章"。
+
+        之前一律标 PARTIAL，而 ``fetch_tasks`` 把 PARTIAL 当成功 ——
+        robots 禁止的源被记成"抓取成功"，既不计入失败率，也永远不会被
+        自动隔离，每小时白抓一次。
+        """
+        fetcher = _make_fetcher()
+        source = _make_source()
+
+        mock_worker = AsyncMock()
+        mock_worker.fetch = AsyncMock(return_value=[])
+        mock_worker.robots_checker.can_fetch = AsyncMock(return_value=False)
+
+        self._setup_workers(fetcher, mock_worker)
+        result = await fetcher.fetch_source(source)
+
+        assert result.status == FetchStatus.FAILED
+        assert any("robots" in e.lower() for e in result.errors)
+        # 失败要计入连续失败次数，源才会被自动隔离
+        source.record_crawl_result.assert_called_once_with(False)
+
+    @pytest.mark.asyncio
+    async def test_fetch_source_partial_when_robots_allows_but_no_articles(self) -> None:
+        """robots 允许、只是这次没有新文章 → 仍然是 PARTIAL（正常情况）。"""
+        fetcher = _make_fetcher()
+        source = _make_source()
+
+        mock_worker = AsyncMock()
+        mock_worker.fetch = AsyncMock(return_value=[])
+        mock_worker.robots_checker.can_fetch = AsyncMock(return_value=True)
+
+        self._setup_workers(fetcher, mock_worker)
+        result = await fetcher.fetch_source(source)
+
+        assert result.status == FetchStatus.PARTIAL
+        assert len(result.articles) == 0
+
+    @pytest.mark.asyncio
     async def test_fetch_source_failed_when_no_worker(self) -> None:
         fetcher = _make_fetcher()
         source = _make_source(source_type="unknown_type", rss_url=None)

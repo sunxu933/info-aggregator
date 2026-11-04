@@ -116,6 +116,29 @@ class ContentFetcher:
         if isinstance(web_worker, WebWorker):
             await web_worker.shutdown()
 
+    @staticmethod
+    async def _is_blocked_by_robots(worker: object, source: Source) -> bool:
+        """这个源是不是被 robots.txt 挡住了？
+
+        抓取为空时用来区分"页面没抓到"与"页面抓到了但没新文章"。
+        robots 检查器有 per-domain 缓存，所以这里的复查几乎不产生额外请求。
+
+        Args:
+            worker: 实际执行抓取的 worker
+            source: 信源
+
+        Returns:
+            True = robots.txt 明确禁止抓这个 URL
+        """
+        checker = getattr(worker, "robots_checker", None)
+        if checker is None or not getattr(source, "url", None):
+            return False
+        try:
+            return not await checker.can_fetch(source.url)
+        except Exception:
+            # 判不出来就当没被挡 —— 不能因为检查器出错就把源判死
+            return False
+
     async def fetch_source(self, source: Source) -> FetchResult:
         """
         Fetch content from a single source.
@@ -165,8 +188,22 @@ class ContentFetcher:
             source.record_crawl_result(len(articles) > 0)
 
             if len(articles) == 0:
-                result.status = FetchStatus.PARTIAL
-                result.add_error("No articles fetched")
+                # 区分两种"空"：
+                #
+                # - **页面根本没抓到**（robots 禁止 / 浏览器不可用 / SSRF 拦截）
+                #   → 这是**失败**，该源要被记失败、连续失败后被隔离；
+                # - **页面抓到了但没有新文章**（去重后为空）→ 这是**正常**的，
+                #   每个源每天都有这种时候。
+                #
+                # 之前一律标 PARTIAL，而 ``fetch_tasks`` 把 PARTIAL 当成功 ——
+                # 于是 robots 禁止的源被记成"抓取成功"，既不计入失败率，
+                # 也永远不会被自动隔离，每小时白抓一次。
+                if await self._is_blocked_by_robots(worker, source):
+                    result.status = FetchStatus.FAILED
+                    result.add_error("Blocked by robots.txt")
+                else:
+                    result.status = FetchStatus.PARTIAL
+                    result.add_error("No articles fetched")
 
         except Exception as e:
             self._logger.error(f"Error fetching source {source.id}: {e}")
