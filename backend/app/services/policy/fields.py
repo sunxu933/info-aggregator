@@ -307,6 +307,94 @@ def hits_required_groups(
     return False
 
 
+def hits_off_topic_groups(
+    title: str, off_topic_groups: dict[str, list[str]]
+) -> bool:
+    """标题级跑题判定：命中任一 off_topic 组就算跑题。
+
+    与 ``hits_required_groups`` / ``hits_title_exclude_groups`` 同源，
+    榜单与速览都要用 —— 两边口径不一致时，速览里会出现"榜单上没有、
+    筛选器点了却没结果"的条目。
+
+    **只看标题**：政策文件的摘要里引用中央表述（"贯彻党中央决策部署"）
+    是常态，摘要里出现跑题词不代表这篇跑题。标题才是文书性质的载体。
+
+    Args:
+        title: 文章标题
+        off_topic_groups: 组名 -> 关键词列表
+
+    Returns:
+        True = 命中跑题组
+    """
+    t = (title or "").lower()
+    if not t:
+        return False
+    for _group, keywords in off_topic_groups.items():
+        for kw in keywords:
+            if kw and kw.lower() in t:
+                return True
+    return False
+
+
+def _looks_like_column_page(title: str) -> bool:
+    """标题里带换行 => 是栏目页拼出来的，不是公文。
+
+    公文的标题是一行文字，不会换行。而"机构名 - \\n 栏目名"这种形态是
+    抓取时把站点名和栏目名拼在一起产生的 —— 它看着像公文（"…委员会-\n
+    公示公告"），实际是栏目索引页。
+
+    实测政策域 Top20 第 3 位就是这种："重庆市住房和城乡建设委员会-\n
+    公示公告"。抓取层的 ``_is_junk_link_text`` 认的是"机构名 + 分隔符 +
+    短栏目名"，而这条的标题里换行把两段拆开了，链接文本本身只有
+    "公示公告"四个字，认不出来 —— 只能靠标题结构兜底。
+    """
+    return "\n" in (title or "") or "\r" in (title or "")
+
+
+def hits_title_exclude_groups(
+    title: str, exclude_groups: dict[str, list[str]]
+) -> bool:
+    """标题层排除组：命中任意一组就**不该**算该域要的东西。
+
+    与 ``hits_required_groups``（白名单）配对使用：白名单说"要什么"，
+    这里说"哪些明确不要"。
+
+    为什么单独一层，而不是塞进 ``off_topic_groups``
+    ------------------------------------------------
+    ``off_topic_groups`` 有两个副作用：既参与阶段一相关性的**乘性惩罚**，
+    判定文本又是 ``标题 + 摘要``。两个都不适合标题层排除：
+
+    - 参与打分惩罚 -> 排除词会把相关性压低，挤掉真正的边缘政策；
+    - 判定含摘要 -> 摘要里顺带提一句"公开征求意见"就误杀。
+
+    所以排除只在**标题**里判，且只在**聚合期**硬过滤，不回写任何分数。
+
+    两个典型用途（政策域）：
+
+    - **征求意见稿**：还没生效的草案，不是"新政"。标题里稳定带
+      "公开征求"/"意见征集"这类标记词。
+    - **住建系统的非房产领域**：施工安全、管廊、燃气、计价定额、档案……
+      这些确实是公文（能过白名单），但和"房地产政策"无关。
+
+    Args:
+        title: 文章标题
+        exclude_groups: 组名 -> 关键词列表
+
+    Returns:
+        True = 命中排除组（应当剔除）
+    """
+    t = (title or "").lower()
+    if not t:
+        return False
+    if _looks_like_column_page(title):
+        return True
+    for _group, keywords in exclude_groups.items():
+        for kw in keywords:
+            if kw and kw.lower() in t:
+                return True
+    return False
+
+
 def _strip_site_suffix(title: str) -> str:
     """去掉标题尾部的站点名（"…_中国政府网" / "… - 上海市房屋管理局"）。
 
@@ -441,7 +529,13 @@ def extract_policy_fields(
     if not authority:
         _num, code = extract_doc_number(title, content, None)
         # 代字也得像个机关（"建房规" 不像），否则宁可留空
-        if code and any(hint in code for hint in _INSTITUTION_HINTS):
+        #
+        # 还要**短**：机关代字通常是 2-5 字（"京建发""杭房局""川建行规"
+        # "建办城函"），而"住房城乡建设部"（7 字）是**机关全称**。新闻报道
+        # 的正文里常常引用部级文号（"住房城乡建设部〔2026〕xx号"），把全称
+        # 当成代字就会给一条南京的报道填上"住房城乡建设部"当发文机关 ——
+        # 填错比留空更糟。
+        if code and len(code) <= 5 and any(hint in code for hint in _INSTITUTION_HINTS):
             authority = code
 
     if not authority and source_name:

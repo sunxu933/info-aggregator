@@ -10,7 +10,7 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select, text  # noqa: E402
 
 from app.db.base import get_db_context  # noqa: E402
 from app.models.article import Article  # noqa: E402
@@ -55,8 +55,8 @@ async def main() -> None:
     print(f"快车道: 聚合 {top['aggregated']} 篇，入榜 {top['top20_count']} 篇\n")
 
     async with get_db_context() as db:
-        rows = (await db.execute(sql_text := Q)).all()
-        cities = (await db.execute(sql_text := CITY_Q)).all()
+        rows = (await db.execute(text(Q))).all()
+        cities = (await db.execute(text(CITY_Q))).all()
 
     print("=== 政策域 Top20 ===")
     for r in rows:

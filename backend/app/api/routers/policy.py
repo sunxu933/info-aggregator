@@ -34,7 +34,11 @@ from app.schemas.policy import (
     PolicyDomainFacet,
     PolicyFacetsResponse,
 )
-from app.services.policy.fields import hits_required_groups
+from app.services.policy.fields import (
+    hits_off_topic_groups,
+    hits_required_groups,
+    hits_title_exclude_groups,
+)
 
 router = APIRouter(prefix="/policy", tags=["policy"])
 
@@ -89,6 +93,75 @@ async def _required_groups_for(
     for dom in domains:
         cfg = dom.semantic_config or {}
         groups = cfg.get("required_groups")
+        if not isinstance(groups, dict):
+            continue
+        for name, words in groups.items():
+            if isinstance(words, list) and words:
+                merged.setdefault(str(name), []).extend(str(w) for w in words)
+    return merged
+
+
+async def _title_exclude_groups_for(
+    session: AsyncSession, domain_id: int | None
+) -> dict[str, list[str]]:
+    """取域级"标题层排除组"。
+
+    与白名单配对：白名单说"要什么"，这里说"哪些明确不要"（征求意见稿、
+    住建系统的非房产领域）。判定只看标题 —— 摘要里顺带一句"公开征求
+    意见"就误杀的情况不能有。
+    """
+    domains: list[Domain] = []
+    if domain_id is not None:
+        domain = await session.get(Domain, domain_id)
+        if domain is not None:
+            domains = [domain]
+    else:
+        domains = list(
+            (
+                await session.execute(
+                    select(Domain).where(Domain.status == "active")
+                )
+            ).scalars()
+        )
+
+    merged: dict[str, list[str]] = {}
+    for dom in domains:
+        cfg = dom.semantic_config or {}
+        groups = cfg.get("title_exclude_groups")
+        if not isinstance(groups, dict):
+            continue
+        for name, words in groups.items():
+            if isinstance(words, list) and words:
+                merged.setdefault(str(name), []).extend(str(w) for w in words)
+    return merged
+
+
+async def _off_topic_groups_for(
+    session: AsyncSession, domain_id: int | None
+) -> dict[str, list[str]]:
+    """取域级"跑题组"。
+
+    榜单在聚合期会硬排除跑题文章，速览必须用同一套 —— 否则速览里会出现
+    "榜单上没有、筛选器点了却没结果"的条目。判定只看标题。
+    """
+    domains: list[Domain] = []
+    if domain_id is not None:
+        domain = await session.get(Domain, domain_id)
+        if domain is not None:
+            domains = [domain]
+    else:
+        domains = list(
+            (
+                await session.execute(
+                    select(Domain).where(Domain.status == "active")
+                )
+            ).scalars()
+        )
+
+    merged: dict[str, list[str]] = {}
+    for dom in domains:
+        cfg = dom.semantic_config or {}
+        groups = cfg.get("off_topic_groups")
         if not isinstance(groups, dict):
             continue
         for name, words in groups.items():
@@ -191,6 +264,25 @@ async def list_policy_documents(
             if hits_required_groups(r[0].title or "", required_groups)
         ]
 
+    # 标题层排除组：与 Top20 同一口径，挡掉征求意见稿和住建系统的
+    # 非房产领域文件。也要在**分页之前**过滤，否则 total / pages 算错。
+    title_exclude_groups = await _title_exclude_groups_for(session, domain_id)
+    if title_exclude_groups:
+        rows = [
+            r
+            for r in rows
+            if not hits_title_exclude_groups(r[0].title or "", title_exclude_groups)
+        ]
+
+    # 跑题组：榜单在聚合期硬排除的，速览也要排除（同一口径）。
+    off_topic_groups = await _off_topic_groups_for(session, domain_id)
+    if off_topic_groups:
+        rows = [
+            r
+            for r in rows
+            if not hits_off_topic_groups(r[0].title or "", off_topic_groups)
+        ]
+
     total = len(rows)
     page_rows = rows[skip : skip + limit]
 
@@ -261,6 +353,21 @@ async def list_policy_facets(
         ).all()
     )
     rows = [r for r in rows if hits_required_groups(r[4] or "", required_groups)]
+
+    # 排除组也要同样口径 —— 否则筛选器里会出现"点了就没结果"的地区/文种
+    title_exclude_groups = await _title_exclude_groups_for(session, None)
+    if title_exclude_groups:
+        rows = [
+            r
+            for r in rows
+            if not hits_title_exclude_groups(r[4] or "", title_exclude_groups)
+        ]
+
+    off_topic_groups = await _off_topic_groups_for(session, None)
+    if off_topic_groups:
+        rows = [
+            r for r in rows if not hits_off_topic_groups(r[4] or "", off_topic_groups)
+        ]
 
     def _values(idx: int) -> list[str]:
         counter: dict[str, int] = {}

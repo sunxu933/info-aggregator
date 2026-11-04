@@ -47,7 +47,11 @@ from app.models.domain_feedback_aggregation import DomainFeedbackAggregation
 from app.models.scoring_feedback import ScoringFeedback
 from app.services.llm_scoring.batch_scorer import BatchScorer
 from app.services.llm_scoring.factory import create_llm_client
-from app.services.policy.fields import hits_required_groups
+from app.services.policy.fields import (
+    hits_off_topic_groups,
+    hits_required_groups,
+    hits_title_exclude_groups,
+)
 from app.services.scoring.aggregator import ScoreAggregator
 from app.services.scoring.stage1.timeliness_scorer import TimelinessScorer
 from app.tasks.celery_app import celery_app
@@ -1286,6 +1290,17 @@ def _hits_required_groups(
     return hits_required_groups(title, required_groups)
 
 
+def _hits_title_exclude_groups(
+    title: str, exclude_groups: dict[str, list[str]]
+) -> bool:
+    """标题层排除组：命中任意一组即剔除。
+
+    实现在 ``app/services/policy/fields.py`` —— 与白名单同源，
+    榜单接口（/policy/documents）也要用同一套口径。
+    """
+    return hits_title_exclude_groups(title, exclude_groups)
+
+
 async def _recompute_p1_raw_score(
     article: Article,
     target_date: datetime,
@@ -1440,6 +1455,8 @@ async def _aggregate_scores_async(
         articles_result = await db.execute(articles_query)
         articles = articles_result.scalars().all()
 
+        semantic_config = domain.semantic_config or {}
+
         if include_stage1_only:
             # 命中"跑题组"的文章直接不参与聚合。
             #
@@ -1451,15 +1468,34 @@ async def _aggregate_scores_async(
             # off_topic_groups 是域自己声明的**跑题清单** —— 命中即不该上榜，
             # 比"相关性低于某个阈值"可靠得多（后者会误杀词表没覆盖到的
             # 真政策，比如"行业标准征求意见"只有 0.267 相关性）。
-            semantic_config = domain.semantic_config or {}
-            if _semantic_groups(semantic_config, "off_topic_groups"):
+            #
+            # 跑题组**只在快车道硬排除**：它是软硬混合的词表（阶段一相关性
+            # 的乘性惩罚也用它，且判定含摘要），而域 1/20 这类域历史上
+            # 从未在日榜路径执行过 —— 全路径生效会改变它们的榜单。
+            # 标题级的白名单/排除组才全路径生效（见下）。
+            off_topic_groups = _semantic_groups(semantic_config, "off_topic_groups")
+            if off_topic_groups:
                 kept = []
                 skipped_off_topic = 0
                 for article in articles:
-                    search_text = (
-                        (article.title or "") + " " + (article.excerpt or "")
-                    ).lower()
-                    if _off_topic_penalty(search_text, semantic_config) > 0:
+                    # **只看标题**，不看摘要。
+                    #
+                    # 这里是**硬排除**（把 final_rank_score 置 NULL = 永久出局），
+                    # 而 off_topic_groups 的词表里有"党中央""全会""名单""注册"
+                    # 这类词 —— 政策文件的摘要里引用中央表述是**常态**
+                    # （"贯彻党中央决策部署""全国两会"），拿摘要判跑题必然
+                    # 误杀真政策。
+                    #
+                    # 实测（政策域 2026-11-04）：《住房城乡建设部 自然资源部
+                    # 金融监管总局 关于完善商品住房销售制度的通知》《天津市出台
+                    # 新房购置新规》《上海出台商品住房销售制度改革地方实施意见》
+                    # 《推进老旧街区厂区改造提升的指导意见》—— 标题全部干净，
+                    # 只因摘要里出现"党中央"就被硬排除，final_rank_score 置
+                    # NULL，从此**永远进不了榜单**。
+                    #
+                    # 相关性打分里的**软惩罚**仍然用 标题+摘要（那里最多折
+                    # 0.25 系数，不会让文章消失），但硬排除必须精确。
+                    if hits_off_topic_groups(article.title or "", off_topic_groups):
                         skipped_off_topic += 1
                         # 必须清掉旧的 final_rank_score —— 否则它还带着上一轮
                         # 的分数继续留在 Top20 里（Top20 的入选条件就是
@@ -1476,37 +1512,86 @@ async def _aggregate_scores_async(
                         f"{domain_id} (fast-track)"
                     )
 
-            # 必需语义组（白名单）：命中**任意一组**才算该域要的东西。
-            #
-            # 为什么需要白名单：政策域的噪声里有一大类是"评论/宣传/综述"稿
-            # ——"存量时代：房地产高质量发展的新起点"、"城市更新要速度更要
-            # 温度"、"浙江实施房屋建筑赋码应用"。它们既不命中任何负向词，
-            # 又因为满是"房地产""城市更新"这类域内词而相关性很高，靠负向
-            # 词表根本过滤不掉。
-            #
-            # 而"真新政"有稳定的外部特征：**公文文种**（通知/办法/意见/
-            # 规定/条例/细则/公告/通告/指引…）。白名单比逐个列负向词可靠 ——
-            # 负向词永远列不全，白名单只需说清"要什么"。
-            required_groups = _semantic_groups(semantic_config, "required_groups")
-            if required_groups:
-                kept = []
-                skipped_missing = 0
-                for article in articles:
-                    if not _hits_required_groups(
-                        article.title or "", required_groups
-                    ):
-                        skipped_missing += 1
-                        article.final_rank_score = None
-                        article.final_rank_confidence = None
-                        article.final_rank_percentile = None
-                        continue
-                    kept.append(article)
-                articles = kept
-                if skipped_missing:
-                    logger.info(
-                        f"Skipped {skipped_missing} articles missing required "
-                        f"semantic groups in domain {domain_id} (fast-track)"
-                    )
+        # ------------------------------------------------------------------
+        # 聚合期过滤（下面两组）**对所有聚合路径生效**，不只快车道。
+        #
+        # 为什么：日榜聚合（``include_stage1_only=False``）也会给文章写
+        # ``final_rank_score``，而 Top20 的入选条件就是"分数非空"。如果
+        # 白名单/排除组只在快车道执行，日榜聚合就会把**已经被排除**的文件
+        # 重新写上分数 —— 而日榜 01:00 也要生成 Top20，被排除的文件就会
+        # 回到榜单里（快车道 30 分钟一次挡不住 01:00 的并发竞态）。
+        #
+        # 这两组都是**标题级精确判定**，全路径生效安全；跑题组
+        # （``off_topic_groups``）是软硬混合的词表，保持只在快车道里硬排除。
+        # ------------------------------------------------------------------
+        # 必需语义组（白名单）：命中**任意一组**才算该域要的东西。
+        #
+        # 为什么需要白名单：政策域的噪声里有一大类是"评论/宣传/综述"稿
+        # ——"存量时代：房地产高质量发展的新起点"、"城市更新要速度更要
+        # 温度"、"浙江实施房屋建筑赋码应用"。它们既不命中任何负向词，
+        # 又因为满是"房地产""城市更新"这类域内词而相关性很高，靠负向
+        # 词表根本过滤不掉。
+        #
+        # 而"真新政"有稳定的外部特征：**公文文种**（通知/办法/意见/
+        # 规定/条例/细则/公告/通告/指引…）。白名单比逐个列负向词可靠 ——
+        # 负向词永远列不全，白名单只需说清"要什么"。
+        required_groups = _semantic_groups(semantic_config, "required_groups")
+        if required_groups:
+            kept = []
+            skipped_missing = 0
+            for article in articles:
+                if not _hits_required_groups(
+                    article.title or "", required_groups
+                ):
+                    skipped_missing += 1
+                    article.final_rank_score = None
+                    article.final_rank_confidence = None
+                    article.final_rank_percentile = None
+                    continue
+                kept.append(article)
+            articles = kept
+            if skipped_missing:
+                logger.info(
+                    f"Skipped {skipped_missing} articles missing required "
+                    f"semantic groups in domain {domain_id}"
+                )
+
+        # 标题层排除组：白名单放行、但**明确不要**的东西。
+        #
+        # 白名单只认公文文种，挡不住两类文件：
+        # - **征求意见稿**：还没生效的草案，标题带"公开征求""意见征集"。
+        #   对"及时了解各地新政"没有价值 —— 新政是已发布的文件。
+        # - **住建系统的非房产领域**：施工安全、管廊、燃气、计价定额、
+        #   档案…… 这些确实是公文，但和"房地产政策"无关。
+        #
+        # 为什么不用 off_topic_groups：那个组参与阶段一相关性的乘性
+        # 惩罚、且判定含摘要 —— 摘要里顺带一句"公开征求意见"就误杀，
+        # 排除词还会把相关性压低、挤掉真正的边缘政策。这里只在标题里
+        # 判，且只在聚合期硬过滤，不回写任何分数。
+        title_exclude_groups = _semantic_groups(
+            semantic_config, "title_exclude_groups"
+        )
+        if title_exclude_groups:
+            kept = []
+            skipped_excluded = 0
+            for article in articles:
+                if _hits_title_exclude_groups(
+                    article.title or "", title_exclude_groups
+                ):
+                    skipped_excluded += 1
+                    # 同样要清掉旧分 —— 否则它还带着上一轮的分数
+                    # 继续留在 Top20 里。
+                    article.final_rank_score = None
+                    article.final_rank_confidence = None
+                    article.final_rank_percentile = None
+                    continue
+                kept.append(article)
+            articles = kept
+            if skipped_excluded:
+                logger.info(
+                    f"Skipped {skipped_excluded} title-excluded articles in "
+                    f"domain {domain_id}"
+                )
 
         if not articles:
             logger.info(f"No articles to aggregate for domain {domain_id} on {date}")
