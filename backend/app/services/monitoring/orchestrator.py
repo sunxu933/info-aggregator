@@ -13,13 +13,14 @@ from typing import Any
 
 from app.db.base import get_db_context
 from app.services.monitoring import checks as C
+from app.services.monitoring.metrics import compute_fetch_success_metric
 from app.services.monitoring.store import save_snapshot
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
 # Existing business metrics (threshold-based, reused from monitor_tasks logic).
-FETCH_SUCCESS_THRESHOLD = 0.95
+# 采集成功率的阈值在 app/services/monitoring/metrics.py（判定口径也在那里）。
 LLM_FAILURE_THRESHOLD = 0.10
 SOURCE_FAILURE_THRESHOLD = 0.20
 
@@ -51,41 +52,16 @@ async def _run_business_metrics() -> dict[str, Any]:
     from sqlalchemy import func, select
 
     from app.models.article import Article
-    from app.models.fetch_task import FetchTask
     from app.models.source import Source
 
     results: dict[str, Any] = {}
     cutoff = datetime.now(UTC) - timedelta(hours=24)
 
     async with get_db_context() as db:
-        # Fetch success rate over last 24h.
-        total_r = await db.execute(
-            select(func.count(FetchTask.id)).where(
-                FetchTask.created_at >= cutoff,
-                FetchTask.status.in_(["completed", "failed"]),
-            )
-        )
-        total = total_r.scalar() or 0
-        if total == 0:
-            results["fetch_success_rate"] = C.ok(value=1.0, threshold=FETCH_SUCCESS_THRESHOLD, note="24h 内无任务")
-        else:
-            failed_r = await db.execute(
-                select(func.count(FetchTask.id)).where(
-                    FetchTask.created_at >= cutoff, FetchTask.status == "failed"
-                )
-            )
-            failed = failed_r.scalar() or 0
-            rate = (total - failed) / total
-            if rate < FETCH_SUCCESS_THRESHOLD:
-                results["fetch_success_rate"] = C.critical(
-                    f"采集成功率 {rate:.1%} < {FETCH_SUCCESS_THRESHOLD:.0%}（{failed}/{total} 失败）",
-                    value=round(rate, 4), threshold=FETCH_SUCCESS_THRESHOLD,
-                    total=total, failed=failed,
-                )
-            else:
-                results["fetch_success_rate"] = C.ok(
-                    value=round(rate, 4), threshold=FETCH_SUCCESS_THRESHOLD, total=total, failed=failed
-                )
+        # Fetch success rate — **当前健康度**口径（最近 1 小时 + 停滞判据）。
+        # 不用 24 小时窗口：一次断网会把告警拖住 21 小时，而当前早就健康了。
+        # 详见 app/services/monitoring/metrics.py 的说明。
+        results["fetch_success_rate"] = await compute_fetch_success_metric(db)
 
         # LLM failure rate: null-rate among articles ELIGIBLE for scoring.
         # Only count articles the scoring pipeline would actually attempt

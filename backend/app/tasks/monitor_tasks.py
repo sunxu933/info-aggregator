@@ -23,7 +23,6 @@ from sqlalchemy import func, select
 from app.core.config import settings
 from app.db.base import get_db_context
 from app.models.article import Article
-from app.models.fetch_task import FetchTask
 from app.models.source import Source
 from app.tasks.celery_app import celery_app
 from app.utils.logger import get_logger
@@ -64,55 +63,33 @@ def check_fetch_success_rate() -> dict[str, Any]:
 
 
 async def _check_fetch_success_rate_async() -> dict[str, Any]:
-    """Async implementation."""
-    cutoff = datetime.utcnow() - timedelta(hours=24)
+    """Async implementation.
+
+    口径与 orchestrator 完全一致（当前健康度：最近 1 小时 + 停滞判据），
+    避免同一个指标有两套算法。详见
+    ``app/services/monitoring/metrics.py``。
+    """
+    from app.services.monitoring.metrics import compute_fetch_success_metric
 
     async with get_db_context() as db:
-        # Total tasks in last 24h
-        total_result = await db.execute(
-            select(func.count(FetchTask.id)).where(
-                FetchTask.created_at >= cutoff,
-                FetchTask.status.in_(["completed", "failed"]),
-            )
+        result = await compute_fetch_success_metric(db)
+
+    rate = result.get("value", 1.0)
+    failed = result.get("failed", 0)
+    total = result.get("total", 0)
+
+    if result.get("alarm"):
+        logger.warning(
+            f"[MONITOR] {result.get('message', '采集成功率异常')} "
+            f"({failed}/{total} failed)"
         )
-        total = total_result.scalar() or 0
-
-        if total == 0:
-            logger.info("[monitor] fetch_success_rate: no tasks in last 24h")
-            return {"metric": "fetch_success_rate", "value": 1.0, "threshold": FETCH_SUCCESS_THRESHOLD, "alarm": False}
-
-        # Failed tasks
-        failed_result = await db.execute(
-            select(func.count(FetchTask.id)).where(
-                FetchTask.created_at >= cutoff,
-                FetchTask.status == "failed",
-            )
+    else:
+        logger.info(
+            f"[monitor] fetch_success_rate: {rate:.1%} "
+            f"({failed}/{total} failed, 最近 {result.get('window_hours', 1)} 小时)"
         )
-        failed = failed_result.scalar() or 0
 
-        success_rate = (total - failed) / total
-        threshold = FETCH_SUCCESS_THRESHOLD
-        alarm = success_rate < threshold
-
-        if alarm:
-            logger.warning(
-                f"[MONITOR] 采集成功率 {success_rate:.1%} < {threshold:.0%} "
-                f"({failed}/{total} failed)"
-            )
-        else:
-            logger.info(
-                f"[monitor] fetch_success_rate: {success_rate:.1%} "
-                f"({failed}/{total} failed)"
-            )
-
-        return {
-            "metric": "fetch_success_rate",
-            "value": round(success_rate, 4),
-            "threshold": threshold,
-            "total_tasks": total,
-            "failed_tasks": failed,
-            "alarm": alarm,
-        }
+    return {"metric": "fetch_success_rate", **result}
 
 
 # ---------------------------------------------------------------------------
