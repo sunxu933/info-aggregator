@@ -347,7 +347,18 @@ async def _probe_http(name: str, method: str, url: str, headers: dict | None,
 
 async def check_deepseek() -> dict[str, Any]:
     """Probe DeepSeek (scoring) API with a minimal chat completion."""
-    api_key = os.getenv("SCORING_API_KEY") or os.getenv("DEEPSEEK_API_KEY")
+    # 必须用 ``settings``，不能用 ``os.getenv``。
+    #
+    # API key 是从 ``.env`` **加载进 settings 对象**的，环境变量本身并没有
+    # 导出 —— 所以 ``os.getenv("SCORING_API_KEY")`` 永远是 None，这个探针
+    # 从来没真正发过请求，一直直接返回"未配置"（2026-11-05 实测）。
+    # 同文件里的 check_minimax 用的是 ``settings.embedding_api_key``，
+    # 那个是对的。
+    api_key = (
+        settings.scoring_api_key
+        or os.getenv("SCORING_API_KEY")
+        or os.getenv("DEEPSEEK_API_KEY")
+    )
     if not api_key:
         return warn("DeepSeek API key 未配置")
     return await _probe_http(
