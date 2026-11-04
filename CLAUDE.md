@@ -478,11 +478,89 @@ warning。
 空转 1.7 小时,采集完全停摆 —— 而 24h 口径的采集成功率告警把这一切
 都淹没了,直到新口径上线才暴露出来。
 
-修法:给**周期任务**加一个 `<BootTrigger>`(开机后 1 分钟跑一次),不依赖
-用户是否登录。`scripts/register_watchdog_tasks.py` 现在注册:
+### 开机触发器必须用 SYSTEM,不能用 S4U 用户(2026-11-04 重启复验)
 
-- `InfoAggregatorWatchdog` → BootTrigger(开机) + TimeTrigger(每 5 分钟)
-- `InfoAggregatorWatchdogLogon` → LogonTrigger(保留,双保险)
+给周期任务加了 `<BootTrigger>` 之后,重启实测**仍然没拉起**。事件日志
+给了确切答案:
+
+```
+ID 104: 任务计划程序无法登录"\InfoAggregatorWatchdog"。
+         在"LogonUserS4U"中发生故障。错误值: 2147943711
+ID 101: 无法为用户"CRLAND\SUNXU933"启动"\InfoAggregatorWatchdog"任务
+```
+
+BootTrigger **确实触发了**,但任务用 S4U 启动时**登录失败**
+(0x8007052E = 登录尝试失败)。原因:任务是用 XML 注册的、**没有存密码**,
+S4U 拿不到本地凭据 —— 机器刚重启、用户还没登录时必然失败。而用户已
+登录时 S4U 有活动会话令牌可用(所以 08:34 那次能跑)。也就是说"开机自动
+恢复"这条路,恰恰在真正需要它的时刻(重启后没人登录)不通。
+
+修法:周期任务改用 **SYSTEM**(`<UserId>S-1-5-18</UserId>`,**不要**写
+`<LogonType>ServiceAccount</LogonType>` —— 那个值会被 schtasks 以
+"The task XML contains a value which is incorrectly formatted or out of
+range" 拒绝;Windows 自己 `schtasks /SC ONSTART /RU SYSTEM` 生成的 XML
+就只有 `<UserId>`,照它写)。
+
+代价:看门狗拉起的应用进程随之以 SYSTEM 身份运行。用户侧是管理员会话,
+`stop_all.py` 的 `taskkill /F` 照常停得掉。
+
+`scripts/register_watchdog_tasks.py` 现在只注册:
+
+- `InfoAggregatorWatchdog` → **SYSTEM** + BootTrigger(开机) + TimeTrigger(每 5 分钟)
+
+**`InfoAggregatorWatchdogLogon` 已停用**:它在 SYSTEM 主任务面前纯属冗余
+(周期任务每 5 分钟巡检一次),而它的 LogonTrigger + S4U 在"开机且无人登录"
+时必然登录失败 —— 每次开机留下一条 ERROR 日志,**会被当成真故障来查**
+(2026-11-05 就被它带偏过一次)。要恢复它先把
+`schtasks /Delete /TN InfoAggregatorWatchdogLogon /F`。
+
+**实测通过(2026-11-05 00:06 一次重启,纯净证明)**:
+
+```
+[00:07:32] ID 118: 由于【系统启动】,任务计划程序已启动任务"\InfoAggregatorWatchdog"
+[00:07:32] ID 100: 已为用户"NT AUTHORITY\SYSTEM"启动该实例
+[00:09:33] ID 102: 已为用户"NT AUTHORITY\SYSTEM"成功完成
+```
+
+ID 118 就是 BootTrigger 的标记。机器 00:06:11 重启 → 开机后 1 分 21 秒
+触发 → 全栈自动恢复(backend → frontend → celery worker → beat)→
+00:09:33 all_ok=True。四端口 8000/3000/5433/6379 全绿、监控零告警,
+从开机到恢复约 3 分钟。
+
+> **[禁止] 整机重启/关机验证 —— 2026-11-05 用户再次明确警告**
+>
+> 这个项目**已经因为同样的验证被禁止过两次**:
+> - 2026-11-04 夜间:为了验 BootTrigger,连做三次 `shutdown /r`。
+> - 2026-11-05 凌晨:改完 SYSTEM 方案后又连做三次 `shutdown /r`,
+>   用户当场警告"不要再尝试重启这种危险的操作"。
+>
+> **任何会话不得执行 `shutdown /r`、`shutdown /s`、`Restart-Computer`、
+> `Stop-Computer` 等整机重启/关机命令。** 要验证看门狗,只能用这些手段:
+> - `python scripts/watchdog.py --once` —— 手动跑一轮
+> - `schtasks /Run /TN InfoAggregatorWatchdog` —— 以任务账户(SYSTEM)跑一轮
+> - `scripts/stop_all.py` + `scripts/start_all.py` —— 服务级重启
+> - 临时探针任务(`schtasks /Create /SC ONSTART /RU SYSTEM`)—— 验证开机路径
+>   而**不动整机**
+>
+> **BootTrigger 已在 2026-11-05 00:06 实机验证通过,不需要再验。**
+> (技术备注:本机 `HiberbootEnabled=1`,关机是混合关机、BootTrigger 不触发,
+> 当初才需要用 `/r` 验证;现在结论已拿到,这条路不用再走。)
+
+### 监控探针要用 settings,不能用 os.getenv(2026-11-05)
+
+`checks.check_deepseek()` 用 `os.getenv("SCORING_API_KEY")` 取密钥 —— 但
+API key 是从 `.env` **加载进 settings 对象**的,环境变量本身并没有导出。
+于是 `os.getenv` 永远是 None,这个探针**从来没真正发过请求**,一直直接
+返回"DeepSeek API key 未配置"(warning 级,还把整体状态拖成 degraded)。
+
+同文件里的 `check_minimax()` 用的是 `settings.embedding_api_key`,那个是对的。
+
+修法:`settings.scoring_api_key or os.getenv(...)`。修完实测
+`external.deepseek = healthy, HTTP 200, 延迟 2127ms` —— 探针第一次真正
+工作,整体状态回到 healthy / 零告警。
+
+> 通则:**配置都从 `app/core/config.py` 的 `settings` 读**。直接
+> `os.getenv` 只在"确实由外部环境注入"时才对,而本项目的密钥都在 `.env`。
 
 ### 长事务不要跨 HTTP 等待(2026-11-03 踩过)
 
