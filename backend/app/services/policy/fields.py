@@ -71,7 +71,7 @@ DOC_TYPES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("公示", ("公示",)),
     ("决定", ("决定",)),
     ("批复", ("批复",)),
-    ("意见", ("实施意见", "指导意见", "若干意见")),
+    ("意见", ("实施意见", "指导意见", "若干意见", "意见")),
     # 文件名类文种
     ("实施细则", ("实施细则",)),
     ("管理办法", ("管理办法", "实施办法", "暂行办法")),
@@ -307,18 +307,57 @@ def hits_required_groups(
     return False
 
 
+def _strip_site_suffix(title: str) -> str:
+    """去掉标题尾部的站点名（"…_中国政府网" / "… - 上海市房屋管理局"）。
+
+    只认普通分隔符 ``-`` 和 ``_``，**不认破折号 "—"** —— 标题里
+    "（2026—2028年）》的通知" 这种日期区间含破折号，当成分隔符会把文种
+    连同"的通知"一起切掉。
+
+    而且尾部必须含机构特征词（政府/局/部/网…），否则 "…_最新政策" 这种
+    栏目后缀不会被误切。
+    """
+    m = re.search(r"[-_]\s*([^-_]{2,24})$", title)
+    if not m:
+        return title
+    tail = m.group(1)
+    if any(h in tail for h in ("政府", "局", "部", "委", "厅", "中心", "网", "站", "平台")):
+        return title[: m.start()]
+    return title
+
+
 def extract_doc_type(title: str) -> str | None:
     """抽文种（通知 / 办法 / 意见 / 条例 …）。
 
-    按 DOC_TYPES 的顺序匹配 —— 长词在前，"实施细则"不会被截成"细则"。
+    取标题**末尾**最靠后的那个文种词，而不是第一个。
+
+    为什么: 公文的文种在标题末尾（"…的通知""…的意见"）。标题中间出现的
+    文种词通常是被引文件的名称或"征求意见"这类过程词：
+    - "关于印发《…办法》的通知"   -> 末尾是"通知"，不是"办法"
+    - "…的意见_最新政策_中国政府网" -> 去掉站点后缀后末尾是"意见"
+
+    先清洗掉尾部噪声（"（…）"括号、" - 站点名"后缀），再看最后 12 个字。
     """
     if not title:
         return None
+    t = _strip_site_suffix(title)
+    t = re.sub(r"[（(][^）)]*[）)]\s*$", "", t)                  # 去掉尾部括号
+    t = re.sub(r"\s+", "", t)
+    window = t[-12:]
+
+    best: tuple[int, int, str] | None = None
     for label, keywords in DOC_TYPES:
         for kw in keywords:
-            if kw in title:
-                return label
-    return None
+            start = window.find(kw)
+            while start != -1:
+                end = start + len(kw)
+                cand = (end, len(kw), label)
+                # 右端点更靠后的优先；右端点相同时取更长的词
+                # （"评价管理办法" 里的 "办法" 右端相同，但该报 "管理办法"）
+                if best is None or (cand[0], cand[1]) > (best[0], best[1]):
+                    best = cand
+                start = window.find(kw, start + 1)
+    return best[2] if best else None
 
 
 def extract_authority(title: str) -> str | None:
