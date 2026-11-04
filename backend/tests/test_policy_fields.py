@@ -59,6 +59,25 @@ class TestDocNumber:
         )
         assert number == "京建规〔2026〕5号"
 
+    def test_doc_number_prefers_the_owning_bureau(self) -> None:
+        """引用与本文文号都出现时，靠发文机关校准挑出本文的。
+
+        公文的文号在**抬头**（"京建发〔2026〕460号 各有关单位："），引用
+        别的文件在正文里，而政府网站的正文页大多不带落款文号 —— 所以不能
+        按位置取，要靠机关代字与机构名的共同字来校准。
+        """
+        body = (
+            "京建发〔2026〕460号 各有关单位：\n"
+            "为贯彻落实《住房城乡建设部 自然资源部 金融监管总局关于完善商品"
+            "住房销售制度的通知》（建房规〔2026〕3号），现提出如下意见。"
+        )
+        number, _ = extract_doc_number(
+            "北京市住房和城乡建设委员会等4部门关于发布本市贯彻落实"
+            "《关于完善商品住房销售制度的通知》的实施意见",
+            body,
+        )
+        assert number == "京建发〔2026〕460号"
+
     def test_no_number(self) -> None:
         assert extract_doc_number("关于印发管理办法的通知") == (None, None)
 
@@ -103,8 +122,16 @@ class TestAuthority:
         assert authority == "住房城乡建设部 中国人民银行"
 
     def test_leading_noise_is_stripped(self) -> None:
-        authority = extract_authority("一图读懂|关于在全市开展建设工程电子文件应用的通知")
-        assert authority == "关于在全市开展建设工程电子文件应用的通知" or authority is None
+        """标题前缀里的噪声要去掉，而且必须像个机构名。"""
+        # "一图读懂|" 后面没有机构名 -> 抽不出机构（而不是抽成"关于"）
+        assert extract_authority("一图读懂|关于在全市开展建设工程电子文件应用的通知") is None
+        # 标题以"关于"开头 -> 动作词前面没有机构名
+        assert extract_authority("关于印发《江苏省建筑施工特种作业人员管理办法》的通知") is None
+        # 正常形态
+        assert (
+            extract_authority("北京市住房和城乡建设委员会关于发布本市政策的实施意见")
+            == "北京市住房和城乡建设委员会"
+        )
 
     def test_no_action_word(self) -> None:
         assert extract_authority("存量时代：房地产高质量发展的新起点") is None
@@ -158,11 +185,16 @@ class TestExtractPolicyFields:
         assert fields.issuing_authority  # 至少有一个机构
 
     def test_source_name_is_fallback_authority(self) -> None:
+        """纯文号标题抽不出机构名时，用信源名兜底。
+
+        机关代字（"建督撤字"）不是机构名（没有局/委/部这类特征词），
+        所以不用它当机构 —— 信源名更可读。
+        """
         fields = extract_policy_fields(
             "建督撤字〔2026〕279号", None, "住房城乡建设部"
         )
         assert fields.doc_number == "建督撤字〔2026〕279号"
-        assert fields.issuing_authority == "建督撤字"
+        assert fields.issuing_authority == "住房城乡建设部"
 
     def test_empty_input_is_empty(self) -> None:
         fields = extract_policy_fields("", None, None)

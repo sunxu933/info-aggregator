@@ -122,6 +122,18 @@ _AUTHORITY_ACTION_WORDS = (
     "关于",
 )
 
+# 机构名必须含这些特征词之一，否则不算机构名。
+#
+# 为什么: "关于印发《…》的通知" 这种标题，动作词"印发"前面只有"关于"
+# 两个字 —— 直接切出来会得到机构名"关于"。加上特征词校验后它会被拒绝，
+# 转而回退到信源名（更接近真实发文机关）。
+_INSTITUTION_HINTS = (
+    "委员会", "管委会", "办公厅", "办公室", "住房和城乡建设", "住房保障",
+    "城乡", "住建", "房管", "城管", "规划", "自然资源", "公积金", "中心",
+    "集团", "公司", "政府", "总局", "局", "委", "部", "厅", "院", "所",
+    "总队", "大队", "署",
+)
+
 # ---------------------------------------------------------------------------
 # 地区
 # ---------------------------------------------------------------------------
@@ -240,20 +252,25 @@ def extract_doc_number(
                 candidates.append((m.group(0).strip(), None, m.start()))
 
     if not candidates and content:
-        head = content[:3000]
-        for m in _DOC_NUMBER_OWN.finditer(head):
-            own = m.group("full").strip()
-            inner = _DOC_NUMBER_FULL.search(own)
-            candidates.append(
-                (own, inner.group("authority") if inner else None, m.start())
-            )
+        # 正文里的所有文号都作为候选，靠发文机关校准挑出"本文件那个"。
+        #
+        # 为什么不按位置取?: 中国公文的文号在**抬头**（"京建发〔2026〕460号
+        # 各有关单位："），引用别的文件在**正文里**，而政府网站的正文页
+        # **大多不带落款文号** —— 所以"取最后一个"会取到引用，"取第一个"
+        # 在引用出现在开头时也会错。可靠做法是**多候选 + 机构校准**：
+        # 机关代字与机构名有共同字的那个才是本文件的（"京建发" ↔ 北京市
+        # 住房和城乡建设委员会；"杭房局" ↔ 杭州市住房保障和房产管理局）。
+        for m in _DOC_NUMBER_FULL.finditer(content):
+            candidates.append((m.group(0).strip(), m.group("authority"), m.start()))
         if not candidates:
-            for m in _DOC_NUMBER_FULL.finditer(head):
+            for m in _DOC_NUMBER_OWN.finditer(content):
+                own = m.group("full").strip()
+                inner = _DOC_NUMBER_FULL.search(own)
                 candidates.append(
-                    (m.group(0).strip(), m.group("authority"), m.start())
+                    (own, inner.group("authority") if inner else None, m.start())
                 )
         if not candidates:
-            for m in _DOC_NUMBER_BARE.finditer(head):
+            for m in _DOC_NUMBER_BARE.finditer(content):
                 candidates.append((m.group(0).strip(), None, m.start()))
 
     return _pick_doc_number(candidates, authority)
@@ -296,6 +313,9 @@ def extract_authority(title: str) -> str | None:
         if authority.startswith(noise):
             authority = authority[len(noise) :].strip(" 　|")
     if len(authority) < 2 or len(authority) > 60:
+        return None
+    # 必须像个机构名（含量特征词），否则宁可留空
+    if not any(hint in authority for hint in _INSTITUTION_HINTS):
         return None
     return authority
 
@@ -349,9 +369,11 @@ def extract_policy_fields(
     # 机关代字比标题前缀更可靠："建督撤字〔2026〕279号" 这种纯文号标题
     # 抽不出标题前缀，但文号里的代字就是发文机关。
     if not authority:
-        _number, code = extract_doc_number(title, content, None)
-        if code:
+        _num, code = extract_doc_number(title, content, None)
+        # 代字也得像个机关（"建房规" 不像），否则宁可留空
+        if code and any(hint in code for hint in _INSTITUTION_HINTS):
             authority = code
+
     if not authority and source_name:
         # 信源名形如 "北京市住建委-政策文件"，取第一段
         head = source_name.split("-")[0].strip()
@@ -361,7 +383,8 @@ def extract_policy_fields(
     # 文号要用机构校准：正文里引用的别的文件文号会排在本文件文号前面
     doc_number, number_authority = extract_doc_number(title, content, authority)
     if not authority and number_authority:
-        authority = number_authority
+        if any(hint in number_authority for hint in _INSTITUTION_HINTS):
+            authority = number_authority
 
     region = extract_region(authority, title, source_name)
     effective = extract_effective_date(content or "")
