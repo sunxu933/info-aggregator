@@ -3,6 +3,7 @@ Register the Windows scheduled tasks that keep the info-aggregator stack
 alive (idempotent: /F overwrites existing definitions).
 
   InfoAggregatorWatchdog        every 5 minutes   -> scripts/watchdog.py --once
+                                   + at system boot (does not need a logon)
   InfoAggregatorWatchdogLogon   at user logon     -> scripts/watchdog.py --once
 
 Both run as S4U (``Run whether user is logged on or not``, no stored
@@ -142,6 +143,24 @@ def _time_trigger() -> str:
     </TimeTrigger>"""
 
 
+def _boot_trigger() -> str:
+    """系统启动时触发一次。
+
+    为什么必须有它: 机器重启/关机后再开机, ``LogonTrigger`` 只在**用户
+    登录**时触发 —— 开机后没人登录（或者用 S4U 上下文没匹配上）就没人
+    拉回整套栈。实测 2026-11-04: 机器 18:45 挂掉、21:29 重启, 开机后
+    看门狗**一次都没跑**, 整个栈空转了 1.7 小时, 采集完全停摆, 而
+    周期任务那条的 "错过补跑" 也没生效（Last Run 停在 18:45）。
+
+    BootTrigger 不依赖用户是否登录 —— 开机就跑一次看门狗, 把 backend /
+    celery / frontend 拉回来, 之后才由周期触发器每 5 分钟巡检。
+    """
+    return """    <BootTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT1M</Delay>
+    </BootTrigger>"""
+
+
 def _logon_trigger(sid: str) -> str:
     return f"""    <LogonTrigger>
       <Enabled>true</Enabled>
@@ -174,7 +193,9 @@ def main() -> int:
     print(f"Registering watchdog tasks for SID {sid}")
 
     ok = True
-    ok &= _create(TASK_WATCHDOG, _task_xml(_time_trigger(), sid))
+    # 周期任务带 **两个**触发器：开机时（BootTrigger）+ 每 5 分钟。
+    # 开机触发不依赖用户登录 —— 机器重启后没人拉回整套栈是最常见的中断。
+    ok &= _create(TASK_WATCHDOG, _task_xml(_boot_trigger() + "\n" + _time_trigger(), sid))
     ok &= _create(TASK_LOGON, _task_xml(_logon_trigger(sid), sid))
 
     if not ok:
