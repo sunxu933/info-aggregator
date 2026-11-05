@@ -2099,12 +2099,18 @@ def _mark_daily_workflow_started() -> None:
 
 
 @celery_app.task(name="app.tasks.scoring_tasks.batch_daily_workflow")
-def batch_daily_workflow(date: str | None = None) -> dict[str, Any]:
+def batch_daily_workflow(
+    date: str | None = None,
+    domain_ids: list[int] | None = None,
+) -> dict[str, Any]:
     """
-    批量执行所有活跃领域的每日评分工作流.
+    批量执行活跃领域的每日评分工作流.
 
     Args:
         date: 目标日期
+        domain_ids: 限定处理的领域 ID 列表; None 表示扫描所有 active domains
+            （beat schedule 入口）。API 触发路径必须传入调用者自己的域,
+            否则任意注册用户都能触发对全平台域的 LLM 评分(跨租户成本)。
 
     Returns:
         批量执行结果字典
@@ -2122,10 +2128,12 @@ def batch_daily_workflow(date: str | None = None) -> dict[str, Any]:
             # Eager 模式：已在事件循环中，使用 ensure_future
             import concurrent.futures
             with concurrent.futures.ThreadPoolExecutor() as pool:
-                result = pool.submit(asyncio.run, _batch_daily_workflow_async(date))
+                result = pool.submit(
+                    asyncio.run, _batch_daily_workflow_async(date, domain_ids)
+                )
                 return result.result()
         else:
-            return asyncio.run(_batch_daily_workflow_async(date))
+            return asyncio.run(_batch_daily_workflow_async(date, domain_ids))
     except Exception as e:
         logger.error(f"Error in batch_daily_workflow: {e}", exc_info=True)
         return {
@@ -2136,21 +2144,34 @@ def batch_daily_workflow(date: str | None = None) -> dict[str, Any]:
         }
 
 
-async def _batch_daily_workflow_async(date: str | None) -> dict[str, Any]:
+async def _batch_daily_workflow_async(
+    date: str | None,
+    domain_ids: list[int] | None = None,
+) -> dict[str, Any]:
     """
     批量工作流的异步实现.
 
     Args:
         date: 目标日期
+        domain_ids: 限定处理的领域 ID 列表; None 表示所有 active domains
 
     Returns:
         批量执行结果字典
     """
     async with get_db_context() as db:
-        # 获取所有活跃领域
-        domains_result = await db.execute(
-            select(Domain).where(Domain.status == "active")
-        )
+        # 获取活跃领域 (API 触发路径按 domain_ids 收窄, beat 入口为 None 全量)
+        query = select(Domain).where(Domain.status == "active")
+        if domain_ids is not None:
+            if not domain_ids:
+                return {
+                    "success": True,
+                    "date": date,
+                    "workflows_initiated": 0,
+                    "total_domains": 0,
+                    "message": "No domains selected",
+                }
+            query = query.where(Domain.id.in_(domain_ids))
+        domains_result = await db.execute(query)
         domains = domains_result.scalars().all()
 
         if not domains:
@@ -2299,7 +2320,7 @@ async def _aggregate_feedback_async(
     target_date = (
         datetime.strptime(date_str, "%Y-%m-%d").date()
         if date_str
-        else datetime.utcnow().date()
+        else datetime.now(UTC).date()
     )
 
     async with get_db_context() as db:
@@ -2392,7 +2413,7 @@ async def _aggregate_feedback_async(
                 agg.top20_quality_avg = top20_quality_avg
                 agg.model_accuracy = model_accuracy
                 agg.total_top20 = total_top20
-                agg.updated_at = datetime.utcnow()
+                agg.updated_at = datetime.now(UTC)
             else:
                 agg = DomainFeedbackAggregation(
                     domain_id=d_id,

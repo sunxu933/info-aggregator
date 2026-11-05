@@ -11,12 +11,12 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-import httpx
 from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.http_headers import browser_headers
+from app.core.ssrf import ssrf_guarded_client
 from app.models.domain import Domain
 from app.models.source import Source
 from app.models.source_discovery import SourceDiscovery
@@ -30,6 +30,7 @@ from app.services.source_discovery.strategies import (
     SearchSupplementStrategy,
     SeedStrategy,
 )
+from app.utils.timeutils import utcnow_naive
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +217,7 @@ class DiscoveryResult:
             "language": self.language,
             "discovery_metadata": self.metadata,
             "is_validated": bool(self.rss_url) or self.fetch_strategy in ("web_scrape", "search", "api"),
-            "last_checked": datetime.utcnow(),
+            "last_checked": utcnow_naive(),
         }
 
 
@@ -340,6 +341,10 @@ class SourceDiscoverer:
 
         # Get domain configuration if provided
         domain_config = await self._get_domain_config(domain_id)
+        # 事务边界 (P0-2): 配置读取后立即提交 —— 策略的 HTTP 抓取(可能数分钟)
+        # 必须在事务外执行, 否则整个发现流程都罩在一个挂起的事务里, 长时间
+        # 持有连接与锁 (曾实测 73 分钟 idle in transaction, 阻塞 DDL 与回收)。
+        await self._session.commit()
 
         # Run each strategy
         for strategy_name, strategy in active_strategies.items():
@@ -375,7 +380,14 @@ class SourceDiscoverer:
                     elif result == "failed":
                         stats.validation_failed += 1
 
+                # 每个策略提交一次: 写入窗口 = 单策略的 INSERT, 下一个策略的
+                # HTTP 在无事务状态下执行。
+                await self._session.commit()
+
             except Exception as e:
+                # 回滚本策略的半成品, 避免中断的事务毒化会话 (PG 下 IntegrityError
+                # 会令后续语句全部失败), 下一个策略照常运行。
+                await self._session.rollback()
                 logger.error(f"Error in {strategy_name} discovery: {e}", exc_info=True)
                 stats.errors += 1
                 continue
@@ -471,8 +483,17 @@ class SourceDiscoverer:
             return None
 
         # Create new source
+        # 归属域的 owner: 自动晋升同样必须带 user_id, 否则产出孤儿源
+        # (抓回的文章对所有人不可见)。域已删除等异常场景允许 NULL 兜底。
+        domain_row = (
+            await self._session.execute(
+                select(Domain).where(Domain.id == discovery.domain_id)
+            )
+        ).scalar_one_or_none()
+
         source = Source(
             domain_id=discovery.domain_id,
+            user_id=domain_row.user_id if domain_row else None,
             name=discovery.name,
             url=discovery.url,
             rss_url=discovery.rss_url,
@@ -932,7 +953,7 @@ class SourceDiscoverer:
 
         # Step 1: Fetch the page and look for <link rel="alternate"> RSS tags
         try:
-            async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+            async with ssrf_guarded_client(timeout=10, follow_redirects=True) as client:
                 resp = await client.get(
                     url,
                     headers=browser_headers(),
@@ -955,7 +976,7 @@ class SourceDiscoverer:
 
         # Step 2: Probe common RSS feed paths
         try:
-            async with httpx.AsyncClient(timeout=5, follow_redirects=True) as client:
+            async with ssrf_guarded_client(timeout=5, follow_redirects=True) as client:
                 for path in _RSS_FEED_PATHS:
                     feed_url = base_url + path
                     try:
@@ -1050,7 +1071,7 @@ class SourceDiscoverer:
             "keywords": {"tags": discovery_dict.get("suggested_tags")} if discovery_dict.get("suggested_tags") else None,
             "language": discovery_dict.get("language"),
             "is_validated": bool(discovery_dict.get("rss_url")) or discovery_dict.get("fetch_strategy") in ("web_scrape", "search", "api"),
-            "last_checked": datetime.utcnow(),
+            "last_checked": utcnow_naive(),
         }
 
         discovery = SourceDiscovery(**fields)
@@ -1083,7 +1104,7 @@ class SourceDiscoverer:
         existing.authority_estimate = result.authority_estimate or existing.authority_estimate
         existing.keywords = result.keywords or existing.keywords
         existing.language = result.language or existing.language
-        existing.last_checked = datetime.utcnow()
+        existing.last_checked = utcnow_naive()
 
         if result.metadata:
             existing.discovery_metadata = {
@@ -1138,7 +1159,7 @@ class SourceDiscoverer:
             merged.update(new_metadata)
             existing.discovery_metadata = merged
 
-        existing.last_checked = datetime.utcnow()
+        existing.last_checked = utcnow_naive()
 
 
 __all__ = [

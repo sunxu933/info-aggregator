@@ -8,9 +8,10 @@ Provides endpoints for:
 - Triggering batch scoring operations
 """
 
+from datetime import UTC
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -81,7 +82,7 @@ async def trigger_scoring(
     # Trigger complete scoring workflow
     from datetime import datetime
 
-    score_date = trigger.date or datetime.utcnow().strftime("%Y-%m-%d")
+    score_date = trigger.date or datetime.now(UTC).strftime("%Y-%m-%d")
 
     # 调用完整工作流：Stage1 → Stage2 → 聚合 → Top20
     task = broker_delay(
@@ -142,7 +143,7 @@ async def trigger_batch_scoring(
     """
     from datetime import datetime
 
-    score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+    score_date = date or datetime.now(UTC).strftime("%Y-%m-%d")
 
     # Only the caller's own active domains are scored (no cross-tenant cost).
     domains_result = await db.execute(
@@ -161,8 +162,13 @@ async def trigger_batch_scoring(
             "workflows_initiated": 0,
         }
 
-    # Trigger batch workflow
-    task = broker_delay(batch_daily_workflow, date=score_date)
+    # Trigger batch workflow — 必须把调用者自己的域传下去: 任务默认扫描
+    # 全部 active 域, 不传就是跨租户触发(为所有用户的域烧 LLM 配额)。
+    task = broker_delay(
+        batch_daily_workflow,
+        date=score_date,
+        domain_ids=[d.id for d in domains],
+    )
 
     return {
         "success": True,
@@ -203,7 +209,7 @@ async def trigger_stage1_scoring(
 
     from datetime import datetime
 
-    score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+    score_date = date or datetime.now(UTC).strftime("%Y-%m-%d")
 
     task = broker_delay(score_stage1_task, domain_id, score_date)
 
@@ -232,7 +238,7 @@ async def trigger_top20_generation_alias(
 
     from datetime import datetime
 
-    score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+    score_date = date or datetime.now(UTC).strftime("%Y-%m-%d")
 
     task = broker_delay(generate_daily_top20, domain_id, score_date)
 
@@ -284,8 +290,11 @@ async def list_domain_scores(
         from datetime import datetime as dt
         try:
             filter_date = dt.strptime(date, "%Y-%m-%d")
-        except ValueError:
-            filter_date = dt.utcnow()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid date format, expected YYYY-MM-DD",
+            ) from exc
         query = query.where(
             Article.fetched_at >= filter_date
         )
@@ -463,8 +472,11 @@ async def get_quality_stats(
         from datetime import datetime as dt
         try:
             filter_date = dt.strptime(date, "%Y-%m-%d")
-        except ValueError:
-            filter_date = dt.utcnow()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid date format, expected YYYY-MM-DD",
+            ) from exc
         base_conditions.append(
             Article.fetched_at >= filter_date
         )
@@ -642,7 +654,7 @@ async def get_feedback_stats(
 
     from datetime import datetime, timedelta
 
-    cutoff_date = datetime.utcnow() - timedelta(days=days)
+    cutoff_date = datetime.now(UTC) - timedelta(days=days)
 
     # Get feedback records via Article relationship
     result = await db.execute(

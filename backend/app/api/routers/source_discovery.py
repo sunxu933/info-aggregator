@@ -62,7 +62,7 @@ async def trigger_discovery(
             detail=f"Domain with id {domain_id} not found"
         )
 
-    if not domain.is_active:
+    if not domain.is_active():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Domain {domain_id} is not active"
@@ -281,11 +281,22 @@ async def promote_discovery(
     # Create new source from discovery
     from app.models.source import Source
 
+    # 归属域的 owner: 晋升出的信源必须带 user_id, 否则它抓回的文章对所有人
+    # 不可见 (authz 的 user_source_ids 全按 owner 过滤), 还会持续烧抓取算力
+    # —— 历史孤儿源是靠人工回填修复的, 这里从源头堵住。
+    domain_row = (
+        await db.execute(select(Domain).where(Domain.id == discovery.domain_id))
+    ).scalar_one_or_none()
+
     new_source = Source(
         domain_id=discovery.domain_id,
+        user_id=domain_row.user_id if domain_row else None,
         name=discovery.name,
         url=discovery.url,
         rss_url=discovery.rss_url,
+        # fetch_strategy 必须跟随候选: can_promote() 允许 web_scrape/search/api
+        # 且无 rss_url 的候选, 不带这一项会落成默认 "rss" + rss_url=None 的坏源。
+        fetch_strategy=discovery.fetch_strategy,
         source_type=discovery.source_type,
         discovery_method=discovery.discovery_method,
         authority_score=discovery.authority_estimate or 50.0,

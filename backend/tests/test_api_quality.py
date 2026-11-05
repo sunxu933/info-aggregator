@@ -872,42 +872,18 @@ class TestListDomainScoresDateFilter:
     async def test_list_scores_with_invalid_date_format(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Invalid date format falls back to utcnow (no ValueError raised)."""
+        """Invalid date format returns 400 (no silent fallback)."""
+        # 2026-11-06 修复: 非法日期不再静默回退到 utcnow(错误的过滤窗口),
+        # 改为显式 400 —— 与 articles/feedback 路由的校验行为对齐。
         domain = _seed_domain(db_session, "InvalidDateDomain")
         db_session.add(domain)
-        await db_session.flush()
-
-        source = _seed_source(db_session, domain.id)
-        db_session.add(source)
-        await db_session.flush()
-
-        today = datetime.utcnow()
-        article = _seed_article(
-            db_session, source.id, domain.id, "Fallback Article",
-            final_rank_score=0.7, p1_raw_score=0.65,
-            fetched_at=today,
-        )
-        db_session.add(article)
         await db_session.commit()
 
-        # Pass an invalid date format - router catches ValueError and uses dt.utcnow()
-        # The fallback filter_date = dt.utcnow() creates a filter:
-        # Article.fetched_at >= dt.utcnow(). Since the article's fetched_at
-        # was set to utcnow() at creation time (which is slightly earlier than
-        # the filter_time), the filter may or may not match depending on timing.
-        # The important behavior is that the endpoint doesn't raise an error.
         response = await client.get(
             f"/api/v1/quality/scores/{domain.id}?date=not-a-date"
         )
-        assert response.status_code == 200
-
-        data = response.json()
-        # The date param is echoed back as-is in the response
-        assert data["date"] == "not-a-date"
-        # The ValueError was caught, fallback to utcnow was applied.
-        # Due to timing, the article may or may not be included by the
-        # >= filter. The key coverage goal is the ValueError catch path.
-        assert data["total"] >= 0
+        assert response.status_code == 400
+        assert "Invalid date format" in response.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -957,36 +933,16 @@ class TestGetQualityStatsInvalidDate:
     async def test_stats_invalid_date_falls_back_to_utcnow(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Invalid date format falls back to utcnow for stats query."""
+        """Invalid date format returns 400 for stats query (no silent fallback)."""
         domain = _seed_domain(db_session, "StatsInvalidDate")
         db_session.add(domain)
-        await db_session.flush()
-
-        source = _seed_source(db_session, domain.id)
-        db_session.add(source)
-        await db_session.flush()
-
-        today = datetime.utcnow()
-        article = _seed_article(
-            db_session, source.id, domain.id, "Stats Article",
-            final_rank_score=0.75, p1_raw_score=0.7,
-            fetched_at=today,
-        )
-        db_session.add(article)
         await db_session.commit()
 
         response = await client.get(
             f"/api/v1/quality/stats/{domain.id}?date=bad-date"
         )
-        assert response.status_code == 200
-
-        data = response.json()
-        # The date param is echoed back as-is
-        assert data["date"] == "bad-date"
-        # The ValueError was caught, fallback to utcnow was applied.
-        # Due to timing, the article may or may not be included by the
-        # >= filter. The key coverage goal is the ValueError catch path.
-        assert data["total_scored"] >= 0
+        assert response.status_code == 400
+        assert "Invalid date format" in response.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -1221,7 +1177,7 @@ class TestListDomainScoresAdditional:
     async def test_list_scores_with_invalid_date(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Invalid date format falls back to utcnow."""
+        """Invalid date format returns 400."""
         domain = _seed_domain(db_session)
         db_session.add(domain)
         await db_session.commit()
@@ -1229,9 +1185,8 @@ class TestListDomainScoresAdditional:
         response = await client.get(
             f"/api/v1/quality/scores/{domain.id}?date=invalid-date"
         )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["date"] == "invalid-date"
+        assert response.status_code == 400
+        assert "Invalid date format" in response.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -1281,7 +1236,7 @@ class TestGetQualityStatsAdditional:
     async def test_stats_with_invalid_date_filter(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Invalid date format falls back to utcnow in stats."""
+        """Invalid date format returns 400 in stats."""
         domain = _seed_domain(db_session)
         db_session.add(domain)
         await db_session.commit()
@@ -1289,9 +1244,8 @@ class TestGetQualityStatsAdditional:
         response = await client.get(
             f"/api/v1/quality/stats/{domain.id}?date=bad-date"
         )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["date"] == "bad-date"
+        assert response.status_code == 400
+        assert "Invalid date format" in response.json()["detail"]
 
 
 @pytest.mark.asyncio

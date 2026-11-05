@@ -109,6 +109,11 @@ async def _discover_sources_async(
         else:
             domain_ids = [domain_id]
 
+        # 事务边界 (P0-2): 域清单读取后立即提交。否则这条只读事务会一直
+        # 挂着, 覆盖后续所有域的策略 HTTP 与写入 —— 整个发现任务就是
+        # 一个多小时的长事务 (曾实测 73 分钟, 阻塞 DDL 迁移与回收)。
+        await db.commit()
+
         aggregated = {
             "success": True,
             "sources_found": 0,
@@ -304,6 +309,12 @@ async def _validate_sources_async(
                 domain_keywords = {
                     d.id: d.keywords for d in domain_rows.scalars().all()
                 }
+
+            # 事务边界 (P0-2): 候选块与关键词都是只读, 读完立即提交。
+            # 阶段一的并发 HTTP (每候选最多 6 次请求 × 10s 超时, 200 条/批)
+            # 必须在无事务状态下执行, 否则整批校验都罩在一个长事务里。
+            # expire_on_commit=False, ORM 对象属性在提交后仍可读写。
+            await db.commit()
 
             # 阶段零：主题体检（不花 HTTP）。
             #

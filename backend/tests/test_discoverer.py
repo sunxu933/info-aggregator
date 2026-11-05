@@ -25,10 +25,14 @@ _SENTINEL = object()
 
 def _make_mock_session() -> AsyncMock:
     """Create a mock AsyncSession with commonly used methods."""
-    session = AsyncMock(spec=["execute", "add", "flush", "close"])
+    # commit/rollback: P0-2 事务边界改造后 discoverer 会按策略提交/回滚
+    session = AsyncMock(spec=["execute", "add", "flush", "close", "commit", "rollback"])
     session.execute = AsyncMock()
     session.add = MagicMock()
     session.flush = AsyncMock()
+    # AsyncMock(spec=[列表]) 的子属性默认是 MagicMock, 必须显式赋 AsyncMock 才能 await
+    session.commit = AsyncMock()
+    session.rollback = AsyncMock()
     return session
 
 
@@ -931,6 +935,11 @@ class TestSourceDiscovererPromoteToSource:
             mock_res = MagicMock()
             if call_count == 1:
                 mock_res.scalar_one_or_none.return_value = discovery
+            elif call_count == 3:
+                # 第 3 次: select(Domain) 归属查询 (N3: 晋升必须带 user_id)
+                mock_domain = MagicMock()
+                mock_domain.user_id = 99
+                mock_res.scalar_one_or_none.return_value = mock_domain
             else:
                 mock_res.scalar_one_or_none.return_value = None
             return mock_res
@@ -956,6 +965,7 @@ class TestSourceDiscovererPromoteToSource:
             assert result is created_source
             mock_source_cls.assert_called_once_with(
                 domain_id=discovery.domain_id,
+                user_id=99,
                 name=discovery.name,
                 url=discovery.url,
                 rss_url=discovery.rss_url,

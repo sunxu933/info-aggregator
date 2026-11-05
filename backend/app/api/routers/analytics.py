@@ -5,7 +5,7 @@ Provides endpoints for retrieving domain analytics,
 system overview, and statistical summaries.
 """
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, desc, func, select
@@ -29,6 +29,7 @@ from app.schemas.analytics import (
     SourceAnalytics,
     TaskAnalytics,
 )
+from app.utils.timeutils import utcnow_naive
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
@@ -285,7 +286,7 @@ async def get_domain_analytics(
         avg_feedback_quality = 0.0
 
     # Determine feedback trend
-    week_ago = datetime.utcnow() - timedelta(days=7)
+    week_ago = datetime.now(UTC) - timedelta(days=7)
     recent_feedback_result = await session.execute(
         select(func.count())
         .select_from(ScoringFeedback)
@@ -383,7 +384,7 @@ async def get_overview(
     active_tasks = active_tasks_result.scalar() or 0
 
     # Get articles in last 24 hours, user-scoped
-    yesterday = datetime.utcnow() - timedelta(days=1)
+    yesterday = utcnow_naive() - timedelta(days=1)
     recent_articles_result = await session.execute(
         select(func.count())
         .select_from(Article)
@@ -402,19 +403,41 @@ async def get_overview(
         articles_last_24h=articles_last_24h,
     )
 
-    # Get domain summaries (user-scoped)
+    # Get domain summaries (user-scoped).
+    # 用预聚合子查询而不是双 outerjoin + count: Source 与 Article 两两拼接
+    # 会产生笛卡尔积 (实测一个 1463 源 × 1058 篇的域返回 1,547,854),
+    # 计数与排序完全失真。两个子查询各自 group by domain_id, 再 outerjoin 回
+    # Domain, 互不放大。
+    source_counts_sq = (
+        select(
+            Source.domain_id.label("domain_id"),
+            func.count(Source.id).label("source_count"),
+        )
+        .where(Source.user_id == current_user.id)
+        .group_by(Source.domain_id)
+        .subquery()
+    )
+    article_counts_sq = (
+        select(
+            Article.domain_id.label("domain_id"),
+            func.count(Article.id).label("article_count"),
+            func.max(Article.fetched_at).label("last_activity"),
+        )
+        .where(Article.source_id.in_(user_source_ids))
+        .group_by(Article.domain_id)
+        .subquery()
+    )
     domain_summaries_result = await session.execute(
         select(
             Domain.id,
             Domain.name,
-            func.count(Source.id).label("source_count"),
-            func.count(Article.id).label("article_count"),
-            func.max(Article.fetched_at).label("last_activity"),
+            func.coalesce(source_counts_sq.c.source_count, 0).label("source_count"),
+            func.coalesce(article_counts_sq.c.article_count, 0).label("article_count"),
+            article_counts_sq.c.last_activity,
         )
-        .outerjoin(Source, and_(Domain.id == Source.domain_id, Source.user_id == current_user.id))
-        .outerjoin(Article, and_(Domain.id == Article.domain_id, Article.source_id.in_(user_source_ids)))
+        .outerjoin(source_counts_sq, source_counts_sq.c.domain_id == Domain.id)
+        .outerjoin(article_counts_sq, article_counts_sq.c.domain_id == Domain.id)
         .where(Domain.user_id == current_user.id)
-        .group_by(Domain.id, Domain.name)
         .order_by(desc("article_count"))
         .limit(10)
     )
