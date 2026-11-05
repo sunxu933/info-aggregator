@@ -64,6 +64,29 @@ def _start_worker(role: str, queues: str, logf):
     return proc
 
 
+def _rotate_log_if_large(max_bytes: int = 50 * 1024 * 1024) -> None:
+    """启动前轮转超大日志，保留一份 .1。
+
+    celery-worker.log 无内置 rotation，实测运行半年达 194MB。本函数只在
+    两个 worker 角色都不存活时轮转——launcher 通常在 worker 死后被调，
+    但若 worker 还活着（本轮会 SKIP 启动），进程持有日志句柄，rename
+    必然失败且不该抢。
+    """
+    if find_role_pids("fetch") or find_role_pids("discovery"):
+        return
+    try:
+        if LOG_FILE.exists() and LOG_FILE.stat().st_size > max_bytes:
+            rotated = LOG_FILE.with_name(LOG_FILE.name + ".1")
+            if rotated.exists():
+                rotated.unlink()
+            LOG_FILE.rename(rotated)
+            print(f"log rotated: {LOG_FILE.name} -> {rotated.name}")
+    except OSError as exc:
+        print(f"WARN: could not rotate {LOG_FILE}: {exc}")
+
+
+_rotate_log_if_large()
+
 with open(LOG_FILE, "ab") as logf:
     # Worker 1: fetch + scoring (time-sensitive, must not be blocked)
     _start_worker("fetch", "fetch,scoring,celery,default", logf)
