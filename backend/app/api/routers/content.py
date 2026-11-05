@@ -27,6 +27,7 @@ from app.core.authz import (
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.user import User
+from app.utils.timeutils import utcnow_naive
 
 from ._display import (
     display_excerpt,
@@ -242,9 +243,9 @@ async def get_feed(
     Returns:
         Curated content feed
     """
-    from datetime import datetime, timedelta
+    from datetime import timedelta
 
-    cutoff_date = datetime.utcnow() - timedelta(days=days)
+    cutoff_date = utcnow_naive() - timedelta(days=days)
 
     domain = await require_domain_owner(domain_id, db, current_user)
 
@@ -317,9 +318,9 @@ async def get_trending(
     Returns:
         Trending content list
     """
-    from datetime import datetime, timedelta
+    from datetime import timedelta
 
-    cutoff_time = datetime.utcnow() - timedelta(hours=hours)
+    cutoff_time = utcnow_naive() - timedelta(hours=hours)
 
     query = (
         select(Article)
@@ -478,9 +479,9 @@ async def get_content_stats(
     Returns:
         Content statistics
     """
-    from datetime import datetime, timedelta
+    from datetime import timedelta
 
-    cutoff_date = datetime.utcnow() - timedelta(days=days)
+    cutoff_date = utcnow_naive() - timedelta(days=days)
 
     # Base query with optional domain filter
     base_conditions = [
@@ -526,12 +527,12 @@ async def get_content_stats(
     language_dist = dict(lang_result.all())
 
     # Daily publication trend (last 7 days)
-    from datetime import datetime, timedelta
+    from datetime import timedelta
 
     daily_stats = []
     for i in range(7):
-        day_start = datetime.utcnow() - timedelta(days=i+1)
-        day_end = datetime.utcnow() - timedelta(days=i)
+        day_start = utcnow_naive() - timedelta(days=i+1)
+        day_end = utcnow_naive() - timedelta(days=i)
 
         day_result = await db.execute(
             select(func.count())

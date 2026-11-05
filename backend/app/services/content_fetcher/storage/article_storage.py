@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.article import Article
 from app.utils.logger import get_logger
+from app.utils.timeutils import utcnow_naive
 
 from ..models import ArticleData
 
@@ -209,7 +210,7 @@ class ArticleStorage:
             excerpt=article_data.excerpt,
             author=article_data.author,
             published_at=pub_naive,
-            fetched_at=datetime.utcnow(),
+            fetched_at=utcnow_naive(),
             word_count=word_count,
             language=metadata.get("language"),
             reading_time_minutes=reading_time,
@@ -269,7 +270,7 @@ class ArticleStorage:
             word_count = self._estimate_word_count(existing.content)
             existing.word_count = word_count
             existing.reading_time_minutes = max(1, round(word_count / 250))
-            existing.updated_at = datetime.utcnow()
+            existing.updated_at = datetime.now(UTC)
 
             await self.session.flush()
 
@@ -343,7 +344,7 @@ class ArticleStorage:
         """
         article.transition_to(status)
         article.error_message = error_message
-        article.updated_at = datetime.utcnow()
+        article.updated_at = datetime.now(UTC)
 
         await self.session.flush()
 

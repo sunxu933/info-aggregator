@@ -6,7 +6,7 @@ triggering fetch/evaluation tasks, and retrieving source statistics.
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, func, select
@@ -29,6 +29,7 @@ from app.schemas.source import (
     SourceStatsResponse,
     SourceUpdate,
 )
+from app.utils.timeutils import utcnow_naive
 
 router = APIRouter(prefix="/sources", tags=["sources"])
 
@@ -301,7 +302,7 @@ async def trigger_fetch(
     )
     domain = domain_result.scalar_one_or_none()
     domain_name = domain.name if domain else "unknown"
-    score_date = datetime.utcnow().strftime("%Y-%m-%d")
+    score_date = datetime.now(UTC).strftime("%Y-%m-%d")
 
     # Step 3: Auto-trigger scoring workflow for this source's domain.
     # Best-effort: the fetch task is already queued, so a broker hiccup here
@@ -402,7 +403,7 @@ async def get_source_stats(
     total_articles = total_articles_result.scalar() or 0
 
     # Get articles in last 7 days
-    week_ago = datetime.utcnow() - timedelta(days=7)
+    week_ago = utcnow_naive() - timedelta(days=7)
     recent_articles_result = await session.execute(
         select(func.count())
         .select_from(Article)

@@ -6,7 +6,7 @@ triggering discovery tasks, and retrieving domain statistics.
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import and_, func, select
@@ -35,6 +35,7 @@ from app.schemas.domain import (
 )
 from app.services.keyword_suggester import suggest_keywords
 from app.tasks.discovery_tasks import discover_sources_task as trigger_discovery_task
+from app.utils.timeutils import utcnow_naive
 
 router = APIRouter(prefix="/domains", tags=["domains"])
 
@@ -375,7 +376,7 @@ async def trigger_domain_fetch(
     fetch_task = broker_delay(batch_fetch_task, domain_id=domain_id)
 
     # Step 2: Trigger full scoring workflow for this domain (today)
-    score_date = datetime.utcnow().strftime("%Y-%m-%d")
+    score_date = datetime.now(UTC).strftime("%Y-%m-%d")
     score_task = broker_delay(
         daily_scoring_workflow,
         domain_id=domain_id,
@@ -450,7 +451,7 @@ async def get_domain_stats(
     total_articles = total_articles_result.scalar() or 0
 
     # Get articles in last 24 hours
-    yesterday = datetime.utcnow() - timedelta(days=1)
+    yesterday = utcnow_naive() - timedelta(days=1)
     recent_articles_result = await session.execute(
         select(func.count())
         .select_from(Article)

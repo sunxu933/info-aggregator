@@ -19,7 +19,7 @@ RDAP (RFC 7480-7485) 是 IETF 推荐的 WHOIS 替代协议, 走 443, 跨平台�
 
 import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -27,6 +27,7 @@ from bs4 import BeautifulSoup
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.http_headers import browser_headers
+from app.core.ssrf import ssrf_guarded_client
 from app.models.source import Source
 from app.utils.logger import get_logger
 
@@ -106,7 +107,8 @@ class AuthorityEvaluator:
     async def _get_http_client(self) -> httpx.AsyncClient:
         """Get or create HTTP client."""
         if self._http_client is None:
-            self._http_client = httpx.AsyncClient(
+            # SSRF 守卫: 探测目标域名来自抓取内容, 请求前必须过黑名单
+            self._http_client = ssrf_guarded_client(
                 timeout=10.0,
                 follow_redirects=True,
                 headers=browser_headers(),
@@ -501,7 +503,12 @@ class AuthorityEvaluator:
         """
         # Check if recently updated (cache for 7 days)
         if not force and source.authority_confidence and source.updated_at:
-            days_since_update = (datetime.utcnow() - source.updated_at).days
+            # updated_at 是 timestamptz 列, asyncpg 读回 aware datetime;
+            # naive 值(测试桩/历史对象)按 UTC 归一, 避免 TypeError。
+            updated_at = source.updated_at
+            if updated_at.tzinfo is None:
+                updated_at = updated_at.replace(tzinfo=UTC)
+            days_since_update = (datetime.now(UTC) - updated_at).days
             if days_since_update < 7:
                 return source
 

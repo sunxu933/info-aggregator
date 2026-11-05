@@ -8,7 +8,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .base import LLMClient
@@ -216,7 +216,7 @@ class BatchScorer:
 
     def _daily_counter_key(self) -> str:
         """Return Redis key for today's LLM call counter (UTC)."""
-        return f"llm:calls:{datetime.utcnow().strftime('%Y-%m-%d')}"
+        return f"llm:calls:{datetime.now(UTC).strftime('%Y-%m-%d')}"
 
     async def _check_and_increment_daily(self, increment: int = 1) -> tuple[bool, int]:
         """

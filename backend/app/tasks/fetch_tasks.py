@@ -7,7 +7,6 @@ These tasks handle:
 - Scheduled fetching for all active sources
 """
 import asyncio
-import os
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -26,6 +25,7 @@ from app.services.content_fetcher.models import FetchStatus
 from app.services.content_fetcher.workers.web_worker import WebWorker
 from app.tasks.celery_app import celery_app
 from app.utils.logger import get_logger
+from app.utils.timeutils import utcnow_naive
 
 logger = get_logger(__name__)
 
@@ -141,7 +141,7 @@ def _finish_fetch_task_record(
 
 def _crawlable_filter():
     """Construct crawlable-source filter, supporting suspended retry on cooldown expiry."""
-    cooldown_cutoff = datetime.utcnow() - timedelta(
+    cooldown_cutoff = utcnow_naive() - timedelta(
         hours=Source.SUSPEND_COOLDOWN_HOURS
     )
     return or_(
@@ -217,7 +217,7 @@ async def _is_stale_fetch(source_id: int) -> bool:
 
 async def _reap_stale_fetch_tasks(db: AsyncSession) -> int:
     """把超时未推进的 pending/running 任务标记为 failed，返回回收条数。"""
-    cutoff = datetime.utcnow() - STALE_TASK_AFTER
+    cutoff = datetime.now(UTC) - STALE_TASK_AFTER
     rows = (
         await db.execute(
             select(FetchTask).where(
@@ -241,7 +241,7 @@ async def _reap_stale_fetch_tasks(db: AsyncSession) -> int:
 
 async def _open_task_source_ids(db: AsyncSession) -> set[int]:
     """仍在进行中（有效期内）的任务所占用的 source_id 集合。"""
-    cutoff = datetime.utcnow() - STALE_TASK_AFTER
+    cutoff = datetime.now(UTC) - STALE_TASK_AFTER
     ids = (
         await db.execute(
             select(FetchTask.source_id).where(
@@ -278,7 +278,8 @@ async def _mark_fetch_task_failed(db: AsyncSession, task_id: int, reason: str) -
 
 
 # 紧急回滚开关: 设 USE_LEGACY_FETCHER=true 可秒切回 task 内置 fallback 链路
-USE_LEGACY_FETCHER = os.getenv("USE_LEGACY_FETCHER", "false").lower() == "true"
+# (经 settings 读取, 从任意 CWD 启动都能拿到 .env 里的值)
+USE_LEGACY_FETCHER = settings.use_legacy_fetcher
 
 
 def _to_naive_utc(dt: datetime | None) -> datetime | None:
@@ -704,7 +705,7 @@ async def _legacy_fetch_source_async(source_id: int) -> dict[str, Any]:
             # Record success
             source.record_crawl_result(success=True)
             # Use naive datetime for TIMESTAMP WITHOUT TIME ZONE column
-            source.last_fetch_at = datetime.utcnow()
+            source.last_fetch_at = utcnow_naive()
 
             await db.commit()
             await db.refresh(source)
@@ -727,7 +728,7 @@ async def _legacy_fetch_source_async(source_id: int) -> dict[str, Any]:
             # Record failure
             source.record_crawl_result(success=False)
             # Use naive datetime to match database expectations
-            source.last_fetch_at = datetime.utcnow()
+            source.last_fetch_at = utcnow_naive()
 
             await db.commit()
 
@@ -794,7 +795,7 @@ async def _legacy_store_articles(
             excerpt=entry.get("excerpt") or entry.get("summary", "")[:1000] if entry.get("summary") else None,
             author=entry.get("author", ""),
             published_at=_to_naive_utc(entry.get("published")),
-            fetched_at=datetime.utcnow(),
+            fetched_at=utcnow_naive(),
             extra_metadata={
                 "entry_tags": entry.get("tags", []),
                 "language": entry.get("language"),
@@ -1056,7 +1057,7 @@ async def _schedule_fetch_async() -> dict[str, Any]:
     arithmetic is not portable across PostgreSQL / SQLite).
     """
     async with get_db_context() as db:
-        now = datetime.utcnow()
+        now = utcnow_naive()
         today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         one_hour_ago = now - timedelta(hours=1)
 
@@ -1425,7 +1426,7 @@ async def _cleanup_old_articles_async(days: int) -> dict[str, Any]:
 
     from sqlalchemy import delete
 
-    cutoff = datetime.utcnow() - timedelta(days=days)
+    cutoff = utcnow_naive() - timedelta(days=days)
 
     # An article is reclaimable once it reached a terminal state of its
     # pipeline:
@@ -1500,7 +1501,7 @@ async def _recent_fetch_async(hours: int) -> dict[str, Any]:
     """
     from datetime import timedelta
 
-    cutoff = datetime.utcnow() - timedelta(hours=hours)
+    cutoff = utcnow_naive() - timedelta(hours=hours)
 
     async with get_db_context() as db:
         # 已在队列/执行中的信源不再重复入队

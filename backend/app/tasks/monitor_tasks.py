@@ -14,7 +14,7 @@ P0 #11 (2026-06-30): 四维监控指标.
 
 import asyncio
 import contextlib
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from redis.asyncio import from_url
@@ -26,6 +26,7 @@ from app.models.article import Article
 from app.models.source import Source
 from app.tasks.celery_app import celery_app
 from app.utils.logger import get_logger
+from app.utils.timeutils import utcnow_naive
 
 logger = get_logger(__name__)
 
@@ -187,7 +188,7 @@ def check_llm_failure_rate() -> dict[str, Any]:
 
 async def _check_llm_failure_rate_async() -> dict[str, Any]:
     """Async implementation."""
-    cutoff = datetime.utcnow() - timedelta(hours=24)
+    cutoff = utcnow_naive() - timedelta(hours=24)
 
     async with get_db_context() as db:
         # Total processed articles in last 24h

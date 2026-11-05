@@ -133,6 +133,27 @@ class Settings(BaseSettings):
         default=True,
         description="Re-raise task exceptions to caller when in eager mode",
     )
+    # 进程角色标记: Celery worker 进程必须用 NullPool (每个任务独立事件循环,
+    # 共享连接池会把连接交给错误的 loop)。由启动器注入 CELERY_WORKER=1。
+    celery_worker: bool = Field(
+        default=False,
+        description="True when running inside a Celery worker process (NullPool)",
+    )
+    # P0-2 安全网: 事务内空闲超时 (毫秒), 由 asyncpg server_settings 下发。
+    db_idle_in_transaction_timeout_ms: int = Field(
+        default=1_800_000,
+        description=(
+            "idle_in_transaction_session_timeout for PostgreSQL (ms). "
+            "Sessions idle inside a transaction longer than this are "
+            "terminated - a safety net against transactions held across "
+            "network IO. 0 disables."
+        ),
+    )
+    # 紧急回滚开关: true 时 fetch 任务秒切回 task 内置 fallback 链路。
+    use_legacy_fetcher: bool = Field(
+        default=False,
+        description="Set true to fall back to the legacy in-task fetch chain",
+    )
     # Celery Beat Schedule
     # These three drive the beat crontab (app/tasks/celery_app.py reads them).
     # They used to be decorative: the beat schedule hardcoded the very same

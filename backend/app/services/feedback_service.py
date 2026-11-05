@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.article import Article
 from app.models.scoring_feedback import ScoringFeedback
 from app.models.user import User
+from app.utils.timeutils import utcnow_naive
 
 # Negative feedback (relevance_score <= 2) immediately hides the article from
 # Top20. Kept in sync with the router constant.
@@ -105,9 +106,8 @@ async def submit_feedback(
     article.human_relevance_score = relevance_score
     article.human_quality_score = quality_score
     article.human_feedback_notes = notes
-    from datetime import datetime
 
-    article.human_reviewed_at = datetime.utcnow()
+    article.human_reviewed_at = utcnow_naive()
 
     hidden = relevance_score <= NEGATIVE_FEEDBACK_THRESHOLD
     if hidden:

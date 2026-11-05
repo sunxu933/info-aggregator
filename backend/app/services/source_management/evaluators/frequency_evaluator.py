@@ -6,7 +6,7 @@ Evaluates the update frequency of a source based on:
 - Publishing regularity (consistency of updates)
 """
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.article import Article
 from app.models.source import Source
 from app.utils.logger import get_logger
+from app.utils.timeutils import utcnow_naive
 
 logger = get_logger(__name__)
 
@@ -86,13 +87,13 @@ class FrequencyEvaluator:
         Returns:
             Article count
         """
-        cutoff_date = datetime.utcnow() - timedelta(days=days)
+        cutoff_date = utcnow_naive() - timedelta(days=days)
 
         result = await self.session.execute(
             select(func.count(Article.id))
             .where(Article.source_id == source.id)
             .where(Article.published_at >= cutoff_date)
-            .where(Article.published_at <= datetime.utcnow())
+            .where(Article.published_at <= utcnow_naive())
         )
 
         return result.scalar() or 0
@@ -112,13 +113,13 @@ class FrequencyEvaluator:
             Regularity score between 0 and 0.3
         """
         # Get recent articles with publish dates
-        cutoff_date = datetime.utcnow() - timedelta(days=30)
+        cutoff_date = utcnow_naive() - timedelta(days=30)
 
         result = await self.session.execute(
             select(Article.published_at)
             .where(Article.source_id == source.id)
             .where(Article.published_at >= cutoff_date)
-            .where(Article.published_at <= datetime.utcnow())
+            .where(Article.published_at <= utcnow_naive())
             .order_by(Article.published_at.asc())
         )
 
@@ -170,7 +171,7 @@ class FrequencyEvaluator:
                 - is_daily: Whether source publishes daily
                 - is_weekly: Whether source has weekly pattern
         """
-        cutoff_date = datetime.utcnow() - timedelta(days=days)
+        cutoff_date = utcnow_naive() - timedelta(days=days)
 
         result = await self.session.execute(
             select(
@@ -331,7 +332,7 @@ class FrequencyEvaluator:
                 "staleness_ratio": None,
             }
 
-        days_since = (datetime.utcnow() - last_article).days
+        days_since = (utcnow_naive() - last_article).days
 
         # Get expected interval
         if source.update_frequency:

@@ -8,6 +8,7 @@ Provides administrative endpoints:
 - Configuration management
 """
 
+from datetime import UTC
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -24,6 +25,7 @@ from app.models.source import Source
 from app.tasks.discovery_tasks import discover_sources_task
 from app.tasks.fetch_tasks import batch_fetch_task, fetch_source_task
 from app.tasks.scoring_tasks import generate_top20_task, score_stage1_task
+from app.utils.timeutils import utcnow_naive
 
 # Aliases matching the names used in this router's endpoint bodies
 discover_sources_for_domain = discover_sources_task
@@ -261,7 +263,7 @@ async def get_system_health(
         select(func.count(FetchTask.id))
         .where(
             FetchTask.status == "failed",
-            FetchTask.created_at >= datetime.utcnow() - timedelta(hours=1)
+            FetchTask.created_at >= datetime.now(UTC) - timedelta(hours=1)
         )
     )
     recent_failed = recent_failed_result.scalar() or 0
@@ -405,7 +407,7 @@ async def trigger_scoring_task(
 
     from datetime import datetime
 
-    score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+    score_date = date or datetime.now(UTC).strftime("%Y-%m-%d")
 
     # Trigger scoring task
     task = broker_delay(score_domain_articles, domain_id, score_date, force)
@@ -465,7 +467,7 @@ async def trigger_top20_task(
 
     from datetime import datetime
 
-    score_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+    score_date = date or datetime.now(UTC).strftime("%Y-%m-%d")
 
     # Trigger Top20 task
     task = broker_delay(generate_daily_top20, domain_id, score_date)
@@ -493,7 +495,7 @@ async def get_tasks_summary(
     from datetime import datetime, timedelta
 
     # Recent tasks (last 24 hours)
-    cutoff = datetime.utcnow() - timedelta(hours=24)
+    cutoff = datetime.now(UTC) - timedelta(hours=24)
 
     total_recent_result = await db.execute(
         select(func.count(FetchTask.id))
@@ -609,9 +611,9 @@ async def reset_stuck_tasks(
     Returns:
         Reset operation result
     """
-    from datetime import datetime, timedelta
+    from datetime import timedelta
 
-    cutoff = datetime.utcnow() - timedelta(hours=hours)
+    cutoff = utcnow_naive() - timedelta(hours=hours)
 
     result = await db.execute(
         select(FetchTask)

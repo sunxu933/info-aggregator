@@ -6,7 +6,6 @@ Coordinates content fetching from multiple source types using specialized worker
 
 import asyncio
 import time
-from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -16,6 +15,7 @@ from app.core.ssrf import validate_outbound_url
 from app.models.domain import Domain
 from app.models.source import Source
 from app.utils.logger import get_logger
+from app.utils.timeutils import utcnow_naive
 
 from .deduplicator import CrossSourceDeduplicator
 from .models import ArticleData, FetchResult, FetchStatus
@@ -399,5 +399,5 @@ class ContentFetcher:
         return {
             "domain_id": domain_id,
             "active_source_count": active_source_count,
-            "last_fetch_at": datetime.utcnow().isoformat(),
+            "last_fetch_at": utcnow_naive().isoformat(),
         }

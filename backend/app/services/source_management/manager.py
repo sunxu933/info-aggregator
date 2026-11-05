@@ -4,7 +4,7 @@ Source manager for CRUD operations on information sources.
 Provides high-level operations for managing sources throughout their lifecycle.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select, update
@@ -119,7 +119,7 @@ class SourceManager:
             else:
                 self._logger.warning(f"Invalid field for Source: {field}")
 
-        source.updated_at = datetime.utcnow()
+        source.updated_at = datetime.now(UTC)
 
         if changes:
             self._logger.info(f"Updated source {source_id}: {changes}")
@@ -140,7 +140,7 @@ class SourceManager:
         result = await self.session.execute(
             update(Source)
             .where(Source.id == source_id)
-            .values(is_active=False, status="inactive", updated_at=datetime.utcnow())
+            .values(is_active=False, status="inactive", updated_at=datetime.now(UTC))
         )
 
         success = result.rowcount > 0
@@ -220,7 +220,7 @@ class SourceManager:
         result = await self.session.execute(
             update(Source)
             .where(Source.id.in_(source_ids))
-            .values(status=status, updated_at=datetime.utcnow())
+            .values(status=status, updated_at=datetime.now(UTC))
         )
 
         count = result.rowcount

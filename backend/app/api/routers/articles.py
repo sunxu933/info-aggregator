@@ -29,6 +29,7 @@ from app.schemas.article import (
     Top20Item,
     Top20Response,
 )
+from app.utils.timeutils import utcnow_naive
 
 from ._display import (
     display_excerpt,
@@ -304,7 +305,7 @@ async def get_global_top20(
         score_date=score_date or date.today(),
         items=items,
         total_articles=total_articles,
-        generated_at=datetime.utcnow(),
+        generated_at=utcnow_naive(),
     )
 
 
@@ -406,7 +407,7 @@ async def get_top20(
         score_date=score_date or date.today(),
         items=items,
         total_articles=total_articles,
-        generated_at=datetime.utcnow(),
+        generated_at=utcnow_naive(),
     )
 
 

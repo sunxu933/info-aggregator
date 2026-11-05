@@ -4,7 +4,6 @@ Database base class and session management.
 Provides async database session using SQLAlchemy 2.0 patterns.
 """
 
-import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -21,16 +20,29 @@ from app.core.config import settings
 # Celery workers run each task in its own ``asyncio.run`` loop; a shared
 # connection pool would hand connections to the wrong loop and explode at
 # teardown. Use NullPool there (connection per task, closed in-loop).
-_celery_worker = os.getenv("CELERY_WORKER") == "1"
 _engine_kwargs = {
     "echo": settings.database_echo,
-    "pool_pre_ping": not _celery_worker,
+    "pool_pre_ping": not settings.celery_worker,
 }
-if _celery_worker:
+if settings.celery_worker:
     _engine_kwargs["poolclass"] = NullPool
 else:
     _engine_kwargs["pool_size"] = 10
     _engine_kwargs["max_overflow"] = 20
+
+if settings.database_url.startswith("postgresql"):
+    # P0-2 安全网: 会话在事务内空闲超过阈值即被 PG 切断, 防止任何代码
+    # 路径把事务挂在网络 IO 上无限期持有锁 (曾实测 73 分钟 idle in
+    # transaction, 阻塞 DDL 迁移与僵尸回收)。默认 30 分钟 —— 正常任务
+    # (含 stage2 的 LLM 批量调用) 远低于此, 多小时级的挂起才会被斩。
+    _engine_kwargs["connect_args"] = {
+        "server_settings": {
+            "idle_in_transaction_session_timeout": str(
+                settings.db_idle_in_transaction_timeout_ms
+            ),
+        }
+    }
+
 engine = create_async_engine(settings.database_url, **_engine_kwargs)
 
 # Create async session maker
