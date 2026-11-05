@@ -3,7 +3,8 @@ Authentication router: register, login, me.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
@@ -33,21 +34,37 @@ async def register(
     Anyone may register (open registration). Username and email must be unique.
     The first registered user is promoted to ``admin`` role automatically.
     """
-    # Check username uniqueness
-    existing = await session.execute(
-        select(User).where(
-            (User.username == payload.username) | (User.email == payload.email)
+    # Check username / email uniqueness in two separate single-column queries.
+    # 曾经的实现是 OR 查询 + scalar_one_or_none(): 当 username 命中用户 A、
+    # email 命中用户 B(两行)时抛 MultipleResultsFound -> 500。拆成两条查询
+    # 既修复 500, 也能给调用方一个明确的冲突字段。
+    username_taken = (
+        await session.execute(
+            select(User.id).where(User.username == payload.username)
         )
-    )
-    if existing.scalar_one_or_none() is not None:
+    ).first() is not None
+    email_taken = (
+        await session.execute(
+            select(User.id).where(User.email == payload.email)
+        )
+    ).first() is not None
+    if username_taken or email_taken:
+        if username_taken and email_taken:
+            detail = "Username and email already registered."
+        elif username_taken:
+            detail = "Username already registered."
+        else:
+            detail = "Email already registered."
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Username or email already registered.",
+            detail=detail,
         )
 
     # First user becomes admin; subsequent users get the default "user" role
-    user_count_result = await session.execute(select(User))
-    is_first = user_count_result.all() == []
+    user_count = (
+        await session.execute(select(func.count(User.id)))
+    ).scalar_one()
+    is_first = user_count == 0
 
     user = User(
         username=payload.username,
@@ -56,7 +73,15 @@ async def register(
         role="admin" if is_first else "user",
     )
     session.add(user)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # 并发注册踩唯一约束: 预检查询与插入之间可能有别人抢先。
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Username or email already registered.",
+        ) from exc
     await session.refresh(user)
     return user
 
@@ -71,12 +96,19 @@ async def login(
     """
     Authenticate with username (or email) + password and receive a JWT.
     """
-    result = await session.execute(
-        select(User).where(
-            (User.username == payload.username) | (User.email == payload.username)
+    # 先按 username 精确命中, 再退到 email —— 两条单列唯一查询不会出现
+    # 多行, 避免 OR + scalar_one_or_none() 在双行命中时抛 MultipleResultsFound。
+    user = (
+        await session.execute(
+            select(User).where(User.username == payload.username)
         )
-    )
-    user = result.scalar_one_or_none()
+    ).scalar_one_or_none()
+    if user is None:
+        user = (
+            await session.execute(
+                select(User).where(User.email == payload.username)
+            )
+        ).scalar_one_or_none()
 
     if user is None or not verify_password(payload.password, user.password_hash):
         raise HTTPException(
