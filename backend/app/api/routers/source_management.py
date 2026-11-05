@@ -21,6 +21,7 @@ from app.core.task_broker import broker_delay
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.source import Source
+from app.utils.timeutils import utcnow_naive
 
 router = APIRouter(prefix="/sources/manage", tags=["source-management"], dependencies=[require_api_key])
 
@@ -179,7 +180,7 @@ async def health_check(
     Returns:
         Health status report
     """
-    from datetime import datetime, timedelta
+    from datetime import timedelta
 
     # Get all active sources
     query = select(Source).order_by(Source.last_fetch_at.asc())
@@ -187,7 +188,7 @@ async def health_check(
     sources = result.scalars().all()
 
     health_reports = []
-    now = datetime.utcnow()
+    now = utcnow_naive()
 
     for source in sources:
         # Determine health status
@@ -216,7 +217,7 @@ async def health_check(
             select(func.count(Article.id))
             .where(
                 Article.source_id == source.id,
-                Article.published_at >= datetime.utcnow() - timedelta(days=30)
+                Article.published_at >= utcnow_naive() - timedelta(days=30)
             )
         )
         recent_articles = recent_result.scalar() or 0
@@ -321,9 +322,9 @@ async def list_inactive_sources(
     Returns:
         List of inactive sources
     """
-    from datetime import datetime, timedelta
+    from datetime import timedelta
 
-    threshold_date = datetime.utcnow() - timedelta(days=days_threshold)
+    threshold_date = utcnow_naive() - timedelta(days=days_threshold)
 
     result = await db.execute(
         select(Source)
@@ -349,7 +350,7 @@ async def list_inactive_sources(
                 "url": s.url,
                 "last_fetch_at": s.last_fetch_at.isoformat() if s.last_fetch_at else None,
                 "days_inactive": (
-                    (datetime.utcnow() - s.last_fetch_at).days
+                    (utcnow_naive() - s.last_fetch_at).days
                     if s.last_fetch_at
                     else None
                 ),
@@ -377,9 +378,9 @@ async def cleanup_inactive_sources(
     Returns:
         Cleanup report
     """
-    from datetime import datetime, timedelta
+    from datetime import timedelta
 
-    threshold_date = datetime.utcnow() - timedelta(days=days_threshold)
+    threshold_date = utcnow_naive() - timedelta(days=days_threshold)
 
     result = await db.execute(
         select(Source)
