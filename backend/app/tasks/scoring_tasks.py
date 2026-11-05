@@ -1079,9 +1079,23 @@ async def _score_stage2_async(
             # 更新文章分数
             scored_count = 0
             parse_failed_count = 0
+            error_count = 0
             for article, score_result in zip(candidates, scores, strict=False):
                 if score_result.get("error"):
-                    logger.warning(f"LLM scoring failed for article {article.id}: {score_result.get('reasoning', 'Unknown error')}")
+                    # 降级项(LLM 调用失败 / 日配额耗尽)不能静默丢弃。
+                    #
+                    # 以前这里是裸 continue: 文章既不写分、也不改
+                    # processing_status、也不留 error_message —— 从监控看
+                    # 就是「stage2 跑了但 0 篇 scored」,完全看不出是配额
+                    # 耗尽(实测 2026-11-05: 日配额 200 用满后,64 篇文章
+                    # 全部降级为带 error 的默认分,又被这一行全部跳过)。
+                    # 现在留下原因 + 计数,运维能直接看到被跳过的量与原因。
+                    reason = score_result.get("reasoning") or "Unknown error"
+                    error_count += 1
+                    article.error_message = f"LLM scoring skipped: {reason}"[:500]
+                    logger.warning(
+                        f"LLM scoring skipped for article {article.id}: {reason}"
+                    )
                     continue
                 if score_result.get("parse_failed"):
                     # The response arrived but was not recognisable JSON: the
@@ -1124,6 +1138,8 @@ async def _score_stage2_async(
                 f"Stage 2 LLM scoring completed: {scored_count} articles scored"
                 + (f" ({parse_failed_count} unparsable responses scored with defaults)"
                    if parse_failed_count else "")
+                + (f" ({error_count} skipped: LLM error / daily quota exhausted)"
+                   if error_count else "")
             )
 
             return {
@@ -1135,6 +1151,7 @@ async def _score_stage2_async(
                 "articles_scored": scored_count,
                 "candidate_count": len(candidates),
                 "parse_failed": parse_failed_count,
+                "skipped": error_count,
             }
 
         except Exception as e:

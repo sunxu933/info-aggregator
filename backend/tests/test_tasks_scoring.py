@@ -101,6 +101,68 @@ async def sample_articles(db_session: AsyncSession, sample_domain: Domain) -> li
 
 
 @pytest.mark.unit
+class TestStage2DegradedResultsAreVisible:
+    """阶段二的降级项必须留痕, 不能静默丢弃。
+
+    背景(2026-11-05): 日配额(默认 200 篇/天)用满后, BatchScorer 把候选
+    全部降级成 ``_default_score`` —— 那个 dict 带 ``error: True``。而写回
+    循环原来是裸 ``continue``: 文章既不写分、也不改 processing_status、
+    也不留 error_message。从监控看就是「stage2 跑了但 0 篇 scored」,
+    完全看不出是配额耗尽(实测域 9 的 64 篇新文章就是这样消失的)。
+
+    这里锁住两件事:
+    1. 降级项写入 ``error_message``(含原因);
+    2. 返回值里给出 ``skipped`` 计数, 运维能直接看到被跳过的量。
+    """
+
+    async def test_degraded_scores_are_recorded_and_counted(
+        self,
+        db_session: AsyncSession,
+        sample_domain: Domain,
+        sample_articles: list[Article],
+    ) -> None:
+        """降级项: 不写分, 但要留 error_message 并计数。"""
+        await db_session.flush()
+
+        with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)):
+            await _score_stage1_async(domain_id=sample_domain.id, date=None)
+
+        with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)), \
+             patch("app.tasks.scoring_tasks.create_llm_client") as mock_create_client, \
+             patch("app.tasks.scoring_tasks.BatchScorer") as mock_batch_scorer_cls:
+            mock_scorer = AsyncMock()
+            mock_scorer.batch_score = AsyncMock(return_value=[
+                {"error": True, "reasoning": "评分失败，使用默认值"},
+                {"error": True, "reasoning": "评分失败，使用默认值"},
+                {"depth_score": 0.8, "uniqueness_score": 0.7, "relevance_score": 0.9},
+            ] + [
+                {"depth_score": 0.7, "uniqueness_score": 0.6, "relevance_score": 0.8}
+                for _ in range(7)
+            ])
+            mock_batch_scorer_cls.return_value = mock_scorer
+            mock_create_client.return_value = AsyncMock()
+
+            result = await _score_stage2_async(
+                domain_id=sample_domain.id, date=None, candidate_count=3
+            )
+
+        assert result["success"] is True
+        # 两个降级项被计数, 一个正常项被评分
+        assert result["skipped"] == 2
+        assert result["articles_scored"] >= 1
+
+        # 降级文章必须留下原因
+        degraded = [
+            a for a in sample_articles
+            if a.error_message and "LLM scoring skipped" in a.error_message
+        ]
+        assert len(degraded) == 2
+        assert "评分失败" in degraded[0].error_message
+        # 降级项不写分数
+        assert all(a.p2_raw_score is None for a in degraded)
+
+
+@pytest.mark.unit
 class TestStage1ScoringTask:
     """Test Stage 1 heuristic scoring task."""
 

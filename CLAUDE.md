@@ -1033,6 +1033,69 @@ frequency 用 `update_frequency=100000.0` 让 exp(-h/72) 下溢到 ~0)。
 同一类垃圾。**不恢复**;域 9 若要重启,应走修复后的评估器做全新发现,
 不是解冻旧池。
 
+### 域 9 重启:种子+搜索全新发现(2026-11-05 落地)
+
+用修复后的评估器重启 AI企业应用域,全程三个卡点,每一个都是**机制
+缺陷**而不是选源失误:
+
+**1. 域 9 的关键词表没有通用主题词 → 品牌型信源被系统性误杀。**
+相关性只看「候选名+描述+URL」对域关键词表的命中(`domain_relevance.
+py`,命中任一关键词即 >0.3 门槛)。域 9 原表 8 个词全是长组合词
+(AI落地 / AI Enterprise / 企业AI应用……),而域 1/12/13 都带通用锚点
+(AI / 人工智能 / 机器学习 / BIM / 物联网)。于是机器之心、36氪、InfoQ
+这类**品牌型媒体**一个都匹配不上 → relevance 0.000 → off-topic 拒绝
+(实测 12 条候选被拒 9 条)。修法:补 14 个通用词(AI/人工智能/大模型/
+LLM/生成式AI/机器学习/智能体/AI应用/AI产品/数字化转型/企业数字化/
+Enterprise AI/AI Adoption/AI Transformation),8 → 22。
+**通则:一个域的关键词表若全是组合词,必然误杀品牌型信源。**
+
+**2. 候选期的 quality_estimate 对 RSS 源系统性偏低 → 0.55 提升门槛
+几乎不可能达到。** 该分是 authority/originality/impact 三维混合,
+数据来自**页面 metadata**(作者/分类/描述),而 RSS feed 没有这些字段
+→ 域 9 候选池 1562 条已评估的平均只有 0.469,达 0.55 的仅 90 条
+(5.8%);全库带 rss_url 的候选平均 0.487、达标 15%。头部媒体
+(机器之心 0.46 / 量子位 0.49 / InfoQ 0.545 / Azure 0.52)全卡在线下。
+**结论:候选期质量分是"可达且有 metadata"的代理指标,不能当真分用。**
+本次因此走**人工种子建源**路线(沿用 `_seed_policy_domain.py` 先例),
+跳过盲审门槛,改由**修复后的四维评估器(真实数据)**打分,再由抓取
+调度自己的 0.3 门槛决定谁真被抓。
+
+**3. `httpx` 缺 brotli → 所有用 br 压缩的现代站点抓不到。**
+venturebeat 的 feed 返回 `Content-Encoding: br`,环境里没装 brotli →
+httpx 静默返回**未解压的字节** → 解析器报 "not well-formed" /
+"missing feed info",看起来像源坏了。修法:requirements 里
+`httpx>=0.25.0` → `httpx[brotli]>=0.25.0`。
+**注意:httpx 在 import 时检测解码器 —— 装完必须重启 worker 才生效。**
+
+**另外两个坑**:
+- **复活历史源要重置 `consecutive_failures`**:`is_healthy()` 门槛是
+  `consecutive_failures < SUSPEND_FAILURE_THRESHOLD`,36氪 #2018 带旧
+  streak=5,复活后被静默跳过("Source is not healthy")。
+- **建源必须挂 user_id**:`sources.user_id IS NULL` 的源对所有用户
+  不可见(文章接口按 sources.user_id 过滤),从域继承 `domain.user_id`。
+
+**结果**:域 9 live 源 0 → 5(36氪/量子位/InfoQ 中国/VentureBeat AI/
+Azure Blog),首轮抓取产出 **73 篇文章**,885 篇带 published_at(频率
+估计从此有真实输入)。淘汰:FDE中国社区(feed 是工具目录,55 条标题
+是 "Tool-Audit"/"SOW-Template" 这类模板名)、机器之心(/rss 改版成
+HTML、SPA 渲染不出列表、v4 API 404)、Google Cloud Blog(本机网络
+到 cloud.google.com ConnectTimeout)。
+
+**收尾又踩到第四条:LLM 日配额耗尽会静默吞掉整批文章。**
+`scoring_daily_limit` 默认 200 篇/天,按**文章数**计费(不是按请求
+数)。配额满时 BatchScorer 把候选全降级成 `_default_score`,而那个
+dict 带 `error: True`;stage2 写回循环原来是裸 `continue` → 文章既不
+写分、也不改 processing_status、也不留 error_message。从监控看就是
+「stage2 跑了但 0 篇 scored」,完全看不出是配额问题(实测域 9 的 64
+篇新文章就是这样消失的)。**修法**:降级项写入 `error_message`
+("LLM scoring skipped: …"),返回值加 `skipped` 计数,日志也带上被
+跳过的量与原因。`tests/test_tasks_scoring.py::
+TestStage2DegradedResultsAreVisible` 锁住这条约定。
+
+**通则:整条流水线的每个"跳过"分支都必须留下痕迹。** 抓取失败留下
+error_message(见 2026-11-04 那条)、评分降级留下 error_message ——
+否则系统只会表现为"任务成功但结果为 0",排查时完全看不出是被谁拦下的。
+
 ---
 
 ## 当前状态(2026-10-27 全量审计 + 修复后)

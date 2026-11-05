@@ -22,7 +22,12 @@ feedparser>=6.0.0
 trafilatura>=1.6.0
 playwright>=1.40.0
 scrapy>=2.11.0
-httpx>=0.25.0
+# brotli extra is REQUIRED, not optional: many modern sites serve
+# Content-Encoding: br. Without the brotli package httpx silently returns
+# the compressed bytes, and the feed parser then reports
+# "not well-formed" / "missing feed info" for a perfectly valid feed
+# (observed 2026-11-05 on venturebeat.com/category/ai/feed).
+httpx[brotli]>=0.25.0
 beautifulsoup4>=4.12.0
 scikit-learn>=1.3.0
 
