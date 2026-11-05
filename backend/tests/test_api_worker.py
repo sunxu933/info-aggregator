@@ -26,12 +26,14 @@ def _make_source(
     metadata: dict | None = None,
 ) -> MagicMock:
     """Create a mock Source object."""
-    source = MagicMock(spec=["id", "url", "source_type", "domain_id", "metadata"])
+    # 生产代码从 discovery_metadata 读 api_config (source.metadata 是
+    # SQLAlchemy 类级 MetaData, 历史 bug), 因此 mock 该字段。
+    source = MagicMock(spec=["id", "url", "source_type", "domain_id", "discovery_metadata"])
     source.id = source_id
     source.url = url
     source.source_type = source_type
     source.domain_id = domain_id
-    source.metadata = metadata or {}
+    source.discovery_metadata = metadata or {}
     return source
 
 

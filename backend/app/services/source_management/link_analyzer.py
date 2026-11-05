@@ -423,10 +423,13 @@ class LinkAnalyzer:
                 source = result.scalar_one_or_none()
 
                 if source:
-                    # Update metadata with network metrics
-                    metadata = source.metadata or {}
-                    metadata["pagerank"] = score
-                    source.metadata = metadata
+                    # Update metadata with network metrics.
+                    # 历史 bug: 读写的是 source.metadata —— SQLAlchemy 声明式的
+                    # 类级 MetaData 对象, 不支持赋值/取值, 每个源都会 TypeError
+                    # 被吞成 errors+1, PageRank 从来没写进去过。正确载体是
+                    # discovery_metadata(JSON 列); 整体重新赋值以便变更被追踪。
+                    base_meta = getattr(source, "discovery_metadata", None) or {}
+                    source.discovery_metadata = {**base_meta, "pagerank": score}
                     updated += 1
 
             except Exception as e:

@@ -4,6 +4,7 @@ Title-based deduplication using string similarity.
 Uses Levenshtein distance and cosine similarity for title comparison.
 """
 
+import asyncio
 
 import numpy as np
 
@@ -120,15 +121,29 @@ class TitleDeduplicator:
         Returns:
             List of (article, duplicate) tuples
         """
-        duplicates = []
+        # N7 (2026-11-06): O(N²) 的全对比较 + 每对重新 fit TfidfVectorizer +
+        # O(len²) 纯 Python Levenshtein 曾把事件循环卡住分钟级。改为:
+        #   1) 整段计算放线程池 (不阻塞事件循环);
+        #   2) 归一化标题一次性算好, TF-IDF 矩阵一次 fit 得到全对 cosine;
+        #   3) cosine 上界不足以达到阈值的对直接跳过 Levenshtein DP。
+        # 重复判定 (>= threshold) 与旧逐对实现一致; cosine 分值因语料级
+        # idf 与旧的两两拟合略有差异, 但只影响阈值边缘的极少数对。
+        return await asyncio.to_thread(self._find_duplicates_sync, articles)
+
+    def _find_duplicates_sync(
+        self,
+        articles: list[ArticleData],
+    ) -> list[tuple[ArticleData, ArticleData]]:
+        """Blocking implementation of :meth:`find_duplicates` (runs in a thread)."""
+        duplicates: list[tuple[ArticleData, ArticleData]] = []
+        norms = [self._normalize_title(a.title) for a in articles]
+        sim = self._pairwise_combined_matrix(norms)
+
         seen_titles: dict[str, ArticleData] = {}
-
-        for article in articles:
-            # Check against seen titles
-            for seen_title, seen_article in seen_titles.items():
-                is_duplicate = self.check_title_similarity(article.title, seen_title)
-
-                if is_duplicate:
+        for i, article in enumerate(articles):
+            # Check against seen titles (与旧实现一致: 按插入顺序, 命中即止)
+            for j, (seen_title, seen_article) in enumerate(seen_titles.items()):
+                if sim[i, j] >= self.threshold:
                     duplicates.append((article, seen_article))
                     break
 
@@ -236,6 +251,65 @@ class TitleDeduplicator:
 
         return previous_row[-1]
 
+    def _pairwise_combined_matrix(self, norms: list[str]) -> np.ndarray:
+        """全对组合相似度矩阵 (lev+cosine 加权, 判定口径与 calculate_similarity 一致)。
+
+        cosine 一次 fit 全语料; 对「即使 Levenshtein=1.0 也达不到阈值」的对
+        直接跳过 O(len²) 的 DP —— 实测不相关标题的 cosine 接近 0, 绝大多数
+        对都会被剪掉。
+        """
+        n = len(norms)
+        sim = np.zeros((n, n))
+        if n < 2:
+            return sim
+        cos = self._batch_cosine_matrix(norms)
+        threshold = self.threshold
+        for i in range(n):
+            t1 = norms[i]
+            if not t1:
+                continue
+            for j in range(i + 1, n):
+                t2 = norms[j]
+                if not t2:
+                    continue
+                if t1 == t2:
+                    combined = 1.0
+                else:
+                    # 与 calculate_similarity 相同的加权: 短标题偏重 Levenshtein
+                    if len(t1) < 30 or len(t2) < 30:
+                        w_lev, w_cos = 0.7, 0.3
+                    else:
+                        w_lev, w_cos = 0.5, 0.5
+                    c = float(cos[i, j])
+                    # 上界剪枝: combined 最大值 w_lev*1.0 + w_cos*c 仍 < 阈值
+                    if w_lev + w_cos * c < threshold:
+                        continue
+                    combined = w_lev * self._levenshtein_ratio(t1, t2) + w_cos * c
+                sim[i, j] = combined
+                sim[j, i] = combined
+        return sim
+
+    def _batch_cosine_matrix(self, norms: list[str]) -> np.ndarray:
+        """一次 fit 的全对 TF-IDF cosine 矩阵。"""
+        try:
+            vectorizer = TfidfVectorizer(
+                analyzer="char_wb",
+                ngram_range=(2, 3),
+                min_df=1,
+            )
+            matrix = vectorizer.fit_transform(norms)
+            return np.nan_to_num(cosine_similarity(matrix))
+        except Exception as e:
+            self._logger.warning(f"TF-IDF similarity calculation failed: {e}")
+            # Fallback to simple word overlap
+            n = len(norms)
+            m = np.zeros((n, n))
+            for i in range(n):
+                for j in range(i + 1, n):
+                    v = self._simple_overlap(norms[i], norms[j])
+                    m[i, j] = m[j, i] = v
+            return m
+
     def _cosine_similarity(
         self,
         titles1: list[str],
@@ -315,18 +389,17 @@ class TitleDeduplicator:
         if len(articles) < 2:
             return []
 
-        # Build similarity matrix
-        n = len(articles)
-        similarity_matrix = np.zeros((n, n))
+        # N7: 与 _find_duplicates_sync 同款优化 —— 线程池 + 批量 TF-IDF + 剪枝
+        norms = [self._normalize_title(a.title) for a in articles]
+        return await asyncio.to_thread(self._find_duplicate_groups_sync, norms, articles)
 
-        for i in range(n):
-            for j in range(i + 1, n):
-                sim = self.calculate_similarity(
-                    articles[i].title,
-                    articles[j].title,
-                )
-                similarity_matrix[i, j] = sim
-                similarity_matrix[j, i] = sim
+    def _find_duplicate_groups_sync(
+        self,
+        norms: list[str],
+        articles: list[ArticleData],
+    ) -> list[list[ArticleData]]:
+        """Blocking implementation of :meth:`find_duplicate_groups` (thread)."""
+        similarity_matrix = self._pairwise_combined_matrix(norms)
 
         # Find connected components above threshold
         groups = self._find_connected_components(

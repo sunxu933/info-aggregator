@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 
 from app.core.http_headers import browser_headers
-from app.core.ssrf import validate_outbound_url
+from app.core.ssrf import ssrf_guarded_client, validate_outbound_url
 from app.models.source import Source
 from app.utils.logger import get_logger
 
@@ -72,7 +72,8 @@ class APIWorker:
     async def _get_client(self) -> httpx.AsyncClient:
         """Get or create HTTP client."""
         if self._client is None:
-            self._client = httpx.AsyncClient(
+            # SSRF 守卫: API 端点来自信源配置, 跳发链逐跳校验
+            self._client = ssrf_guarded_client(
                 timeout=self.DEFAULT_TIMEOUT,
                 headers=browser_headers({"User-Agent": self.DEFAULT_USER_AGENT}),
                 follow_redirects=True,
@@ -103,8 +104,12 @@ class APIWorker:
             # SSRF guard: API endpoints must resolve publicly.
             await validate_outbound_url(source.url)
 
-            # Get API configuration from metadata
-            api_config = source.metadata.get("api_config", {})
+            # Get API configuration from metadata.
+            # 历史 bug: 这里读的是 source.metadata —— 那是 SQLAlchemy 声明式
+            # 类级 MetaData 对象, 没有 .get(), 一调用就 AttributeError, 又被
+            # 外层 except 吞成 "0 篇文章"。API 类信源因此全军覆没。
+            # 与 web_worker._use_playwright 的修复同款: 读 discovery_metadata。
+            api_config = (getattr(source, "discovery_metadata", None) or {}).get("api_config", {})
 
             # Determine API type
             api_type = api_config.get("type", "generic")
@@ -250,8 +255,8 @@ class APIWorker:
             self.RESPONSE_STRUCTURES["generic"],
         )
 
-        # Or use custom mappings from source metadata
-        api_config = source.metadata.get("api_config", {})
+        # Or use custom mappings from source metadata (见 fetch 上方的历史 bug 注释)
+        api_config = (getattr(source, "discovery_metadata", None) or {}).get("api_config", {})
         title_field = api_config.get("title_field", structure["title_field"])
         url_field = api_config.get("url_field", structure["url_field"])
         published_field = api_config.get(

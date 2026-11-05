@@ -4,6 +4,7 @@ Content Validator for source discovery.
 Validates that discovered sources contain appropriate content
 for the information aggregation system.
 """
+import asyncio
 import logging
 import re
 from dataclasses import dataclass, field
@@ -12,7 +13,7 @@ from urllib.parse import urljoin
 
 import httpx
 
-from app.core.ssrf import validate_outbound_url
+from app.core.ssrf import validate_outbound_url_sync
 
 logger = logging.getLogger(__name__)
 
@@ -137,27 +138,42 @@ class ContentValidator:
         Returns:
             ContentValidationResult with validation details
         """
+        # N7 (2026-11-06): 同步 httpx.Client 的整段请求链丢进线程池 —— 此前
+        # 直接在事件循环里跑, 单请求 15s×多跳会卡停同进程所有 async 任务
+        # (与 url_validator 的 to_thread 模式一致)。
+        return await asyncio.to_thread(self._validate_url_sync, url)
+
+    def _validate_url_sync(self, url: str) -> ContentValidationResult:
+        """Blocking implementation of :meth:`validate_url` (runs in a thread)."""
         errors: list[str] = []
         warnings: list[str] = []
         metadata: dict[str, Any] = {}
 
         try:
             # SSRF guard: validate every redirect hop (max 5).
+            # 探测请求本身就会拿到最终页 —— 非 3xx 响应直接复用, 不再整体
+            # 重抓一遍 (曾对每个候选 URL 双倍流量与延迟)。
             current_url = url
+            response = None
             for _ in range(5):
-                await validate_outbound_url(current_url)
-                probe = self._client.get(current_url)
-                if probe.status_code in (301, 302, 303, 307, 308):
-                    location = probe.headers.get("location")
+                validate_outbound_url_sync(current_url)
+                resp = self._client.get(current_url)
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("location")
+                    response = None
                     if not location:
-                        current_url = str(probe.url)
+                        current_url = str(resp.url)
                         break
                     current_url = urljoin(current_url, location)
                     continue
-                current_url = str(probe.url)
+                response = resp
+                current_url = str(resp.url)
                 break
 
-            response = self._client.get(current_url)
+            if response is None:
+                # 重定向跳数耗尽或 3xx 无 location: 兜底重取一次
+                validate_outbound_url_sync(current_url)
+                response = self._client.get(current_url)
             response.raise_for_status()
 
             content = response.text

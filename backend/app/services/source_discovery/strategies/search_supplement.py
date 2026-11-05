@@ -27,6 +27,7 @@ Keyless engines are chosen because:
 - Chinese search results are ideal for the 房产科技 PropTech domain
 """
 
+import asyncio
 import base64
 import logging
 import re
@@ -446,10 +447,14 @@ class SearchSupplementStrategy:
                 logger.warning("Rate limit reached for search API")
                 break
 
-            # Run web search (sync wrapped — quick HTML scrape)
+            # Run web search (sync chain — quick HTML scrape)
+            # N7: 用 to_thread 把同步 requests 链丢进线程池。单个查询最多可
+            # 阻塞 30s×多后端 + 每结果一次重定向解析 —— 直接在事件循环里跑
+            # 会把同进程所有 async 任务 (DB、其他抓取) 全部卡停。
             try:
                 remaining = (limit - len(discoveries)) if limit else self._results_per_query
-                results = self._search_web(
+                results = await asyncio.to_thread(
+                    self._search_web,
                     query=query,
                     num_results=remaining,
                 )

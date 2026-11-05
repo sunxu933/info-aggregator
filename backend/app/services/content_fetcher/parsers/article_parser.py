@@ -4,6 +4,7 @@ Article parser for extracting content from HTML.
 Uses trafilatura for main content extraction with fallback strategies.
 """
 
+import asyncio
 import hashlib
 import re
 from datetime import UTC, datetime
@@ -79,6 +80,13 @@ class ArticleParser:
             self._logger.warning(f"No HTML provided for {url}")
             return None
 
+        # N7 (2026-11-06): trafilatura 抽取 + 多次 BeautifulSoup 解析是纯 CPU
+        # 密集操作 (单篇几十到几百毫秒), 全部丢进线程池 —— 此前在事件循环里
+        # 同步执行, web_worker 并发抓 100 篇时整条事件循环被长时间占满。
+        return await asyncio.to_thread(self._parse_sync, url, html)
+
+    def _parse_sync(self, url: str, html: str) -> ArticleData | None:
+        """Blocking implementation of :meth:`parse` (runs in a thread)."""
         try:
             # Extract main content
             content = trafilatura.extract(

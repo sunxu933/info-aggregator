@@ -46,7 +46,9 @@ def _make_source_mock(
     source.name = name
     source.url = url
     source.quality_score = quality_score
-    source.metadata = metadata if metadata is not None else {}
+    # 生产代码把 PageRank 写进 discovery_metadata (source.metadata 是
+    # SQLAlchemy 类级 MetaData, 历史 bug), 因此 mock 该字段。
+    source.discovery_metadata = metadata if metadata is not None else {}
     return source
 
 
@@ -1396,10 +1398,10 @@ class TestUpdateAllPageRankScores:
 
         assert result["updated"] == 3
         assert result["errors"] == 0
-        # Verify metadata was updated with pagerank
-        assert "pagerank" in mock_s1.metadata
-        assert "pagerank" in mock_s2.metadata
-        assert "pagerank" in mock_s3.metadata
+        # Verify metadata was updated with pagerank (写入 discovery_metadata)
+        assert "pagerank" in mock_s1.discovery_metadata
+        assert "pagerank" in mock_s2.discovery_metadata
+        assert "pagerank" in mock_s3.discovery_metadata
         # Verify session.flush() was called
         mock_session.flush.assert_awaited_once()
 
@@ -1495,7 +1497,7 @@ class TestUpdateAllPageRankScores:
 
         mock_s1 = _make_source_mock(1, "A", metadata={})
         # Make metadata assignment raise an error for source 1
-        type(mock_s1).metadata = property(
+        type(mock_s1).discovery_metadata = property(
             lambda _self: {},
             lambda _self, _val: (_ for _ in ()).throw(RuntimeError("DB error")),
         )
