@@ -2174,6 +2174,9 @@ def cleanup_old_top20(days: int = 30) -> dict[str, Any]:
         清理结果字典
     """
     try:
+        from app.tasks.celery_app import mark_daily_task_started
+
+        mark_daily_task_started("cleanup-old-top20")
         return asyncio.run(_cleanup_old_top20_async(days))
     except Exception as e:
         logger.error(f"Error in cleanup_old_top20: {e}", exc_info=True)

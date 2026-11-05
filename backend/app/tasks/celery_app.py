@@ -7,8 +7,11 @@ Provides Celery app with async task support for:
 - Quality scoring of articles
 """
 import asyncio as _asyncio
+import logging
 
 import nest_asyncio
+
+logger = logging.getLogger(__name__)
 
 from app.core.redis_compat import apply_redis_resp2_compat
 
@@ -72,6 +75,147 @@ _asyncio.run = _safe_asyncio_run
 # The beat reads this marker on startup and re-issues the daily workflow once
 # if today has not run yet.
 DAILY_WORKFLOW_MARKER_KEY = "scoring:daily_workflow:last_date"
+
+# ---------------------------------------------------------------------------
+# 维护任务的错峰补跑注册表
+#
+# 机器夜里关机（用户下班关机 8h+），排在凌晨的每日任务整段丢失且
+# beat 不补跑。对策有两层：
+#   1) 调度时刻全部挪到工作日白天（09:00-09:50 维护窗口，用户 08:40
+#      左右开机后由 BootTrigger 看门狗拉起全栈）；
+#   2) beat 启动时按 Redis 标记补跑错过的任务 —— 标记由任务自身启动时
+#      写入（mark_daily_task_started），因此「正常调度执行」与「补跑
+#      执行」都会写标记，beat 一天内多次重启不会重复补发。
+#
+# weekly 任务用 ISO 周做周期标识：周一错过 → 周二及以后开机补跑一次。
+# ---------------------------------------------------------------------------
+DAILY_TASK_MARKER_PREFIX = "beat:maintenance:"
+
+# (调度名, 任务路径, 时, 分, 周期)；cadence: "daily" | "weekly"
+MAINTENANCE_CATCHUP_TASKS: list[tuple[str, str, int, int, str]] = [
+    (
+        "evaluate-sources-daily",
+        "app.tasks.discovery_tasks.evaluate_sources_task",
+        9,
+        10,
+        "daily",
+    ),
+    (
+        "cleanup-discoveries",
+        "app.tasks.discovery_tasks.cleanup_discoveries_task",
+        9,
+        20,
+        "weekly",
+    ),
+    (
+        "cleanup-old-articles",
+        "app.tasks.fetch_tasks.cleanup_old_articles",
+        9,
+        30,
+        "weekly",
+    ),
+    (
+        "monitor-cleanup-daily",
+        "app.tasks.monitor_tasks.cleanup_snapshots",
+        9,
+        40,
+        "daily",
+    ),
+    (
+        "cleanup-old-top20",
+        "app.tasks.scoring_tasks.cleanup_old_top20",
+        9,
+        50,
+        "weekly",
+    ),
+]
+
+_MARKER_TTL_SECONDS = 14 * 24 * 3600  # 覆盖一周以上，weekly 标记也不会提前过期
+
+
+def daily_task_marker_key(schedule_name: str) -> str:
+    """维护任务周期标记的 Redis key。"""
+    return f"{DAILY_TASK_MARKER_PREFIX}{schedule_name}:last_period"
+
+
+def _now_beat_tz():
+    """beat 的调度时区（Asia/Shanghai）下的当前时刻。"""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    return datetime.now(ZoneInfo("Asia/Shanghai"))
+
+
+def _maintenance_period_id(now, cadence: str) -> str:
+    """周期标识：daily 用日期，weekly 用 ISO 年-周。"""
+    iso = now.isocalendar()
+    if cadence == "weekly":
+        return f"{iso[0]}-W{iso[1]:02d}"
+    return now.strftime("%Y-%m-%d")
+
+
+def _scheduled_time_passed(now, hour: int, minute: int, cadence: str) -> bool:
+    """当前时刻是否已过本周期的调度时刻（补跑只补「已错过」的）。
+
+    weekly 任务调度在周一：周一调度时刻之前开机不补（等正常调度），
+    之后任何时刻（含周二以后）开机都补。
+    """
+    from datetime import timedelta
+
+    if cadence == "weekly":
+        monday = now - timedelta(days=now.weekday())
+        scheduled = monday.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    else:
+        scheduled = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return now >= scheduled
+
+
+def mark_daily_task_started(schedule_name: str) -> None:
+    """维护任务启动时调用：写当前周期标记（供 beat 补跑判定）。
+
+    失败只告警不抛出——标记缺失的后果是开机多补跑一次幂等任务。
+    """
+    try:
+        import asyncio as _asyncio_local
+
+        async def _set() -> None:
+            from app.db.redis import get_redis
+
+            redis = await get_redis()
+            for name, _path, _h, _m, cadence in MAINTENANCE_CATCHUP_TASKS:
+                if name == schedule_name:
+                    await redis.set(
+                        daily_task_marker_key(schedule_name),
+                        _maintenance_period_id(_now_beat_tz(), cadence),
+                        ex=_MARKER_TTL_SECONDS,
+                    )
+                    return
+
+        _asyncio_local.run(_set())
+    except Exception as exc:  # noqa: BLE001 - 标记失败不应阻断任务
+        logger.warning(f"Could not mark '{schedule_name}' as started: {exc}")
+
+
+async def _catch_up_missed_maintenance_tasks(app, redis) -> list[str]:
+    """补发本周期错过的维护任务，返回补发的调度名列表。"""
+    reissued: list[str] = []
+    now = _now_beat_tz()
+    for schedule_name, task_path, hour, minute, cadence in MAINTENANCE_CATCHUP_TASKS:
+        marker = await redis.get(daily_task_marker_key(schedule_name))
+        if marker == _maintenance_period_id(now, cadence):
+            continue  # 本周期已跑过（正常调度或补跑）
+        if not _scheduled_time_passed(now, hour, minute, cadence):
+            continue  # 调度时刻未到，等正常调度
+        app.send_task(task_path)
+        # 标记由任务自身启动时写入；这里先写一份兜底，防止消息积压时
+        # beat 重启再次补发（重复补跑只是多一次幂等清理，可接受）。
+        await redis.set(
+            daily_task_marker_key(schedule_name),
+            _maintenance_period_id(now, cadence),
+            ex=_MARKER_TTL_SECONDS,
+        )
+        reissued.append(schedule_name)
+    return reissued
 
 
 # Create Celery application
@@ -186,10 +330,14 @@ if settings.celery_beat_schedule_enabled:
             "schedule": crontab(minute=f"*/{settings.quality_score_interval_minutes}"),
             "options": {"queue": "scoring"},
         },
-        # Source evaluation - daily at 2 AM
+        # Source evaluation - daily at 9:10 AM
+        #
+        # 时刻必须在白天（09:00-09:50 维护窗口）：机器夜里关机 8h+，
+        # 凌晨调度的任务整段丢失且 beat 不补跑。错过由 beat_init 的
+        # 补跑机制兜底（见 MAINTENANCE_CATCHUP_TASKS）。
         "evaluate-sources-daily": {
             "task": "app.tasks.discovery_tasks.evaluate_sources_task",
-            "schedule": crontab(hour=2, minute=0),
+            "schedule": crontab(hour=9, minute=10),
             "options": {"queue": "discovery"},
         },
         # Promote validated sources - every 4 hours
@@ -198,18 +346,19 @@ if settings.celery_beat_schedule_enabled:
             "schedule": crontab(hour="*/4", minute=30),
             "options": {"queue": "discovery"},
         },
-        # Cleanup old discoveries - weekly on Sunday at 3 AM
+        # Cleanup old discoveries - weekly on Monday at 9:20 AM
+        # （周一工作日开机，比周日命中率高；夜里 3 点的旧时刻从未执行过）
         "cleanup-discoveries": {
             "task": "app.tasks.discovery_tasks.cleanup_discoveries_task",
-            "schedule": crontab(hour=3, minute=0, day_of_week=0),
+            "schedule": crontab(hour=9, minute=20, day_of_week=0),
             "options": {"queue": "discovery"},
         },
-        # Cleanup old articles - weekly on Sunday at 4 AM
+        # Cleanup old articles - weekly on Monday at 9:30 AM
         # Same reason as fetch-content-hourly: a maintenance task must not
         # queue behind the work it maintains.
         "cleanup-old-articles": {
             "task": "app.tasks.fetch_tasks.cleanup_old_articles",
-            "schedule": crontab(hour=4, minute=0, day_of_week=0),
+            "schedule": crontab(hour=9, minute=30, day_of_week=0),
             "options": {"queue": "default"},
         },
         # Backfill published_at for stored articles.
@@ -264,6 +413,10 @@ if settings.celery_beat_schedule_enabled:
             "options": {"queue": "scoring"},
         },
         # Generate Top20 - daily at 1 AM
+        #
+        # 刻意保留在凌晨：该时刻落在夜间关机窗口内、经常不跑，但功能已被
+        # batch-daily-workflow 的 chain 第 6 步（09:00 + beat_init 补跑）覆盖；
+        # 挪到白天反而会与它重复生成。深夜开机时它作为当日最早的基线刷新。
         "generate-top20-daily": {
             "task": "app.tasks.scoring_tasks.generate_top20_task",
             "schedule": crontab(hour=1, minute=0),
@@ -280,16 +433,18 @@ if settings.celery_beat_schedule_enabled:
             "schedule": crontab(minute=f"*/{settings.top20_fast_track_interval_minutes}"),
             "options": {"queue": "scoring"},
         },
-        # Batch daily workflow - daily at 3 AM
+        # Batch daily workflow - daily at 9:00 AM
+        # （凌晨 3 点的旧时刻在夜间关机窗口内；beat_init 的
+        # _catch_up_missed_daily_workflow 仍作为错过兜底）
         "batch-daily-workflow": {
             "task": "app.tasks.scoring_tasks.batch_daily_workflow",
-            "schedule": crontab(hour=3, minute=0),
+            "schedule": crontab(hour=9, minute=0),
             "options": {"queue": "scoring"},
         },
-        # Cleanup old Top20 - weekly on Sunday at 5 AM
+        # Cleanup old Top20 - weekly on Monday at 9:50 AM
         "cleanup-old-top20": {
             "task": "app.tasks.scoring_tasks.cleanup_old_top20",
-            "schedule": crontab(hour=5, minute=0, day_of_week=0),
+            "schedule": crontab(hour=9, minute=50, day_of_week=0),
             "options": {"queue": "scoring"},
         },
         # Aggregate feedback - every 6 hours (after scoring rounds)
@@ -304,11 +459,16 @@ if settings.celery_beat_schedule_enabled:
             "schedule": crontab(minute="*/5"),
             "options": {"queue": "default"},
         },
-        # Prune old monitoring snapshots daily at 03:30 (keep 7 days)
+        # Prune old monitoring snapshots daily at 09:40 (keep 7 days)
+        #
+        # kwargs 必须在顶层——放进 options 里 beat 每次派发都抛
+        # "got multiple values for argument 'kwargs'"，任务从未跑过
+        # （该坑与 monitor-cleanup 的凌晨时刻叠加，使快照清理长期缺席）。
         "monitor-cleanup-daily": {
             "task": "app.tasks.monitor_tasks.cleanup_snapshots",
-            "schedule": crontab(hour=3, minute=30),
-            "options": {"queue": "default", "kwargs": {"keep_days": 7}},
+            "schedule": crontab(hour=9, minute=40),
+            "kwargs": {"keep_days": 7},
+            "options": {"queue": "default"},
         },
     }
 
@@ -343,6 +503,9 @@ def _catch_up_missed_daily_workflow() -> None:
 
     用 Redis 里的日期标记去重: 今天已经跑过就不再补跑(否则一天内多次
     重启 beat 会反复触发)。
+
+    同一线程顺带补跑错过的维护任务(evaluate/cleanup 等, 见
+    MAINTENANCE_CATCHUP_TASKS)——它们全部幂等, 补跑一次无副作用。
     """
     import asyncio
     import threading
@@ -354,18 +517,22 @@ def _catch_up_missed_daily_workflow() -> None:
         # 等 worker 就绪再发, 避免 beat 先于 worker 起来时消息落空
         time.sleep(120)
         try:
-            async def _run() -> bool:
+            async def _run() -> tuple[bool, list[str]]:
                 from app.db.redis import get_redis
 
                 redis = await get_redis()
-                return await _catch_up_if_needed(app, redis)
+                sent = await _catch_up_if_needed(app, redis)
+                reissued = await _catch_up_missed_maintenance_tasks(app, redis)
+                return sent, reissued
 
-            sent = asyncio.run(_run())
+            sent, reissued = asyncio.run(_run())
             if sent:
                 logger.info(
                     "beat restarted and today's daily scoring workflow had not run — "
                     "re-issued it to cover the missed window"
                 )
+            if reissued:
+                logger.info(f"beat re-issued missed maintenance tasks: {reissued}")
         except Exception as exc:  # noqa: BLE001 - never block beat startup
             logger.warning(f"Could not catch up the missed daily workflow: {exc}")
 

@@ -296,7 +296,11 @@ class TestBeatSchedule:
         from app.tasks.celery_app import celery_app
 
         schedule = celery_app.conf.beat_schedule
-        for name in ("translate-pending-articles", "backfill-published-dates"):
+        for name in (
+            "translate-pending-articles",
+            "backfill-published-dates",
+            "monitor-cleanup-daily",
+        ):
             entry = schedule[name]
             assert "kwargs" not in entry.get("options", {}), (
                 f"{name}: kwargs must not live in options"
