@@ -562,6 +562,29 @@ API key 是从 `.env` **加载进 settings 对象**的,环境变量本身并没�
 > 通则:**配置都从 `app/core/config.py` 的 `settings` 读**。直接
 > `os.getenv` 只在"确实由外部环境注入"时才对,而本项目的密钥都在 `.env`。
 
+### "最近采集"要取采集时刻,不是文章自称的发布时间(2026-11-05)
+
+`checks.check_data_freshness` 用 `max(fetched_at) FROM articles` 当"最近
+一次采集" —— 但 `articles.fetched_at` 是**文章原文的发布时刻**。
+
+于是政策域抓一批规范性文件库里的**旧文件**时(发布于几个月前),
+`max(fetched_at)` 就停在那个老日期上,报出:
+
+> 采集停滞 9.2 小时(最后采集于 11-04 15:35)
+
+而那 9.2 小时里系统一直在正常抓取 —— 每分钟都有新文章入库
+(`max(articles.created_at)` = 00:49:36,`max(sources.last_fetch_at)` =
+00:49:40,近 2 小时 428 个抓取任务)。**误报,还是 critical 级。**
+
+修法:用 `max(last_fetch_at) FROM sources` —— 每次抓取尝试都会更新它
+(`record_crawl_result` 里无条件设置),那才是"采集管道还在动"的信号。
+`today_count` 同样改用 `created_at`(今日**入库**量,不是今日发布量)。
+
+> 通则:指标要衡量**系统行为**就用系统自己写的时间戳
+> (`sources.last_fetch_at` / `articles.created_at`),不要用**内容自述**的
+> 时间(`articles.fetched_at` / `published_at`)。后者会随抓到的内容类型
+> 剧烈波动。
+
 ### 长事务不要跨 HTTP 等待(2026-11-03 踩过)
 
 `evaluate_sources_task` 原来用**一个事务**罩住全部 1,600+ 个信源,
