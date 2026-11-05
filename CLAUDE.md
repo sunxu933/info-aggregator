@@ -899,6 +899,59 @@ FROM sources WHERE user_id = :uid)`)。**`user_id IS NULL` 的源对所有用户
 - 正文里**引用的**别的文件文号会排在本文件文号前面 → 用发文机关校准
   (机关代字与机构名有共同字的那个才是本文件的)
 
+### 每日任务排凌晨=从不执行;beat 补跑线程还有个 NameError(2026-11-05 踩过)
+
+机器夜里关机 8h+(用户下班关机),所有排在凌晨的每日任务**整段丢失且
+celery beat 不补跑**。实测:`evaluate-sources-daily`(02:00)、
+`cleanup-discoveries/old-articles/old-top20`(周日 03/04/05:00)、
+`monitor-cleanup-daily`(03:30)在近 30MB worker 日志里**零执行记录** ——
+信源质量评估从未跑过,164 个 suspended 源的冷却池只进不出。
+
+**三层修复**(2026-11-05):
+
+1. **调度时刻全部挪到白天维护窗口 09:00-09:50**(用户 08:40 左右开机,
+   BootTrigger 看门狗 1-2 分钟拉起全栈)。weekly 任务从周日挪到周一
+   (工作日开机命中率远高于周日)。`generate-top20-daily` 刻意留在 01:00:
+   其功能已被 batch-daily-workflow 的 chain 第 6 步覆盖,挪白天反而双跑。
+2. **beat_init 通用补跑**:`MAINTENANCE_CATCHUP_TASKS` 注册表 + 任务自身
+   启动时写 Redis 周期标记(`mark_daily_task_started`)。补跑判定=「本周期
+   未跑过 且 已过调度时刻」——正常调度与补跑都写标记,beat 一天内多次重启
+   不会重复补发。daily 用日期做周期、weekly 用 ISO 年-周(注意跨年周:
+   2027-01-01 属 2026-W53,因为其周四在 2026 年)。
+3. 顺手修了 `monitor-cleanup-daily` 的 **kwargs 位置坑**(又一个
+   `options.kwargs` 实例,见前文 2026-11-02 那节)——双重原因叠加使
+   快照清理长期缺席。
+
+另外:旧补跑线程 `_catch_up_missed_daily_workflow` 里 `logger.info(...)`
+抛 `NameError: name 'logger' is not defined`(模块级根本没定义 logger),
+**每次开机都留一条吓人的 Exception in thread 日志**——功能无损(标记在
+info 之前已写),纯粹是误导排查的日志噪音,与 WatchdogLogon 的 S4U ERROR
+同类。模块级 `logger = logging.getLogger(__name__)` 一行修掉。
+
+### 僵尸任务的 reap 会被调度事务连坐回滚(2026-11-05)
+
+`_reap_stale_fetch_tasks` 在 `_schedule_fetch_async` 开头执行,但 **reap
+的 flush 和后续锚点创建共享同一事务** —— 调度流程任何一步异常回滚,reap
+跟着白干。实测僵尸行(重启验证时段 worker 被硬杀留下的 running 记录)曾
+多挂 **10-14 小时**才被收(只有恰好 commit 成功的那一轮才生效)。
+
+修法:reap 后**立即 `await db.commit()`**(独立小事务),不与后续调度逻辑
+共生死。取证技巧:对比 reap 记录的 `updated_at` 与同批创建的锚点行
+`created_at` —— 毫秒级相同说明同一事务,不同的轮次各自成功。
+
+### 源质量门槛:0 分源曾占 AI 域 active 源的 53%(2026-11-05)
+
+站外发现(出链扩散)无节制入池 + 无退出机制的后果:AI企业应用域 1315 个
+active 源里 **698 个 quality_score=0.0**(livechat 聊天挂件页、CSDN 充值
+页、百度文库搜索页、阴阳师官网……),每天产出 200+ 篇无关内容,白耗
+抓取/评分/翻译预算。`quality_score` 列是 nullable 的 —— **0.0 是真实
+评估结果,NULL 才是未评估**,所以可以放心拿 0 分当停抓依据。
+
+修法:`_schedule_fetch_async` 加质量门槛(`settings.source_min_quality_score`,
+默认 0.3,set 0 可关) —— `quality_score < 阈值` 的源不再入队;
+**NULL 不拦**(新源先给机会)。返回值与日志都带 `skipped_low_quality`
+计数。存量 698 个 0 分源由门槛直接停抓,无需批量降级。
+
 ---
 
 ## 当前状态(2026-10-27 全量审计 + 修复后)
