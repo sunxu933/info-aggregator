@@ -2065,7 +2065,8 @@ class TestSourceQualityScoringIntegration:
 
         Uses the current 4-dimension weighting (authority 0.30 / originality
         0.25 / impact 0.25 / frequency 0.20). update_frequency is required —
-        omitting it makes calculate_quality_score() short-circuit to 0.0.
+        omitting it makes calculate_quality_score() return None (incomplete
+        evaluation, see test_source_calculate_quality_score_missing_scores).
         """
         import math
 
@@ -2109,10 +2110,18 @@ class TestSourceQualityScoringIntegration:
         )
 
         quality = source.calculate_quality_score()
-        assert quality == 0.0  # Returns 0 when scores are missing
+        # Missing dimension -> None (not 0.0): NULL means "not fully
+        # evaluated yet"; the fetch scheduler's quality gate lets NULL
+        # sources through but blocks scored ones.
+        assert quality is None
 
     async def test_source_calculate_quality_score_zero_values(self, db_session) -> None:
-        """Test quality score with zero sub-scores."""
+        """Test quality score with zero sub-scores.
+
+        All four dimensions present but terrible. update_frequency must be
+        huge so frequency_score = exp(-h/72) underflows to ~0; without it the
+        score would be None (missing dimension), not 0.
+        """
         source = Source(
             id=1,
             name="Low Quality Source",
@@ -2122,6 +2131,7 @@ class TestSourceQualityScoringIntegration:
             authority_score=0.0,
             originality_score=0.0,
             impact_score=0.0,
+            update_frequency=100000.0,  # exp(-100000/72) -> ~0 frequency score
         )
 
         quality = source.calculate_quality_score()

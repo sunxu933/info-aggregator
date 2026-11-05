@@ -285,11 +285,14 @@ class SourceManager:
                 await frequency_eval.update_source_frequency(source)
 
                 # Calculate overall quality (4-dim weighted: authority 0.30,
-                # originality 0.25, impact 0.25, frequency 0.20)
+                # originality 0.25, impact 0.25, frequency 0.20). None means
+                # "not fully evaluated yet" (e.g. update_frequency needs
+                # publishing history) -- stored as NULL, not 0.0.
                 quality = source.calculate_quality_score()
                 source.quality_score = quality
 
-                quality_scores.append(quality)
+                if quality is not None:
+                    quality_scores.append(quality)
                 stats["updated"] += 1
 
             except Exception as e:

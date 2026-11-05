@@ -724,7 +724,7 @@ def _calculate_importance(article: Article) -> tuple[float, float]:
 
     # 基于来源权威度/质量分（Article.source 为 selectin 预加载，无 N+1）。
     # 优先用聚合质量分（0-1，含权威/原创/影响/更新频率四维）；维度缺失时
-    # calculate_quality_score() 会返回 0.0，故仅当质量分有效时采用，否则回退到
+    # calculate_quality_score() 返回 None（未评齐 ≠ 低质），此处回退到
     # authority_score（0-100 → 0-1），确保始终有可用信号。
     source = article.source
     if source is not None:

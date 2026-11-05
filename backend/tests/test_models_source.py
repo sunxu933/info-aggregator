@@ -426,7 +426,14 @@ class TestSourceScoring:
     async def test_calculate_quality_score_missing_scores(
         self, db_session: AsyncSession
     ) -> None:
-        """Test quality score returns 0 when any score is missing."""
+        """Incomplete evaluation yields None (not 0.0).
+
+        The fetch scheduler gates on ``quality_score IS NULL OR >= threshold``:
+        NULL means "not fully evaluated, give it a chance". A missing
+        dimension must therefore NOT collapse to 0.0, which the gate reads
+        as "evaluated and terrible" -- one evaluate pass zeroed the whole
+        live crawl pool that way and stalled all fetching (2026-11-05).
+        """
         source = Source(
             name="Incomplete Source",
             url="https://incomplete.com",
@@ -442,12 +449,12 @@ class TestSourceScoring:
         await db_session.refresh(source)
 
         quality = source.calculate_quality_score()
-        assert quality == 0.0
+        assert quality is None
 
     async def test_calculate_quality_score_edge_cases(
         self, db_session: AsyncSession
     ) -> None:
-        """Test quality score calculation with edge case values."""
+        """A fully-evaluated source CAN score a real 0.0 (all dims present)."""
         source = Source(
             name="Edge Case Source",
             url="https://edge.com",
@@ -457,10 +464,13 @@ class TestSourceScoring:
         db_session.add(source)
         await db_session.commit()
 
-        # Test with minimum values
+        # All four dimensions present but worthless: authority/originality/
+        # impact at zero, and an enormous update interval (frequency score
+        # decays to ~0). This is a genuine "evaluated and terrible" 0.0.
         source.authority_score = 0.0
         source.originality_score = 0.0
         source.impact_score = 0.0
+        source.update_frequency = 100000.0
         await db_session.commit()
         await db_session.refresh(source)
 
@@ -494,10 +504,12 @@ class TestSourceScoring:
         source.authority_score = 75.55
         source.originality_score = 0.66666
         source.impact_score = 0.88888
+        source.update_frequency = 24.0
         await db_session.commit()
         await db_session.refresh(source)
 
         quality = source.calculate_quality_score()
+        assert quality is not None
         # Should be rounded to 4 decimal places
         assert len(str(quality).split(".")[-1]) <= 4
 

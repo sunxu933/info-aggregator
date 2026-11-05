@@ -968,13 +968,51 @@ info 之前已写),纯粹是误导排查的日志噪音,与 WatchdogLogon 的 S4
 站外发现(出链扩散)无节制入池 + 无退出机制的后果:AI企业应用域 1315 个
 active 源里 **698 个 quality_score=0.0**(livechat 聊天挂件页、CSDN 充值
 页、百度文库搜索页、阴阳师官网……),每天产出 200+ 篇无关内容,白耗
-抓取/评分/翻译预算。`quality_score` 列是 nullable 的 —— **0.0 是真实
-评估结果,NULL 才是未评估**,所以可以放心拿 0 分当停抓依据。
+抓取/评分/翻译预算。当时判断"0.0 是真实评估结果" —— **机制层面这个
+判断是错的**(见下一条:0 分全部来自缺维短路,"评齐且确实差"的真 0 分
+一个都不存在);但清理本身有内容证据支撑(6602 篇聊天挂件/充值页文章),
+决定不冤。
 
 修法:`_schedule_fetch_async` 加质量门槛(`settings.source_min_quality_score`,
 默认 0.3,set 0 可关) —— `quality_score < 阈值` 的源不再入队;
 **NULL 不拦**(新源先给机会)。返回值与日志都带 `skipped_low_quality`
 计数。存量 698 个 0 分源由门槛直接停抓,无需批量降级。
+
+### 缺维的 0 分不是真实评估:一次 evaluate 把整个抓取池清零(2026-11-05 采过)
+
+**症状**:critical 告警「采集停滞:最近一次成功抓取距今 172 分钟」,
+但 24h 成功率 98% —— worker 日志里 `schedule_fetch_task` 每 15 分钟
+正常执行、连续 8 轮 `sources_queued: 0`。不是进程问题,是候选被筛光。
+
+**真凶**:两件事叠加 —— ① `Source.calculate_quality_score()` 缺任一
+维度时**返回 0.0**;② `update_frequency` 是死字段(全库 1729 源 0 个
+非 NULL —— `estimate_update_frequency` 基于「90 天内带 published_at
+的文章数」,无历史/无日期的源全是 None)。于是 originality 修复
+(`d6bed4d`)后的首次完整 evaluate 把 93 个 live 源**全部**重算成 0.0
+(其余三维都齐、唯独频率缺)→ 质量门槛 `0 < 0.3` 全拦 → 采集停摆 3
+小时。全库 818 个 quality_score=0 源 **818/818 全部来自缺维短路**,
+"评齐且确实差"的真 0 分一个不存在 —— 上一节的判断在机制层面就是
+这么错的。
+
+**修法**(两层):
+
+1. **语义**:`calculate_quality_score()` 缺维返回 `None` 而非 0.0
+   (`app/models/source.py`,docstring 记了 load-bearing 说明)。
+   NULL=「未评齐,给机会」(正是 fetch_tasks 质量门槛注释的原本意图),
+   数字=「评齐了的真实分」。manager.evaluate 只 append 非 None;
+   scoring_tasks 原有防御(`if source.quality_score else None` 回退
+   authority)不动。
+2. **数据**:一次性把 818 个缺维 0 分源回写 NULL(`quality_score=0
+   AND 任一维度 IS NULL`,精确命中全部 818,含 93 个 live)。
+
+`backend/tests/test_models_source.py` 与 `test_services_source_evaluators.py`
+的相关用例都锁住了这个约定(缺维→None;真 0 分用例必须四维齐且
+frequency 用 `update_frequency=100000.0` 让 exp(-h/72) 下溢到 ~0)。
+
+**遗留**:`update_frequency` 死字段的深层修复(estimate 加 fallback
+默认值)未做 —— 属产品决策。当前语义下自洽:源至少抓出过带日期的
+文章才会被评出频率分,评不出就保持 NULL 过门槛。注意它和 P6
+(published_at 回填)间接相关:回填成功 → 频率估计开始有输入。
 
 ---
 

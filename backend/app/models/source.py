@@ -255,7 +255,7 @@ class Source(Base, IntegerIDMixin, TimestampMixin):
             self.last_fetch_at + timedelta(hours=self.SUSPEND_COOLDOWN_HOURS)
         )
 
-    def calculate_quality_score(self) -> float:
+    def calculate_quality_score(self) -> float | None:
         """
         Calculate overall quality score from sub-scores.
 
@@ -266,8 +266,20 @@ class Source(Base, IntegerIDMixin, TimestampMixin):
             frequency   0.20   - update cadence reliability
 
         Returns:
-            Aggregated quality score (0-1). Returns 0.0 if any required dimension
-            is missing.
+            Aggregated quality score (0-1), or ``None`` when any dimension is
+            still missing (= not fully evaluated yet).
+
+            Returning ``None`` -- not ``0.0`` -- for incomplete evaluations is
+            load-bearing: the fetch scheduler's quality gate lets NULL
+            sources through (``quality_score IS NULL OR >= threshold``, give
+            new sources a chance) but blocks scored ones. A missing dimension
+            used to collapse to 0.0, which silently turned "not fully
+            evaluated" into "evaluated and terrible" -- and since
+            ``update_frequency`` depends on 90 days of published articles,
+            one evaluate pass was enough to zero the whole live crawl pool
+            and stall all fetching (observed 2026-11-05: 93 live sources,
+            all dimensions set except frequency, all quality_score=0,
+            sources_queued=0 for 3 hours).
         """
         if None in (
             self.authority_score,
@@ -275,7 +287,7 @@ class Source(Base, IntegerIDMixin, TimestampMixin):
             self.impact_score,
             self.update_frequency,
         ):
-            return 0.0
+            return None
 
         # Normalize authority score from 0-100 to 0-1
         normalized_authority = self.authority_score / 100.0
