@@ -48,7 +48,7 @@ info-aggregator/
 │   ├── app/         # App Router 页面
 │   ├── components/  # React 组件
 │   ├── lib/         # 工具函数
-│   ├── hooks/       # 自定义 Hooks
+│   ├── tests/       # Playwright e2e
 │   └── public/      # 静态资源
 ├── shared/          # 共享类型定义
 │   └── types/       # TypeScript 类型
@@ -62,22 +62,23 @@ info-aggregator/
 
 ### 环境要求
 
-- Docker 和 Docker Compose
 - Node.js 18+
 - Python 3.11+
+- PostgreSQL 16(本项目当前运行在 `localhost:5433`)+ Redis
 
-### 使用 Docker Compose 启动
+### 当前部署拓扑(Windows 原生四进程)
+
+> 生产部署目前是 **Windows 原生进程**,不是 Docker:`backend`(uvicorn :8000)、
+> `frontend`(next start :3000)、Celery `fetch` / `discovery` worker、celery-beat,
+> 由 `scripts/launch_*.py` 启动、`scripts/watchdog.py` 常驻自愈。
+> `docker/` 下的 compose 文件仅作参考(其 worker 未配置队列路由,与原生拓扑不一致)。
 
 ```bash
-# 克隆项目
-git clone <repository-url>
-cd info-aggregator
+# 一键启动全栈
+python scripts/start_all.py
 
-# 启动所有服务
-docker-compose up -d
-
-# 查看日志
-docker-compose logs -f
+# 健康检查
+python scripts/runtime_health.py
 ```
 
 ### 本地开发
@@ -177,9 +178,9 @@ python ../scripts/init_proptech.py
 cd backend
 pytest
 
-# 前端测试
+# 前端 e2e(Playwright)
 cd frontend
-npm test
+npm run test:e2e
 ```
 
 ## 许可证

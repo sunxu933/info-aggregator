@@ -963,6 +963,15 @@ info 之前已写),纯粹是误导排查的日志噪音,与 WatchdogLogon 的 S4
 共生死。取证技巧:对比 reap 记录的 `updated_at` 与同批创建的锚点行
 `created_at` —— 毫秒级相同说明同一事务,不同的轮次各自成功。
 
+**2026-11-06 更正**:事务连坐只是放大器,主因是 **naive/aware 时区错配**
+—— `fetch_tasks.created_at` 是 timestamptz,旧代码用 naive
+`datetime.utcnow()` 构造 cutoff,asyncpg 按**进程本地时区(UTC+8)**解释
+naive 参数,「2 小时阈值」实际变成 ~10 小时(参数绑定实验:naive
+`12:00` 传入 timestamptz 被 PG 记为 `04:00+00`)。已全部统一:
+timestamptz 列用 aware `datetime.now(UTC)`,naive 列用
+`app/utils/timeutils.py:utcnow_naive()`;回归闸在
+`tests/test_stale_reaper_tz.py`(行为级 + 源码级)。
+
 ### 源质量门槛:0 分源曾占 AI 域 active 源的 53%(2026-11-05)
 
 站外发现(出链扩散)无节制入池 + 无退出机制的后果:AI企业应用域 1315 个
@@ -1105,7 +1114,7 @@ error_message(见 2026-11-04 那条)、评分降级留下 error_message ——
 | 项 | 状态 |
 |---|---|
 | Redis | ✅ Windows 原生 **Memurai 4.1.8** 服务(`D:\Memurai`),`127.0.0.1:6379`(**旧的 6380 是失效的 netsh portproxy,已删除**) |
-| PostgreSQL | ✅ Windows 原生 16,`localhost:5433`,Alembic head **`e0f1a2b3c4d5`** |
+| PostgreSQL | ✅ Windows 原生 16,`localhost:5433`,Alembic head **`f1a2b3c4d5e6`**(2026-11-06 更正) |
 | Backend / Celery / Frontend | ✅ 一键启动后全部在线,PID 写入 `logs/*.pid` |
 | 测试 | **3741 用例全绿**(5m31s),`ruff check app/ tests/` 全绿,`tsc --noEmit` 全绿,契约断言 13 条全过 |
 | 常驻内存 | 4 个真实进程 Private 合计 **3.07GB → 1.62GB(空闲)/2.12GB(稳态)**(重依赖懒加载后;稳态更高是因为 fetch worker 真的在用 sklearn/trafilatura) |
@@ -1120,9 +1129,11 @@ error_message(见 2026-11-04 那条)、评分降级留下 error_message ——
   管理接口改用 `require_admin`(管理员 JWT 或 API Key),前端不再携带 API Key。
 - **P0 登录页硬编码管理员账密** → 已移除。
   **2026-10-29 调整(本地实测环境)**:登录页「登录说明」框里重新显示了本地实测管理员账号
-  `admin / Admin@123456`,但用 `process.env.NODE_ENV !== 'production'` 门禁 ——
-  `next dev` 下可见,`next build` 的生产产物里**不含**这段文字(与当初移除的
-  无条件硬编码不同)。该 admin 账号持有全部 6 个领域 / 1640 个信源 / 5383 篇文章。
+  `admin / Admin@123456`,门禁是 `process.env.NEXT_PUBLIC_SHOW_TEST_ACCOUNT !== 'false'`
+  —— **默认(未设该变量)即显示,且 `NEXT_PUBLIC_*` 会在构建期内联进产物**,
+  生产包里也含明文(2026-11-05 实测 `.next-prod` 3 个文件命中)。这是
+  本机实测环境的**有意保留**(2026-11-06 旭哥确认测试用),不要当成漏洞反复修;
+  若要部署到非本机环境,显式设 `NEXT_PUBLIC_SHOW_TEST_ACCOUNT=false`。该 admin 账号持有全部 6 个领域 / 1640 个信源 / 5383 篇文章。
   配套:`admin` 账号密码用后端自己的 bcrypt(`app/core/security.py:get_password_hash`)
   重置,**不要**把明文密码写进后端代码或 `.env`。
 - **P0 跨租户泄露**:`/articles/top20/{domain_id}` 曾对任意登录用户泄露他人领域名
