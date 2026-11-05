@@ -47,7 +47,12 @@ export function ContentFeed({
         skip: (page - 1) * pageSize,
         limit: pageSize,
       }),
-    placeholderData: (prev: any) => prev,
+    // react-query v5 签名：(previousData, previousQuery) => ...
+    // 仅当上一条查询与当前查询同属一个领域（queryKey[1] 是 domainId）时
+    // 才复用旧数据作占位（翻页时的 keepPrevious 行为不变）；
+    // 切换领域时返回 undefined，避免旧领域的文章在新领域下短暂闪现
+    placeholderData: (prev: any, prevQuery: any) =>
+      prevQuery?.queryKey?.[1] === domainId ? prev : undefined,
   })
 
   useEffect(() => {

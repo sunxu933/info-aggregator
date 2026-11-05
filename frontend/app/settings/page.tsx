@@ -13,6 +13,12 @@ function SettingsInner() {
   const searchParams = useSearchParams()
   const tab = searchParams.get('tab') ?? 'overview'
   const domainIdParam = searchParams.get('domain_id')
+  // 只有能转成正数才传入，否则按 null 处理，避免 NaN 透传给面板
+  const parsedDomainId = domainIdParam ? Number(domainIdParam) : null
+  const initialDomainId =
+    parsedDomainId !== null && Number.isFinite(parsedDomainId) && parsedDomainId > 0
+      ? parsedDomainId
+      : null
   const valid = SETTINGS_SECTIONS.some((s) => s.id === tab) ? tab : 'overview'
 
   return (
@@ -20,7 +26,7 @@ function SettingsInner() {
       {valid === 'overview' && <OverviewPanel />}
       {valid === 'domains' && <DomainsPanel />}
       {valid === 'sources' && (
-        <SourcesPanel initialDomainId={domainIdParam ? Number(domainIdParam) : null} />
+        <SourcesPanel initialDomainId={initialDomainId} />
       )}
       {valid === 'tasks' && <TasksPanel />}
       {valid === 'monitor' && (

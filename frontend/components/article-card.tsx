@@ -128,12 +128,13 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
               )}
             </div>
 
-            {article.depth_score !== undefined && (
+            {article.depth_score !== undefined && article.depth_score !== null && (
               <div className="flex gap-2 mt-2">
                 <Badge variant="outline" className="text-xs">
                   深度: {article.depth_score.toFixed(2)}
                 </Badge>
-                {article.uniqueness_score !== undefined && (
+                {article.uniqueness_score !== undefined &&
+                  article.uniqueness_score !== null && (
                   <Badge variant="outline" className="text-xs">
                     独特性: {article.uniqueness_score.toFixed(2)}
                   </Badge>

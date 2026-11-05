@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { useToast } from '@/components/ui/use-toast'
 import apiClient from '@/lib/api'
 import {
   Activity, Database, Server, Cpu, Clock, Zap, AlertTriangle,
@@ -64,6 +65,7 @@ function ServiceCard({ name, icon: Icon, result }: { name: string; icon: any; re
 
 export function MonitorPanel({ compact = false }: { compact?: boolean }) {
   const qc = useQueryClient()
+  const { toast } = useToast()
   const { data: status, isLoading, isError } = useQuery<MonitorStatus>({
     queryKey: ['monitor-status'],
     queryFn: () => apiClient.monitor.getMetrics(),
@@ -78,6 +80,14 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
   const ackMutation = useMutation({
     mutationFn: (id: number) => apiClient.monitor.ackAlert(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['monitor-status'] }),
+    onError: (err: any) => {
+      // 确认失败不能静默：与其他面板保持同一套 toast 错误提示
+      toast({
+        title: '确认告警失败',
+        description: err?.response?.data?.detail || err?.message || '未知错误',
+        variant: 'destructive',
+      })
+    },
   })
 
   const m = status?.metrics || {}

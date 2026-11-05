@@ -48,6 +48,12 @@ api.interceptors.response.use(
         localStorage.removeItem('access_token')
         localStorage.removeItem('user')
         window.location.href = '/login'
+        // 跳转去抖后必须复位标志：否则 isHandling401 永久为 true，
+        // 之后的 401（如重新登录后 token 再过期）不会再触发登出跳转。
+        // 同一瞬间的并发 401 仍由标志去重，1s 后复位无循环风险。
+        setTimeout(() => {
+          isHandling401 = false
+        }, 1000)
       }
     }
     return Promise.reject(error)

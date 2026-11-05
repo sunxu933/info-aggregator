@@ -12,11 +12,21 @@ import apiClient from '@/lib/api'
 import { ArrowLeft, Calendar } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 
+// 用本地时区拼今天的 YYYY-MM-DD。toISOString() 按 UTC 输出，
+// 东八区凌晨会得到"昨天"，导致默认查询日期错位一天
+function todayLocal(): string {
+  const d = new Date()
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
 function DailyTop20Inner() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const domainIdParam = searchParams.get('domainId')
-  const date = searchParams.get('date') || new Date().toISOString().split('T')[0]
+  const date = searchParams.get('date') || todayLocal()
 
   const { data: domains } = useQuery({
     queryKey: ['domains-daily'],

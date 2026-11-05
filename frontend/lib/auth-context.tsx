@@ -22,6 +22,31 @@ interface AuthContextValue extends AuthState {
 
 const AuthContext = React.createContext<AuthContextValue | undefined>(undefined)
 
+/**
+ * 校验 JWT 是否过期：解码 payload 取 exp（Unix 秒）与当前时间比较，
+ * 预留 30s 余量以吸收少量时钟偏差；token 结构非法或解析失败一律按过期处理。
+ */
+function isTokenExpired(token: string): boolean {
+  try {
+    const payloadPart = token.split('.')[1]
+    if (!payloadPart) return true
+    // JWT 用 base64url 编码，atob 只认标准 base64：换回 +/ 并补齐 padding
+    const base64 = payloadPart.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+    const payload = JSON.parse(atob(padded)) as { exp?: unknown }
+    if (typeof payload.exp !== 'number') return true
+    return payload.exp <= Date.now() / 1000 + 30
+  } catch {
+    return true
+  }
+}
+
+/** 过期 token 不能留在登录态：清掉 storage 并回退到未登录 */
+function clearAuthStorage() {
+  localStorage.removeItem('access_token')
+  localStorage.removeItem('user')
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = React.useState<AuthState>({
     user: null,
@@ -33,6 +58,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     const token = localStorage.getItem('access_token')
     const userStr = localStorage.getItem('user')
+    if (token && isTokenExpired(token)) {
+      // 过期 token 不能让 UI 误显示已登录：清除并视为未登录
+      clearAuthStorage()
+      setState({ user: null, token: null, loading: false })
+      return
+    }
     if (token && userStr) {
       try {
         const user = JSON.parse(userStr) as AuthUser
@@ -48,6 +79,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const login = React.useCallback((token: string, user: AuthUser) => {
+    if (isTokenExpired(token)) {
+      // 收到过期的 token：不写入登录态
+      clearAuthStorage()
+      setState({ user: null, token: null, loading: false })
+      return
+    }
     localStorage.setItem('access_token', token)
     localStorage.setItem('user', JSON.stringify(user))
     setState({ user, token, loading: false })

@@ -18,22 +18,36 @@ export default function RegisterPage() {
   const [password, setPassword] = React.useState('')
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState('')
+  // 注册成功但自动登录失败时置 true：错误文案旁给出登录入口
+  const [needsManualLogin, setNeedsManualLogin] = React.useState(false)
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError('')
+    setNeedsManualLogin(false)
     if (password.length < 6) {
       setError('密码至少 6 位')
       return
     }
     setLoading(true)
     try {
-      await apiClient.auth.register({ username, email, password })
-      const data = await apiClient.auth.login({ username, password })
-      login(data.access_token, data.user)
-      router.push('/')
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || '注册失败')
+      // 第一步：注册。只有这一步失败才是真正的「注册失败」
+      try {
+        await apiClient.auth.register({ username, email, password })
+      } catch (err: any) {
+        setError(err?.response?.data?.detail || '注册失败')
+        return
+      }
+      // 第二步：自动登录。注册已成功，这步失败不能误报「注册失败」，
+      // 提示手动登录并给出登录入口
+      try {
+        const data = await apiClient.auth.login({ username, password })
+        login(data.access_token, data.user)
+        router.push('/')
+      } catch {
+        setNeedsManualLogin(true)
+        setError('注册成功，自动登录失败，请手动登录')
+      }
     } finally {
       setLoading(false)
     }
@@ -60,7 +74,19 @@ export default function RegisterPage() {
               <Label htmlFor="password">密码</Label>
               <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="至少 6 位" required minLength={6} />
             </div>
-            {error && <p className="text-sm text-red-500">{error}</p>}
+            {error && (
+              <p className="text-sm text-red-500">
+                {error}
+                {needsManualLogin && (
+                  <>
+                    {' '}
+                    <Link href="/login" className="underline hover:no-underline">
+                      前往登录
+                    </Link>
+                  </>
+                )}
+              </p>
+            )}
             <Button type="submit" className="w-full" disabled={loading}>
               {loading ? '注册中...' : '注册并登录'}
             </Button>
