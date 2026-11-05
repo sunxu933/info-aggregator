@@ -1072,8 +1072,8 @@ class TestOriginalityEvaluator:
 
         # Mock articles with self-referencing canonical URLs
         mock_articles = [
-            Mock(url="https://original.com/article1", metadata={"canonical_url": "https://original.com/article1"}),
-            Mock(url="https://original.com/article2", metadata={"canonical_url": "https://original.com/article2"}),
+            Mock(url="https://original.com/article1", extra_metadata={"canonical_url": "https://original.com/article1"}),
+            Mock(url="https://original.com/article2", extra_metadata={"canonical_url": "https://original.com/article2"}),
         ]
 
         mock_result = Mock()
@@ -1097,8 +1097,8 @@ class TestOriginalityEvaluator:
 
         # Mock articles with external canonical URLs
         mock_articles = [
-            Mock(url="https://republisher.com/article1", metadata={"canonical_url": "https://original.com/article1"}),
-            Mock(url="https://republisher.com/article2", metadata={"canonical_url": "https://original.com/article2"}),
+            Mock(url="https://republisher.com/article1", extra_metadata={"canonical_url": "https://original.com/article1"}),
+            Mock(url="https://republisher.com/article2", extra_metadata={"canonical_url": "https://original.com/article2"}),
         ]
 
         mock_result = Mock()
@@ -1338,8 +1338,8 @@ class TestOriginalityEvaluator:
 
         # Articles with no canonical_url in metadata -> treated as original
         mock_articles = [
-            Mock(url="https://nocanon.com/a1", metadata={}),
-            Mock(url="https://nocanon.com/a2", metadata=None),
+            Mock(url="https://nocanon.com/a1", extra_metadata={}),
+            Mock(url="https://nocanon.com/a2", extra_metadata=None),
         ]
 
         mock_result = Mock()

@@ -125,7 +125,11 @@ class OriginalityEvaluator:
         # Check metadata for canonical information
         canonical_count = 0
         for article in articles:
-            metadata = article.metadata or {}
+            # 注意：不能用 article.metadata —— 那是 SQLAlchemy 声明模型的
+            # 保留属性（类级 MetaData 对象，恒为真值），.get() 会抛
+            # 'MetaData' object has no attribute 'get'。真正的 JSON 列叫
+            # extra_metadata（app/models/article.py）。
+            metadata = article.extra_metadata or {}
 
             # Check if article has canonical URL in metadata
             canonical_url = metadata.get("canonical_url")
