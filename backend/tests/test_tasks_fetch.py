@@ -1337,6 +1337,35 @@ class TestFetchEnqueueDedup:
         assert [c.args[0] for c in mock_task.delay.call_args_list] == [2]
 
     @pytest.mark.asyncio
+    async def test_schedule_skips_low_quality_sources(self, db_session):
+        """质量门槛：评估判低质的源不入队，未评估(NULL)与合格源照常。"""
+        from app.core.config import settings
+
+        domain = Domain(id=1, name="test.com")
+        db_session.add(domain)
+        await db_session.flush()
+
+        low = self._make_source(1)  # 评估判 0 分（聊天挂件/充值页类）
+        low.quality_score = 0.0
+        unev = self._make_source(2)  # 未评估 —— 新源先给机会
+        unev.quality_score = None
+        good = self._make_source(3)
+        good.quality_score = 0.55
+        db_session.add_all([low, unev, good])
+        await db_session.commit()
+
+        assert settings.source_min_quality_score > 0  # 门槛默认开启
+        with patch("app.tasks.fetch_tasks.get_db_context", _make_db_context_patch(db_session)), \
+             patch("app.tasks.fetch_tasks.fetch_source_task") as mock_task:
+            mock_task.delay = Mock()
+            result = await _schedule_fetch_async()
+
+        assert result["success"] is True
+        assert result["sources_queued"] == 2
+        assert result["skipped_low_quality"] == 1
+        assert sorted(c.args[0] for c in mock_task.delay.call_args_list) == [2, 3]
+
+    @pytest.mark.asyncio
     async def test_schedule_creates_pending_anchor_row(self, db_session):
         """入队时预建 pending 锚点行（队列可见性 + 去重锚点）。"""
         domain = Domain(id=1, name="test.com")

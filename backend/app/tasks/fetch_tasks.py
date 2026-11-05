@@ -1064,6 +1064,9 @@ async def _schedule_fetch_async() -> dict[str, Any]:
         reaped = await _reap_stale_fetch_tasks(db)
         if reaped:
             logger.warning(f"Reaped {reaped} stale fetch task rows")
+            # reap 立即落库：与后续锚点创建共享同一事务时，调度流程任何
+            # 一步异常回滚都会连坐——实测僵尸行曾因此多挂 10+ 小时才被收。
+            await db.commit()
         busy = await _open_task_source_ids(db)
 
         # 覆盖节奏的 SQL 粗筛下界：全库最小覆盖值（NULL 不参与，缺省 60）。
@@ -1106,6 +1109,29 @@ async def _schedule_fetch_async() -> dict[str, Any]:
 
         # 已排队/执行中的信源不再重复入队 —— 这是队列自我放大的闸门
         due = [s for s in candidates if s.id not in busy]
+        skipped_queued = len(candidates) - len(due)
+
+        # 质量门槛：评估判为低质（quality_score < 阈值）的源不再消耗抓取/
+        # 评分/翻译预算。NULL（未评估）不拦 —— 新源先给机会。
+        # 背景：AI企业应用域 1315 个 active 源里 698 个评 0 分（聊天挂件
+        # 页/充值页/搜索页），曾以每天 200+ 篇的速度产出无关内容。
+        min_quality = settings.source_min_quality_score
+        if min_quality > 0:
+            before = len(due)
+            due = [
+                s
+                for s in due
+                if s.quality_score is None or s.quality_score >= min_quality
+            ]
+            skipped_low_quality = before - len(due)
+            if skipped_low_quality:
+                logger.info(
+                    f"Skipped {skipped_low_quality} low-quality sources "
+                    f"(quality_score < {min_quality})"
+                )
+        else:
+            skipped_low_quality = 0
+
         sources = [
             s
             for s in due
@@ -1113,7 +1139,6 @@ async def _schedule_fetch_async() -> dict[str, Any]:
                 s, now=now, one_hour_ago=one_hour_ago, today_start=today_start
             )
         ]
-        skipped_queued = len(candidates) - len(due)
         skipped_not_due = len(due) - len(sources)
 
         if not sources:
@@ -1122,6 +1147,7 @@ async def _schedule_fetch_async() -> dict[str, Any]:
                 "sources_queued": 0,
                 "skipped_already_queued": skipped_queued,
                 "skipped_not_due": skipped_not_due,
+                "skipped_low_quality": skipped_low_quality,
                 "message": (
                     f"All {skipped_queued} due sources are already queued or running"
                     if skipped_queued
@@ -1139,7 +1165,8 @@ async def _schedule_fetch_async() -> dict[str, Any]:
             f"(rss={rss_count}, web_scrape={scrape_count}, "
             f"interval_override={override_count}, "
             f"skipped_already_queued={skipped_queued}, "
-            f"skipped_not_due={skipped_not_due})"
+            f"skipped_not_due={skipped_not_due}, "
+            f"skipped_low_quality={skipped_low_quality})"
         )
 
         # Dispatch fetch tasks —— 先落 pending 锚点行，再入队
@@ -1160,6 +1187,7 @@ async def _schedule_fetch_async() -> dict[str, Any]:
             "sources_queued": queued,
             "skipped_already_queued": skipped_queued,
             "skipped_not_due": skipped_not_due,
+            "skipped_low_quality": skipped_low_quality,
             "message": f"Queued {queued} sources for fetching",
         }
 
@@ -1370,6 +1398,9 @@ def cleanup_old_articles(days: int = 90) -> dict[str, Any]:
         Dictionary with cleanup results
     """
     try:
+        from app.tasks.celery_app import mark_daily_task_started
+
+        mark_daily_task_started("cleanup-old-articles")
         return asyncio.run(_cleanup_old_articles_async(days))
     except Exception as e:
         logger.error(f"Error in cleanup_old_articles: {e}", exc_info=True)

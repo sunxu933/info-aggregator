@@ -196,6 +196,14 @@ class Settings(BaseSettings):
         default=12,
         description="Per-article HTTP timeout in seconds while backfilling dates",
     )
+    source_min_quality_score: float = Field(
+        default=0.3,
+        description=(
+            "Active sources with quality_score below this are skipped by the "
+            "fetch scheduler (NULL/unevaluated sources are NOT skipped, new "
+            "sources deserve a chance). Raise to tighten, set 0 to disable."
+        ),
+    )
 
     # 自动翻译（非中文文章 -> 中文）
     #
