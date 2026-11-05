@@ -213,9 +213,20 @@ async def _get_freshness(conn: asyncpg.Connection) -> dict[str, datetime | int |
     rows = await conn.fetch(
         r"""
         SELECT
-          (SELECT max(fetched_at)  FROM articles)                     AS last_fetch,
+          -- "最近一次采集" = **系统最近一次尝试采集的时刻**，不是"最近一篇文章
+          -- 自称的发布时间"。
+          --
+          -- 之前用 ``max(fetched_at) FROM articles`` —— 那是文章**原文的发布
+          -- 时间**。抓一批规范性文件库里的旧文件（发布于几个月前）时，
+          -- max(fetched_at) 就停在那个老日期上，于是报出
+          -- "采集停滞 9.2 小时（最后采集于 11-04 15:35）" —— 实际那 9.2
+          -- 小时里系统一直在正常抓取（每分钟都有新文章入库）。
+          --
+          -- ``sources.last_fetch_at`` 才是"采集管道还在动"的准确信号：每次
+          -- 抓取尝试都会更新它（``record_crawl_result`` 里无条件设置）。
+          (SELECT max(last_fetch_at) FROM sources)                AS last_fetch,
           (SELECT max(updated_at)   FROM articles WHERE "p2_raw_score" IS NOT NULL) AS last_score,
-          (SELECT count(*)          FROM articles WHERE fetched_at::date = (now() AT TIME ZONE 'UTC')::date) AS today_count,
+          (SELECT count(*)          FROM articles WHERE created_at::date = (now() AT TIME ZONE 'UTC')::date) AS today_count,
           (SELECT count(*)          FROM articles)                     AS total
         """
     )
