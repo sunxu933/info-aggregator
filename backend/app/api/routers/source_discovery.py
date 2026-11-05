@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.auth import require_api_key
 from app.core.task_broker import broker_delay
 from app.db.base import get_db
+from app.models.domain import Domain
 from app.models.source_discovery import (
     DISCOVERY_METHODS,
     PROMOTE_MIN_CONFIDENCE,

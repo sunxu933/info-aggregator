@@ -132,11 +132,11 @@ class TestTriggerDiscovery:
         client: AsyncClient,
         db_session: AsyncSession,
     ) -> None:
-        """Trigger discovery for an inactive domain.
+        """Trigger discovery for an inactive domain returns 400.
 
-        Note: The router accesses domain.is_active without parentheses
-        (it is a method, not a property), so the check is effectively
-        a no-op. The request should succeed.
+        2026-11-06 修复: 原实现 `not domain.is_active` 把方法对象当真值,
+        检查形同虚设 (inactive 域也能触发发现); 现已改为方法调用, 停用域
+        正确返回 400。本用例从"钉住 bug"改为"钉住修复"。
         """
         mock_result = MagicMock()
         mock_result.id = "fake-task-id"
@@ -149,10 +149,8 @@ class TestTriggerDiscovery:
         response = await client.post(
             f"/api/v1/source-discovery/discoveries/trigger/{domain.id}"
         )
-        # The router has a bug: domain.is_active is accessed as an attribute
-        # instead of calling domain.is_active(). A method object is always
-        # truthy, so the check never raises 400.
-        assert response.status_code == 200
+        assert response.status_code == 400
+        assert "not active" in response.json()["detail"]
 
 
 # ---------------------------------------------------------------------------
@@ -1595,18 +1593,17 @@ class TestTriggerDiscoveryIsActiveCheck:
         which evaluates the method object (always truthy). To actually hit the
         400 branch, we replace is_active with a property that returns False.
         """
-        from unittest.mock import PropertyMock
+        # 2026-11-06 修复后 router 直接调用 domain.is_active(), 无需再
+        # 用 PropertyMock 强制改写 —— 播种 inactive 域即可覆盖 400 分支。
+        domain = _seed_domain(db_session, "InactiveCheckedDomain", "inactive")
+        db_session.add(domain)
+        await db_session.commit()
 
-        with patch.object(Domain, "is_active", new_callable=PropertyMock, return_value=False):
-            domain = _seed_domain(db_session, "InactiveCheckedDomain", "inactive")
-            db_session.add(domain)
-            await db_session.commit()
-
-            response = await client.post(
-                f"/api/v1/source-discovery/discoveries/trigger/{domain.id}"
-            )
-            assert response.status_code == 400
-            assert "not active" in response.json()["detail"]
+        response = await client.post(
+            f"/api/v1/source-discovery/discoveries/trigger/{domain.id}"
+        )
+        assert response.status_code == 400
+        assert "not active" in response.json()["detail"]
 
 
 @pytest.mark.asyncio
