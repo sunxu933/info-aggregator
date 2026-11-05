@@ -24,9 +24,10 @@ WSL,连体检脚本 runtime_health.py 也不再探测发行版内部 —— 因�
 `wsl -d ...` 调用都会把发行版重新拉起来,等于一个隐形的 keeper。
 
 设计约束:
-  - 只 start 不 kill: 停止一律用 stop_all.py; 停止后看门狗会在下一个
-    周期内把栈拉回来 -- 这是自愈栈的既定行为, 长期停机请先删/禁用计划
-    任务 (见 scripts/register_watchdog_tasks.py)。
+  - 只 start 不 kill: 停止一律用 stop_all.py; stop_all 会写
+    logs/watchdog-pause 暂停自愈 (每轮直接跳过, 不再把栈拉回),
+    start_all 清除该标记恢复自愈。长期停机仍可禁用计划任务
+    (见 scripts/register_watchdog_tasks.py)。
   - 重复启动防护: backend/frontend 靠冷却期 (同一服务 300 秒内不重复
     拉起, 状态记在 logs/watchdog-state.json); celery 复用 _celery_guard
     的 PID+命令行校验, 活着的 worker 会被 launch_worker.py 自行跳过。
@@ -67,6 +68,7 @@ LOG_DIR = PROJECT_DIR / "logs"
 PYTHON = BACKEND_DIR / "venv" / "Scripts" / "python.exe"
 LOCK_FILE = LOG_DIR / "watchdog.lock"
 STATE_FILE = LOG_DIR / "watchdog-state.json"
+PAUSE_FILE = LOG_DIR / "watchdog-pause"
 LOG_FILE = LOG_DIR / "watchdog.log"
 
 # Make stdout/stderr safe on a Chinese Windows console (code page 936).
@@ -452,6 +454,11 @@ def _enforce_pass_budget(started: float) -> None:
 
 def run_once() -> bool:
     """One check-and-heal pass. Returns True when everything is up."""
+    if PAUSE_FILE.exists():
+        # stop_all.py writes this flag: while it (or a deliberate
+        # maintenance stop) holds, healing must not resurrect the stack.
+        log("paused: logs/watchdog-pause present - skipping pass")
+        return True
     log("=== watchdog pass start ===")
     budget = threading.Thread(
         target=_enforce_pass_budget, args=(time.monotonic(),), daemon=True

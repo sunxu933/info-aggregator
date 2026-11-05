@@ -8,12 +8,17 @@ skipped. A PID that was reused by an unrelated program (e.g. svchost) is
 detected via its command line and treated as stale.
 """
 import locale
+import msvcrt
 import subprocess
 import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PID_DIR = SCRIPT_DIR.parent / "logs"
+LAUNCH_LOCK_FILE = PID_DIR / "celery-launch.lock"
 
 # Absolute path to Windows PowerShell (wmic is deprecated/absent on modern
 # Windows, and "powershell" is often not on PATH for detached child processes).
@@ -179,3 +184,53 @@ def claim_pid(role: str, pid: int) -> None:
     pf = _pid_file(role)
     PID_DIR.mkdir(parents=True, exist_ok=True)
     pf.write_text(str(pid))
+
+
+@contextmanager
+def launch_lock(timeout: float = 60.0) -> Iterator[bool]:
+    """Cross-process lock serializing launcher check-then-spawn sections.
+
+    The role guards in launch_worker.py / launch_beat.py are check-then-spawn:
+    two launchers that both pass find_role_pids() before either spawn becomes
+    visible would each start their own celery process (double beat = double
+    schedule = double LLM billing). Holding this OS-level byte lock makes the
+    whole check+spawn section atomic for every caller (start_all, watchdog,
+    manual runs). The lock belongs to the file handle, so the kernel releases
+    it when the holding process exits -- a crashed launcher cannot leave it
+    stale, and the spawned (DETACHED, close_fds=True) celery child never
+    inherits it.
+
+    Callers WAIT for the lock (start_all launches worker-then-beat only 3s
+    apart; giving up on a busy lock would leave beat unstarted, observed
+    2026-11-05). Yields False only after ``timeout`` seconds -- treat that as
+    "another launcher is stuck holding the lock" and skip.
+    """
+    PID_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        # The handle must outlive this block: it owns the byte lock, and the
+        # finally below (or process death) is what releases it.
+        handle = open(LAUNCH_LOCK_FILE, "a+b")  # noqa: SIM115 - intentional
+    except OSError:
+        # Lock file unusable (permissions?): degrade to unlocked behaviour
+        # rather than blocking startup entirely.
+        yield True
+        return
+    try:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            try:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(0.5)
+        try:
+            yield True
+        finally:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    finally:
+        handle.close()

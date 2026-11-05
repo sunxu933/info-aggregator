@@ -1,5 +1,6 @@
 """Detached launcher for backend uvicorn (no console window via pythonw.exe)."""
 import os
+import socket
 import subprocess
 from pathlib import Path
 
@@ -21,6 +22,24 @@ env = os.environ.copy()
 env["PYTHONPATH"] = str(BACKEND_DIR)
 # .env 含中文注释, 强制 UTF-8 模式避免 GBK 解码崩溃
 env["PYTHONUTF8"] = "1"
+
+
+def _port_up(port: int, timeout: float = 1.0) -> bool:
+    """True when something already accepts connections on 127.0.0.1:port."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+if _port_up(8000):
+    # start_all and the watchdog can both reach this launcher while a backend
+    # is already serving. Spawning anyway would create a process that dies on
+    # 'address already in use' AND overwrite backend.pid with that dead PID,
+    # breaking stop_all's PID-file layer (observed 2026-11-05).
+    print("SKIP: backend already listening on :8000")
+    raise SystemExit(0)
 
 with open(LOG_FILE, "ab") as logf:
     proc = subprocess.Popen(

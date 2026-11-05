@@ -15,6 +15,7 @@ dev automatically and says so in the log.
 """
 import os
 import shutil
+import socket
 import subprocess
 from pathlib import Path
 
@@ -54,6 +55,23 @@ if mode == "production" and not BUILD_MARKER.exists():
     mode = "development"
 
 next_args = ["start" if mode == "production" else "dev", "-p", "3000"]
+
+
+def _port_up(port: int, timeout: float = 1.0) -> bool:
+    """True when something already accepts connections on 127.0.0.1:port."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+if _port_up(3000):
+    # Same reason as launch_backend.py: spawning against an occupied port
+    # creates an instantly-dead process and overwrites frontend.pid with a
+    # dead PID (observed 2026-11-05).
+    print("SKIP: frontend already listening on :3000")
+    raise SystemExit(0)
 
 with open(LOG_FILE, "ab") as logf:
     logf.write(

@@ -23,6 +23,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
 PYTHON = sys.executable
+PAUSE_FLAG = PROJECT_DIR / "logs" / "watchdog-pause"
 
 # Make stdout/stderr safe on a Chinese Windows console (code page 936).
 sys.path.insert(0, str(PROJECT_DIR / "backend"))
@@ -80,6 +81,12 @@ def main() -> None:
     print("  info-aggregator 全栈无窗口启动")
     print("=" * 60)
 
+    if PAUSE_FLAG.exists():
+        # stop_all.py paused the watchdog so it would not resurrect the stack;
+        # starting the stack means auto-healing should resume.
+        PAUSE_FLAG.unlink(missing_ok=True)
+        print("  已清除看门狗暂停标记 (watchdog-pause)")
+
     if not start_redis():
         print("  !! Redis 启动失败. 继续启动其余进程, 但队列/缓存功能不可用.")
     print()
@@ -118,7 +125,7 @@ def main() -> None:
     print("    health   : http://localhost:8000/health")
     print()
     print("  日志: info-aggregator/logs/*.log")
-    print("  停止: python scripts/stop_all.py")
+    print("  停止: python scripts/stop_all.py (自动暂停看门狗, 下次 start_all 恢复)")
 
 
 if __name__ == "__main__":

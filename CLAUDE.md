@@ -546,6 +546,30 @@ ID 118 就是 BootTrigger 的标记。机器 00:06:11 重启 → 开机后 1 分
 > (技术备注:本机 `HiberbootEnabled=1`,关机是混合关机、BootTrigger 不触发,
 > 当初才需要用 `/r` 验证;现在结论已拿到,这条路不用再走。)
 
+### stop_all 会暂停看门狗;launcher 全带守卫 + 原子锁(2026-11-05)
+
+**stop 停不干净的真凶是看门狗复活,不是杀不掉**:计划任务每 5 分钟一轮,
+stop_all 之前只打印提示不处理,"停止"必然在 5 分钟内被拉回。现在的契约:
+
+- **stop_all.py**:先写 `logs/watchdog-pause`(`run_once` 见到即整轮跳过),
+  再杀在跑的看门狗实例(树杀连带其 launcher 子进程),然后才走
+  PID 文件 → 端口兜底 → celery 扫描三层。
+- **start_all.py**:启动时清除 `watchdog-pause`,自愈恢复。
+- **launch_backend / launch_frontend**:端口已被监听即 SKIP。此前盲目
+  spawn 会造出"端口占用即死"的进程,并把 backend.pid/frontend.pid
+  **覆盖成死 PID**(实测:31032/9908),削弱 stop_all 的 PID 文件层。
+- **`_celery_guard.launch_lock()`**:msvcrt 字节锁把 celery launcher 的
+  check-then-spawn 变成跨进程原子。锁**要等 60s 而不是撞了就跳过** ——
+  start_all 的 worker→beat 只隔 3s,launch_worker 持锁做两次进程快照
+  就超过 3s,beat 撞锁即退会让它永远起不来(实测踩过)。锁属于文件句柄,
+  进程死亡由内核自动释放,崩溃不会残留死锁。
+- **celery 每角色 = 父+子两个 OS 进程**(pythonw 父 + billiard 子),
+  `find_role_pids` 已按 ppid 去重 —— 别拿任务管理器的进程数判重复。
+- **诊断自匹配陷阱**:命令行里同时含 'celery'(比如 `from _celery_guard
+  import ...`)和 'beat' 的进程会被 `_matches_role` 当成 beat —— 用
+  `python -c` 内联检查 beat 必然多出一个"幻影 PID"(每次还在变)。
+  要查角色进程数,用独立脚本文件、角色名硬编码在文件里。
+
 ### 监控探针要用 settings,不能用 os.getenv(2026-11-05)
 
 `checks.check_deepseek()` 用 `os.getenv("SCORING_API_KEY")` 取密钥 —— 但

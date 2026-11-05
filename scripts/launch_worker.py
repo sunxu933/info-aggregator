@@ -15,7 +15,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from _celery_guard import claim_pid, find_role_pids, prune_extra
+from _celery_guard import claim_pid, find_role_pids, launch_lock, prune_extra
 
 PROJECT_DIR = SCRIPT_DIR.parent
 BACKEND_DIR = PROJECT_DIR / "backend"
@@ -85,11 +85,24 @@ def _rotate_log_if_large(max_bytes: int = 50 * 1024 * 1024) -> None:
         print(f"WARN: could not rotate {LOG_FILE}: {exc}")
 
 
-_rotate_log_if_large()
+# The guard inside _start_worker is check-then-spawn: without a cross-process
+# lock, a watchdog tick racing a manual start_all could both pass the guard
+# and each spawn a worker. The lock makes check+spawn atomic for every caller
+# and is WAITED for (start_all launches worker-then-beat only 3s apart, so a
+# busy lock usually means the other launcher is mid-spawn, not stuck).
+with launch_lock() as locked:
+    if not locked:
+        # Only reached when another launcher held the lock for the full
+        # wait window -- i.e. it is stuck, not merely mid-spawn (a normal
+        # concurrent launch is absorbed by waiting for the lock).
+        print("SKIP: celery start lock stayed busy; another launcher stuck?")
+        sys.exit(0)
 
-with open(LOG_FILE, "ab") as logf:
-    # Worker 1: fetch + scoring (time-sensitive, must not be blocked)
-    _start_worker("fetch", "fetch,scoring,celery,default", logf)
+    _rotate_log_if_large()
 
-    # Worker 2: discovery (long-running crawling, OK to be slow)
-    _start_worker("discovery", "discovery", logf)
+    with open(LOG_FILE, "ab") as logf:
+        # Worker 1: fetch + scoring (time-sensitive, must not be blocked)
+        _start_worker("fetch", "fetch,scoring,celery,default", logf)
+
+        # Worker 2: discovery (long-running crawling, OK to be slow)
+        _start_worker("discovery", "discovery", logf)
