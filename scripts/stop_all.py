@@ -44,6 +44,10 @@ try:
 except Exception:  # noqa: BLE001 - never block shutdown on a console tweak
     pass
 
+# 复用 _celery_guard 的进程查询工具 (绝对路径 PowerShell + 命令行读取)。
+sys.path.insert(0, str(PROJECT_DIR / "scripts"))
+from _celery_guard import _POWERSHELL_EXE, _pid_cmdline  # noqa: E402
+
 PID_FILES = [
     "backend.pid",
     "celery-worker.pid",
@@ -74,8 +78,33 @@ def kill_tree(pid: str) -> None:
     print(f"    taskkill -> {r.stdout.strip() or r.stderr.strip() or 'ok'}")
 
 
+# 杀前身份校验的标记: 命令行含任一标记才认定是本项目进程。
+_OWN_MARKERS = ("info-aggregator", "celery", "uvicorn", "next")
+
+
+def _belongs_to_project(pid: str) -> tuple[bool, str]:
+    """(是否属于本项目, 判定说明), 供按 PID 硬杀前的身份校验。
+
+    PID 文件可能过期 (PID 已被无关进程复用), 端口兜底更是"谁占端口杀谁"
+    -- 而 taskkill /F /T 是连树硬杀, 杀错进程的代价远大于漏杀一个本就
+    将死的进程。判定标准: 命令行含 info-aggregator / celery / uvicorn /
+    next 任一标记。拿不到命令行 (进程刚退出、权限不足等) 一律保守不杀。
+    """
+    try:
+        cmdline = _pid_cmdline(int(pid))
+    except (OSError, ValueError):
+        return False, "无法读取进程命令行"
+    if cmdline is None:
+        return False, "拿不到命令行 (进程可能刚退出), 保守不杀"
+    low = cmdline.lower()
+    for marker in _OWN_MARKERS:
+        if marker in low:
+            return True, marker
+    return False, f"命令行不像本项目进程: {cmdline[:120]!r}"
+
+
 def kill_from_pid_files() -> int:
-    """Kill processes recorded in logs/*.pid."""
+    """Kill processes recorded in logs/*.pid (杀前校验进程身份)."""
     killed = 0
     for name in PID_FILES:
         pf = LOG_DIR / name
@@ -87,8 +116,14 @@ def kill_from_pid_files() -> int:
             pid = ""
         if pid.isdigit():
             print(f"  {name} PID={pid}")
-            kill_tree(pid)
-            killed += 1
+            owned, reason = _belongs_to_project(pid)
+            if owned:
+                kill_tree(pid)
+                killed += 1
+            else:
+                # 身份不符宁漏杀不误杀: PID 可能已被无关程序复用。
+                print(f"    跳过硬杀 (身份不符: {reason})")
+        # PID 文件本身无论如何都清掉, 下次启动会重写。
         with contextlib.suppress(OSError):
             pf.unlink()
     return killed
@@ -108,7 +143,7 @@ def find_celery_processes() -> list[str]:
         "Select-Object -ExpandProperty ProcessId"
     )
     result = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", ps],
+        [_POWERSHELL_EXE, "-NoProfile", "-Command", ps],
         capture_output=True,
         text=True,
         timeout=60,
@@ -162,7 +197,7 @@ def find_watchdog_processes() -> list[str]:
         "Select-Object -ExpandProperty ProcessId"
     )
     result = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", ps],
+        [_POWERSHELL_EXE, "-NoProfile", "-Command", ps],
         capture_output=True,
         text=True,
         timeout=60,
@@ -202,7 +237,12 @@ def main() -> None:
         pid = get_listener_pid(port)
         if pid:
             print(f"    {name} (port {port}) PID={pid}")
-            kill_tree(pid)
+            # 端口可能被无关程序占用: 同样校验身份后才动手。
+            owned, reason = _belongs_to_project(pid)
+            if owned:
+                kill_tree(pid)
+            else:
+                print(f"      跳过硬杀 (身份不符: {reason})")
         else:
             print(f"    {name} (port {port}) 未运行")
 

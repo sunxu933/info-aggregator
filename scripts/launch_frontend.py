@@ -17,6 +17,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 DETACHED_PROCESS = 0x00000008
@@ -24,6 +25,9 @@ CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NO_WINDOW = 0x08000000
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+from _celery_guard import launch_lock  # noqa: E402  (需要先有 SCRIPT_DIR)
+
 PROJECT_DIR = SCRIPT_DIR.parent
 FRONTEND_DIR = PROJECT_DIR / "frontend"
 LOG_FILE = str(PROJECT_DIR / "logs" / "frontend.log")
@@ -66,25 +70,34 @@ def _port_up(port: int, timeout: float = 1.0) -> bool:
         return False
 
 
-if _port_up(3000):
-    # Same reason as launch_backend.py: spawning against an occupied port
-    # creates an instantly-dead process and overwrites frontend.pid with a
-    # dead PID (observed 2026-11-05).
-    print("SKIP: frontend already listening on :3000")
-    raise SystemExit(0)
+# 端口检查 + spawn + 写 PID 是 check-then-spawn: 与 launch_backend.py 相同
+# 的竞态 (并发 spawn 一个即死进程, frontend.pid 被死 PID 覆盖, observed
+# 2026-11-05)。参照 launch_worker.py 用 launch_lock 把整段变为跨进程原子。
+with launch_lock() as locked:
+    if not locked:
+        # 只在锁被卡住的 launcher 占满整个等待窗时到达; 正常并发会被等待吸收。
+        print("SKIP: launch lock stayed busy; another launcher stuck?")
+        raise SystemExit(0)
 
-with open(LOG_FILE, "ab") as logf:
-    logf.write(
-        f"\n--- launching frontend in {mode} mode "
-        f"(distDir={dist_dir}): next {' '.join(next_args)}\n".encode()
-    )
-    logf.flush()
-    proc = subprocess.Popen(
-        [node_exe, next_js, *next_args],
-        cwd=str(FRONTEND_DIR), env=env,
-        stdout=logf, stderr=logf, stdin=subprocess.DEVNULL,
-        creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
-        close_fds=True,
-    )
-Path(PID_FILE).write_text(str(proc.pid))
-print(f"FRONTEND_PID={proc.pid} MODE={mode}")
+    if _port_up(3000):
+        # Same reason as launch_backend.py: spawning against an occupied port
+        # creates an instantly-dead process and overwrites frontend.pid with a
+        # dead PID (observed 2026-11-05).
+        print("SKIP: frontend already listening on :3000")
+        raise SystemExit(0)
+
+    with open(LOG_FILE, "ab") as logf:
+        logf.write(
+            f"\n--- launching frontend in {mode} mode "
+            f"(distDir={dist_dir}): next {' '.join(next_args)}\n".encode()
+        )
+        logf.flush()
+        proc = subprocess.Popen(
+            [node_exe, next_js, *next_args],
+            cwd=str(FRONTEND_DIR), env=env,
+            stdout=logf, stderr=logf, stdin=subprocess.DEVNULL,
+            creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+            close_fds=True,
+        )
+    Path(PID_FILE).write_text(str(proc.pid))
+    print(f"FRONTEND_PID={proc.pid} MODE={mode}")

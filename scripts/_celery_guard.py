@@ -121,7 +121,10 @@ def _matches_role(cmdline: str, role: str) -> bool:
     if role == "beat":
         # celery beat: contains 'beat' but is not a worker.
         return "beat" in low and "worker" not in low
-    return f"hostname={role}" in low
+    # 锚在 nodename 的 @ 上而不是前缀子串: hostname 形如 fetch@%h, 若只匹配
+    # "hostname=fetch", --hostname=fetch2@%h 会被 role="fetch" 误认。
+    # celery 的 nodename 一律以 @ 结尾, 短参数形式 -n fetch@%h 一并兼容。
+    return f"hostname={role}@" in low or f"-n {role}@" in low
 
 
 def kill_pids(pids: list[int]) -> int:

@@ -31,13 +31,13 @@ WSL,连体检脚本 runtime_health.py 也不再探测发行版内部 —— 因�
   - 重复启动防护: backend/frontend 靠冷却期 (同一服务 300 秒内不重复
     拉起, 状态记在 logs/watchdog-state.json); celery 复用 _celery_guard
     的 PID+命令行校验, 活着的 worker 会被 launch_worker.py 自行跳过。
-  - 并发互斥: logs/watchdog.lock 按修改时间判活, 超过 10 分钟视为死锁
-    可接管; 同一时刻只有一个实例真正执行检查, 避免 --once 与循环模式
-    双实例同时 spawn。
+  - 并发互斥: logs/watchdog.lock 用 msvcrt 字节锁 (锁属于文件句柄, 进程
+    退出/崩溃时由内核自动释放, 不会留下需要判活接管的死锁); 同一时刻只
+    有一个实例真正执行检查, 避免 --once 与循环模式双实例同时 spawn。
   - 单轮熔断: 一轮检查有硬性时限 (PASS_TIMEOUT_SECONDS)。WMI/PowerShell
     调用曾经把整轮卡死, 计划任务随后报"已有实例在运行", 之后每一轮都被
-    跳过 -- 整个看门狗就此静默失灵。现在超时即自杀: 锁变成死 PID, 下一
-    轮由 acquire_lock 接管。
+    跳过 -- 整个看门狗就此静默失灵。现在超时即自杀: 进程一死内核立刻
+    释放字节锁, 下一轮畅通无阻。
   - 单项隔离: 任何一项检查抛异常只记录不中断整轮, 避免一个坏检查饿死
     其它组件的自愈。
   - 日志: logs/watchdog.log, 全 ASCII 行 (>5MB 轮转到 .log.1), 规避
@@ -53,6 +53,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import msvcrt
 import os
 import socket
 import subprocess
@@ -81,7 +82,13 @@ except Exception:  # noqa: BLE001 - never block startup on a console tweak
     pass
 
 sys.path.insert(0, str(SCRIPT_DIR))
-from _celery_guard import find_role_pids, process_snapshot, prune_extra  # noqa: E402
+from _celery_guard import (  # noqa: E402
+    _POWERSHELL_EXE,
+    find_role_pids,
+    launch_lock,
+    process_snapshot,
+    prune_extra,
+)
 from start_redis import (  # noqa: E402
     MEMURAI_SERVICE,
     redis_ping,
@@ -97,7 +104,6 @@ from start_redis import (  # noqa: E402
 CREATE_NO_WINDOW = 0x08000000
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
-LOCK_STALE_SECONDS = 600  # 锁超过 10 分钟没有心跳视为死锁, 可接管
 RESTART_COOLDOWN_SECONDS = 300  # 同一服务两次拉起之间的最小间隔
 LOG_ROTATE_BYTES = 5 * 1024 * 1024
 PORT_WAIT_SECONDS = 20  # 刚拉起后等待端口就绪的上限
@@ -153,60 +159,62 @@ def save_state(state: dict[str, dict[str, float]]) -> None:
         pass
 
 
-def _pid_alive(pid: int) -> bool:
-    """True when a Windows process with this PID exists.
-
-    Uses the Win32 API directly: spawning PowerShell for a liveness check is
-    both slow and occasionally hangs (WMI provider stalls observed twice).
-    """
-    try:
-        import ctypes
-
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        handle = kernel32.OpenProcess(0x1000, False, pid)  # SYNCHRONIZE
-        if handle:
-            kernel32.CloseHandle(handle)
-            return True
-        # ERROR_ACCESS_DENIED (5) means the process exists but is not ours.
-        return ctypes.get_last_error() == 5
-    except Exception:  # noqa: BLE001 - liveness check must never raise
-        return False
+# acquire_lock 成功后持有的句柄: 它是 watchdog.lock 字节锁的真正载体,
+# 必须活到 release_lock (或进程退出, 由内核自动释放)。
+_LOCK_HANDLE = None
 
 
 def acquire_lock() -> bool:
-    """Take the watchdog lock; False when another live instance holds it."""
+    """Take the watchdog lock; False when another live instance holds it.
+
+    旧实现是"读 PID -> 判活 -> 覆写文件"三步, 步骤之间另一个实例可以插进
+    来, 两个实例都认为自己拿到了锁 (TOCTOU)。现改为 msvcrt 字节锁 (与
+    _celery_guard.launch_lock 同型): 同一时刻只有一个进程能锁上同一个字节;
+    锁属于文件句柄, 进程退出/崩溃时内核自动释放, 不可能留下需要按修改
+    时间判活接管的死锁。保持"计划任务重叠触发时第二个实例立即退出"的
+    既有语义 (不等待, 拿不到就 False)。
+    """
+    global _LOCK_HANDLE
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    me = os.getpid()
-    if LOCK_FILE.exists():
-        holder = ""
-        age = LOCK_STALE_SECONDS + 1
-        try:
-            age = time.time() - LOCK_FILE.stat().st_mtime
-            holder = LOCK_FILE.read_text(encoding="utf-8", errors="replace").strip()
-        except OSError:
-            pass
-        if holder.isdigit() and int(holder) != me:
-            if _pid_alive(int(holder)):
-                return False
-            # The holder died without releasing (killed watchdog): stale lock.
-            log(f"lock: stale lock from dead PID {holder}, taking over")
-        elif age < LOCK_STALE_SECONDS:
-            # The PID could not be parsed, but the file is fresh -- treat it
-            # as held by a running instance rather than stomping on it.
-            return False
     try:
-        LOCK_FILE.write_text(str(me), encoding="utf-8")
+        # 句柄必须活到 release_lock: 它才是字节锁的真正载体 (进程死亡时
+        # 内核关句柄即释放)。SIM115: 有意跨函数持有, 不在此处关闭。
+        handle = open(LOCK_FILE, "a+b")  # noqa: SIM115 - intentional
     except OSError:
         return False
+    try:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        # 已有实例持锁 (或锁文件不可锁): 立即退让。
+        handle.close()
+        return False
+    # 锁文件里写 PID 仅为运维肉眼排查, 锁本身不依赖文件内容。
+    try:
+        handle.seek(0)
+        handle.truncate()
+        handle.write(str(os.getpid()).encode("ascii"))
+        handle.flush()
+    except OSError:
+        pass
+    _LOCK_HANDLE = handle
     return True
 
 
 def release_lock() -> None:
+    """Release the watchdog lock (unlock + close; 锁文件保留不删)."""
+    global _LOCK_HANDLE
+    handle = _LOCK_HANDLE
+    _LOCK_HANDLE = None  # 先清引用, release 幂等 (重复调用无事可做)。
+    if handle is None:
+        return  # 没拿过锁 (acquire 失败/未调用), 无事可做。
     try:
-        if LOCK_FILE.read_text(encoding="utf-8", errors="replace").strip() == str(
-            os.getpid()
-        ):
-            LOCK_FILE.unlink(missing_ok=True)
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+    try:
+        handle.close()
     except OSError:
         pass
 
@@ -359,11 +367,22 @@ def check_celery_roles(
     for role in roles:
         found = find_role_pids(role)
         if len(found) > 1:
-            killed = prune_extra(role)
-            log(
-                f"celery {role}: {len(found)} live processes -> kept 1, "
-                f"killed {killed}"
-            )
+            # prune_extra 内部是"杀旧留新 + 改写 PID 文件"的 check-then-act,
+            # 与 launcher 的 check-then-spawn 共用竞态窗口 (launcher 刚 spawn
+            # 的进程可能在这里被当成重复杀掉)。必须持同一把 launch_lock 才能
+            # 动手; 锁忙 (30s 内没等到, 即有 launcher 卡住) 时跳过本轮,
+            # 留到下一轮再收。
+            killed = []
+            with launch_lock(timeout=30) as locked:
+                if locked:
+                    killed = prune_extra(role)
+            if locked:
+                log(
+                    f"celery {role}: {len(found)} live processes -> kept 1, "
+                    f"killed {killed}"
+                )
+            else:
+                log(f"celery {role}: launch lock busy, prune deferred")
             found = find_role_pids(role)
         if not found:
             missing.append(role)
@@ -400,8 +419,10 @@ def check_postgres(state: dict[str, dict[str, float]], now: float) -> bool:
     log("postgres: DOWN (port 5433) -> starting the Windows service")
     restart_if_due("postgres", "__service__", state, now)
     try:
+        # 计划任务拉起看门狗时 PATH 可能缺失, 裸 "powershell" 会直接
+        # FileNotFoundError: 一律用 _celery_guard 的绝对路径常量。
         result = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+            [_POWERSHELL_EXE, "-NoProfile", "-NonInteractive", "-Command",
              f"Start-Service -Name '{PG_SERVICE}'"],
             capture_output=True,
             text=True,
@@ -438,8 +459,9 @@ def _enforce_pass_budget(started: float) -> None:
     scheduled task then refused every later run with "an instance is already
     running" and the whole stack lost its protection without a word in the
     log. Dying on purpose turns that into a visible, recoverable failure --
-    the lock keeps a dead PID, which ``acquire_lock`` recognises and takes
-    over on the next run.
+    the watchdog lock is a byte lock owned by this process' file handle, so
+    the kernel releases it the moment the process dies and the next run
+    proceeds without any stale-takeover logic.
     """
     while True:
         time.sleep(5)
@@ -504,10 +526,13 @@ def run_once() -> bool:
     # processes would fire the same periodic schedule repeatedly, which
     # means repeated fetches and repeated LLM billing).
     with guard("celery"):
-        check_celery_roles(state, now, CELERY_WORKER_ROLES, "launch_worker.py",
-                           "celery-workers")
+        if not check_celery_roles(state, now, CELERY_WORKER_ROLES,
+                                  "launch_worker.py", "celery-workers"):
+            all_ok = False  # 与 postgres/backend/frontend 同口径如实上报
     with guard("celery-beat"):
-        check_celery_roles(state, now, ("beat",), "launch_beat.py", "celery-beat")
+        if not check_celery_roles(state, now, ("beat",), "launch_beat.py",
+                                  "celery-beat"):
+            all_ok = False
 
     log(f"=== watchdog pass end (all_ok={all_ok}) ===")
     return all_ok
