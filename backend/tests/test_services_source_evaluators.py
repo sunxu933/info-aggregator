@@ -810,6 +810,67 @@ class TestFrequencyEvaluator:
             assert updated.update_frequency == 12.0
             assert updated.update_frequency_confidence == 0.8
 
+    async def test_update_source_frequency_no_history_uses_fallback(
+        self, db_session
+    ) -> None:
+        """No measurable cadence -> prior from settings, confidence stays 0.0.
+
+        Without the fallback the 4th quality dimension stays NULL forever
+        for history-less sources and the fetch scheduler's quality gate
+        becomes a no-op (2026-11-05 incident).
+        """
+        evaluator = FrequencyEvaluator(db_session)
+
+        source = Source(
+            id=1,
+            name="New Source",
+            url="https://new.com",
+            source_type="blog",
+            status="active",
+            update_frequency=None,
+            update_frequency_confidence=None,
+        )
+
+        with patch.object(evaluator, "estimate_update_frequency", return_value={
+            "hours_between_updates": None,
+            "confidence": 0.0,
+            "articles_per_day": 0.0,
+            "category": "inactive",
+        }):
+            updated = await evaluator.update_source_frequency(source)
+
+            assert updated.update_frequency == 72.0  # settings prior
+            assert updated.update_frequency_confidence == 0.0  # assumed, not measured
+
+    async def test_update_source_frequency_fallback_disabled(
+        self, db_session
+    ) -> None:
+        """fallback=0 disables the prior: frequency stays NULL (old behavior)."""
+        evaluator = FrequencyEvaluator(db_session)
+
+        source = Source(
+            id=1,
+            name="No Fallback",
+            url="https://no-fallback.com",
+            source_type="blog",
+            status="active",
+            update_frequency=None,
+            update_frequency_confidence=None,
+        )
+
+        with patch.object(evaluator, "estimate_update_frequency", return_value={
+            "hours_between_updates": None,
+            "confidence": 0.0,
+            "articles_per_day": 0.0,
+            "category": "inactive",
+        }), patch(
+            "app.core.config.settings.source_frequency_fallback_hours", 0.0
+        ):
+            updated = await evaluator.update_source_frequency(source)
+
+            assert updated.update_frequency is None
+            assert updated.update_frequency_confidence == 0.0
+
     async def test_calculate_regularity_with_none_dates(self, db_session) -> None:
         """Test regularity returns 0 when all intervals are None (no valid intervals)."""
         evaluator = FrequencyEvaluator(db_session)

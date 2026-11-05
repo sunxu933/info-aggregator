@@ -1009,10 +1009,29 @@ active 源里 **698 个 quality_score=0.0**(livechat 聊天挂件页、CSDN 充�
 的相关用例都锁住了这个约定(缺维→None;真 0 分用例必须四维齐且
 frequency 用 `update_frequency=100000.0` 让 exp(-h/72) 下溢到 ~0)。
 
-**遗留**:`update_frequency` 死字段的深层修复(estimate 加 fallback
-默认值)未做 —— 属产品决策。当前语义下自洽:源至少抓出过带日期的
-文章才会被评出频率分,评不出就保持 NULL 过门槛。注意它和 P6
-(published_at 回填)间接相关:回填成功 → 频率估计开始有输入。
+**后续(同日落地,两层)**:`update_frequency` 死字段已修 —— 端到端验证
+时又挖出**结构性根因**:每日评估任务走的
+`SourceService.evaluate_source_quality` 只评三维,**从不调用**
+`update_source_frequency`(调它的只有 manager 路径,而任务不走)——
+这就是全库 1729 源 0 个非 NULL 的直接原因。修法:
+
+1. `SourceService.evaluate_source_quality` 补上第 4 维频率评估(在
+   influence 之后、总分之前);
+2. `update_source_frequency` 在估计不出节奏时(90 天无带日期文章)
+   写入可配置先验 `settings.source_frequency_fallback_hours`
+   (默认 72h),confidence 保持 0.0(测得与假定在数据里可区分;
+   设 0 可关闭恢复旧行为)。
+
+实测(源 #60,无历史 rss):freq=72.0/conf=0.0,四维实分 0.3986 =
+0.25×0.30 + 1.0×0.25 + 0×0.25 + exp(-72/72)×0.20,过门槛。有历史后
+测量值自然替换先验。注意它和 P6(published_at 回填)间接相关:回填
+成功 → 频率估计开始有真实输入。
+
+**域 9 决策(同日审计)**:148 个 suspended 源(rss 141 / web 7)的
+高分全是旧三轮评分时代的**陈旧遗留**;抽样看头部,Berkeley 教授个人
+主页、WordPress 插件页、开源协议页 —— 与当年清出去的聊天挂件/充值页
+同一类垃圾。**不恢复**;域 9 若要重启,应走修复后的评估器做全新发现,
+不是解冻旧池。
 
 ---
 

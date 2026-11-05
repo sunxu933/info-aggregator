@@ -270,6 +270,15 @@ class FrequencyEvaluator:
         """
         Update frequency metrics for a source.
 
+        When the source has no measurable cadence yet (no dated articles in
+        the last 90 days), a configurable prior is written instead of None
+        (with the estimate's 0.0 confidence so measured vs assumed stays
+        distinguishable in data). Without this fallback update_frequency
+        stays NULL forever for history-less sources, which keeps
+        calculate_quality_score() at NULL and turns the fetch scheduler's
+        quality gate into a no-op (observed 2026-11-05: whole field dead,
+        0/1729 non-NULL after months of operation).
+
         Args:
             source: Source instance
             force: Force recalculation
@@ -277,9 +286,15 @@ class FrequencyEvaluator:
         Returns:
             Updated Source instance
         """
+        from app.core.config import settings
+
         estimate = await self.estimate_update_frequency(source)
 
-        source.update_frequency = estimate["hours_between_updates"]
+        hours = estimate["hours_between_updates"]
+        if hours is None and settings.source_frequency_fallback_hours > 0:
+            hours = settings.source_frequency_fallback_hours
+
+        source.update_frequency = hours
         source.update_frequency_confidence = estimate["confidence"]
 
         return source

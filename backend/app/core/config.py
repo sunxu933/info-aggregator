@@ -204,6 +204,16 @@ class Settings(BaseSettings):
             "sources deserve a chance). Raise to tighten, set 0 to disable."
         ),
     )
+    source_frequency_fallback_hours: float = Field(
+        default=72.0,
+        description=(
+            "Prior written to update_frequency when a source has no dated "
+            "articles in the last 90 days (confidence 0.0). Keeps the 4th "
+            "quality dimension computable instead of permanently NULL; the "
+            "measured estimate replaces it as soon as history exists. Set 0 "
+            "to disable (missing frequency then keeps quality_score NULL)."
+        ),
+    )
 
     # 自动翻译（非中文文章 -> 中文）
     #

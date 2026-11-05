@@ -233,6 +233,7 @@ class SourceService:
         """
         from app.services.source_management.evaluators import (
             AuthorityEvaluator,
+            FrequencyEvaluator,
             InfluenceEvaluator,
             OriginalityEvaluator,
         )
@@ -292,6 +293,17 @@ class SourceService:
         except Exception as e:
             self._logger.error(f"Influence evaluation failed: {e}")
             results["influence_error"] = str(e)
+
+        # 第 4 维:更新频率。不补这一步,calculate_quality_score() 会永远
+        # 因缺维返回 None,质量门槛形同虚设(2026-11-05 事故的结构性根因:
+        # 每日评估任务走的是本方法,而写 update_frequency 的只有 manager
+        # 路径,任务从不经过 —— 全库 1729 源 0 个非 NULL)。
+        try:
+            frequency_eval = FrequencyEvaluator(self.session)
+            await frequency_eval.update_source_frequency(source)
+        except Exception as e:
+            self._logger.error(f"Frequency evaluation failed: {e}")
+            results["frequency_error"] = str(e)
 
         # Calculate overall quality
         try:
