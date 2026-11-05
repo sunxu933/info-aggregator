@@ -20,6 +20,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from app.core.ssrf import ssrf_guarded_client
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -43,7 +45,8 @@ class RobotsChecker:
     async def _get_client(self) -> httpx.AsyncClient:
         """Lazy-init shared httpx client."""
         if self._http_client is None:
-            self._http_client = httpx.AsyncClient(
+            # SSRF 守卫: robots.txt 与页面同源, 跳发链逐跳校验
+            self._http_client = ssrf_guarded_client(
                 timeout=10.0,
                 follow_redirects=True,
                 headers={"User-Agent": self.user_agent},

@@ -131,3 +131,28 @@ async def validate_outbound_url(
         allow_private=allow_private,
         blocked_hosts=blocked_hosts,
     )
+
+
+async def _ssrf_request_hook(request) -> None:
+    """httpx request event hook: validate every outbound request, including
+    each redirect hop (a redirect is sent as a brand-new request, so this
+    hook *prevents* a redirect to an internal address instead of merely
+    detecting it afterwards)."""
+    await validate_outbound_url(str(request.url))
+
+
+def ssrf_guarded_client(**kwargs):
+    """Create an ``httpx.AsyncClient`` whose every request (including redirect
+    hops) passes :func:`validate_outbound_url` first.
+
+    Discovery/crawl targets come from external pages, so any URL we request
+    is attacker-influenceable; the hook keeps the deny-list (loopback, private
+    ranges, cloud metadata) enforced at request time, not just pre-flight.
+
+    Extra ``event_hooks`` passed by the caller are preserved.
+    """
+    import httpx
+
+    hooks = dict(kwargs.pop("event_hooks", None) or {})
+    hooks["request"] = [*hooks.get("request", []), _ssrf_request_hook]
+    return httpx.AsyncClient(event_hooks=hooks, **kwargs)

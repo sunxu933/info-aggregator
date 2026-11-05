@@ -15,7 +15,7 @@ import feedparser
 import httpx
 
 from app.core.http_headers import browser_headers
-from app.core.ssrf import validate_outbound_url
+from app.core.ssrf import ssrf_guarded_client, validate_outbound_url
 from app.models.source import Source
 from app.utils.logger import get_logger
 
@@ -99,7 +99,8 @@ class RSSWorker:
             Configured HTTP client
         """
         if self._client is None:
-            self._client = httpx.AsyncClient(
+            # SSRF 守卫: 入口已有预检, 这里补重定向跳发的逐跳校验
+            self._client = ssrf_guarded_client(
                 timeout=self.timeout,
                 headers=browser_headers({"User-Agent": self.user_agent}),
                 follow_redirects=True,

@@ -11,7 +11,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.core.http_headers import browser_headers
-from app.core.ssrf import validate_outbound_url
+from app.core.ssrf import ssrf_guarded_client, validate_outbound_url
 from app.models.source import Source
 from app.services.content_fetcher.date_hints import (
     find_date_near,
@@ -124,7 +124,8 @@ class HTMLFetcher(BaseFetcher):
             await validate_outbound_url(source.url)
 
             # Fetch the main page
-            async with httpx.AsyncClient(
+            # SSRF 守卫: 补上重定向跳发的逐跳校验 (此前仅入口 URL 预检)
+            async with ssrf_guarded_client(
                 timeout=self._timeout,
                 headers=browser_headers({"User-Agent": self.USER_AGENT}),
                 follow_redirects=True,

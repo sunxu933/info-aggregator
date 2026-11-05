@@ -10,7 +10,7 @@ from typing import Any
 import feedparser
 
 from app.core.http_headers import browser_headers
-from app.core.ssrf import validate_outbound_url
+from app.core.ssrf import ssrf_guarded_client, validate_outbound_url
 from app.models.source import Source
 from app.services.content_fetcher.fetchers.base import BaseFetcher, FetchError
 from app.utils.logger import get_logger
@@ -91,7 +91,8 @@ class RSSFetcher(BaseFetcher):
         import httpx
 
         try:
-            async with httpx.AsyncClient(
+            # SSRF 守卫: 补上重定向跳发的逐跳校验 (此前仅入口 URL 预检)
+            async with ssrf_guarded_client(
                 timeout=self._timeout,
                 headers=browser_headers({"User-Agent": self.USER_AGENT}),
                 follow_redirects=True,

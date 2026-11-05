@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.http_headers import browser_headers
+from app.core.ssrf import ssrf_guarded_client
 from app.models.source import Source
 from app.models.source_discovery import DISCOVERY_METHODS, DISCOVERY_STATUS, SourceDiscovery
 from app.models.source_link import SourceLink
@@ -194,7 +195,9 @@ class LinkDiffusionStrategy:
         headers = browser_headers()
         if user_agent:
             headers["User-Agent"] = user_agent
-        self._client = httpx.AsyncClient(
+        # SSRF 守卫: 本策略 GET 的 URL 来自外部页面里的任意链接,
+        # 每个请求 (含重定向跳发) 都必须过内网/元数据地址黑名单。
+        self._client = ssrf_guarded_client(
             headers=headers,
             timeout=timeout,
             follow_redirects=True,

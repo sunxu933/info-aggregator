@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.http_headers import browser_headers
+from app.core.ssrf import ssrf_guarded_client
 from app.models.source_discovery import DISCOVERY_METHODS, DISCOVERY_STATUS, SourceDiscovery
 
 logger = logging.getLogger(__name__)
@@ -163,7 +164,8 @@ class RSSDirectoryStrategy:
         )
         if user_agent:
             headers["User-Agent"] = user_agent
-        self._client = httpx.AsyncClient(
+        # SSRF 守卫: 目录页 URL 来自配置, 但跳发链仍须逐跳校验
+        self._client = ssrf_guarded_client(
             headers=headers,
             timeout=timeout,
             follow_redirects=True,

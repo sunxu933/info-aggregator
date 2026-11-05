@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 import httpx
 
 from app.core.http_headers import browser_headers
-from app.core.ssrf import validate_outbound_url
+from app.core.ssrf import ssrf_guarded_client, validate_outbound_url
 from app.models.source import Source
 from app.utils.logger import get_logger
 
@@ -320,7 +320,8 @@ class WebWorker:
     async def _get_client(self) -> httpx.AsyncClient:
         """Get or create HTTP client."""
         if self._client is None:
-            self._client = httpx.AsyncClient(
+            # SSRF 守卫: JSON-LD 等提取链接来自页面内容, 逐跳校验必不可少
+            self._client = ssrf_guarded_client(
                 timeout=self.DEFAULT_TIMEOUT,
                 headers=browser_headers({"User-Agent": self.DEFAULT_USER_AGENT}),
                 follow_redirects=True,
