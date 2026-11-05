@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from typing import Any
 
@@ -17,9 +16,13 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-# 复用 LLM 工厂相同的 API Key 优先级：SCORING_API_KEY > DEEPSEEK_API_KEY
-_DEFAULT_API_KEY_ENV = "SCORING_API_KEY"
-_DEEPSEEK_API_KEY_ENV = "DEEPSEEK_API_KEY"
+# 复用 LLM 工厂相同的 API Key 优先级：SCORING_API_KEY > DEEPSEEK_API_KEY。
+# 统一走 settings (config.py 用绝对路径解析 backend/.env) —— 曾用 os.getenv
+# 直读, 从非 backend 目录启动 (Celery worker / scripts) 时静默取不到,
+# 关键词推荐无提示地失效 (P1-3, 2026-11-05 诊断)。
+from app.core.config import settings  # noqa: E402  (需在模块常量后引用)
+
+_API_KEY_PRIORITY = ("scoring_api_key", "deepseek_api_key")
 
 API_URL = "https://api.deepseek.com/v1/chat/completions"
 DEFAULT_MODEL = "deepseek-chat"
@@ -30,8 +33,11 @@ TIMEOUT_SECONDS = 60.0
 
 def _resolve_api_key() -> str | None:
     """解析 DeepSeek API Key，兼容 SCORING_API_KEY 和 DEEPSEEK_API_KEY。"""
-    api_key = os.getenv(_DEFAULT_API_KEY_ENV) or os.getenv(_DEEPSEEK_API_KEY_ENV)
-    return api_key.strip() if api_key else None
+    for field in _API_KEY_PRIORITY:
+        value = getattr(settings, field, "") or ""
+        if value.strip():
+            return value.strip()
+    return None
 
 
 def _build_prompt(name: str, description: str | None, count: int) -> str:

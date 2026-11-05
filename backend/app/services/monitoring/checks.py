@@ -10,7 +10,6 @@ can run inside a Celery worker's ``asyncio.run`` without leaking sessions.
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -149,7 +148,7 @@ async def check_workers() -> dict[str, Any]:
     inference) via the ``unacked_ts`` field.
     """
     try:
-        async def _probe() -> tuple[int, float | None]:
+        async def _probe() -> tuple[int, float | None, int]:
             client = from_url(settings.celery_broker_url, decode_responses=True, protocol=2)
             try:
                 unacked_count = await client.zcard("unacked_index")
@@ -158,16 +157,32 @@ async def check_workers() -> dict[str, Any]:
                     top = await client.zrange("unacked_index", -1, -1, withscores=True)
                     if top:
                         latest_ts = float(top[0][1])
-                return unacked_count, latest_ts
+                # 队列积压: unacked 为空只说明"此刻没有任务在执行" —— 深夜
+                # 队列清空的健康状态曾被误报成 worker 宕机 critical。只有
+                # "有消息在排队却无人消费"才是真宕机信号。
+                pending = 0
+                for q in ("celery", "fetch", "discovery", "scoring"):
+                    pending += int(await client.llen(q) or 0)
+                return unacked_count, latest_ts, pending
             finally:
                 await client.aclose()
 
-        unacked_count, latest_ts = await _redis_probe_with_retry(_probe)
+        unacked_count, latest_ts, pending_total = await _redis_probe_with_retry(_probe)
     except Exception as e:
         return critical(f"无法查询 worker 活动: {type(e).__name__}", error=str(e))
 
     if latest_ts is None:
-        return critical("无正在处理的任务（unacked 为空），worker 可能未在运行", unacked=0)
+        if pending_total > 0:
+            return critical(
+                f"有 {pending_total} 条消息排队但无 worker 消费（unacked 为空），worker 可能未在运行",
+                unacked=0, pending=pending_total,
+            )
+        return ok(
+            alive_workers="idle",
+            unacked=0,
+            pending=pending_total,
+            note="队列空闲且无任务在执行 —— 正常低负载状态，不代表 worker 宕机",
+        )
 
     age = _utcnow().timestamp() - latest_ts
     if age > WORKER_HEARTBEAT_TIMEOUT.total_seconds():
@@ -365,11 +380,8 @@ async def check_deepseek() -> dict[str, Any]:
     # 从来没真正发过请求，一直直接返回"未配置"（2026-11-05 实测）。
     # 同文件里的 check_minimax 用的是 ``settings.embedding_api_key``，
     # 那个是对的。
-    api_key = (
-        settings.scoring_api_key
-        or os.getenv("SCORING_API_KEY")
-        or os.getenv("DEEPSEEK_API_KEY")
-    )
+    # settings 已覆盖环境变量 (pydantic-settings 优先读环境变量), 无需 os.getenv 兜底
+    api_key = settings.scoring_api_key or settings.deepseek_api_key
     if not api_key:
         return warn("DeepSeek API key 未配置")
     return await _probe_http(
@@ -381,7 +393,7 @@ async def check_deepseek() -> dict[str, Any]:
 
 async def check_minimax() -> dict[str, Any]:
     """Probe MiniMax (embedding) API with a minimal embedding request."""
-    api_key = settings.embedding_api_key or os.getenv("EMBEDDING_API_KEY")
+    api_key = settings.embedding_api_key
     if not api_key:
         return warn("Embedding API key 未配置")
     return await _probe_http(
