@@ -24,7 +24,7 @@ export default function LoginPage() {
     setLoading(true)
     try {
       const data = await apiClient.auth.login({ username, password })
-      login(data.access_token, data.user)
+      login(data.user)
       router.push('/')
     } catch (err: any) {
       setError(err?.response?.data?.detail || '登录失败，请检查用户名和密码')

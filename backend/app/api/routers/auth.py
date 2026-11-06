@@ -2,12 +2,13 @@
 Authentication router: register, login, me.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
+from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.core.security import create_access_token, get_password_hash, verify_password
 from app.db.session import get_db
@@ -91,10 +92,15 @@ async def register(
 async def login(
     request: Request,
     payload: UserLogin,
+    response: Response,
     session: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
     """
     Authenticate with username (or email) + password and receive a JWT.
+
+    2026-11-06 cookie 会话迁移: token 同时以 HttpOnly cookie 下发 —— 浏览器
+    端不再持有可被 JS 读取的 token (localStorage 方案的 XSS 爆炸半径问题)。
+    响应体仍返回 access_token 以兼容 API 客户端与既有测试。
     """
     # 先按 username 精确命中, 再退到 email —— 两条单列唯一查询不会出现
     # 多行, 避免 OR + scalar_one_or_none() 在双行命中时抛 MultipleResultsFound。
@@ -118,11 +124,36 @@ async def login(
         )
 
     access_token = create_access_token(subject=str(user.id))
+    _set_session_cookie(response, access_token)
     return TokenResponse(
         access_token=access_token,
         token_type="bearer",
         user=UserResponse.model_validate(user),
     )
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    """HttpOnly 会话 cookie: JS 不可读, SameSite=Lax 防 CSRF 跨站携带。"""
+    response.set_cookie(
+        key="access_token",
+        value=token,
+        max_age=settings.access_token_expire_minutes * 60,
+        httponly=True,
+        samesite="lax",
+        secure=False,  # 本机 http 部署; 反代/TLS 环境应在网关层改写为 Secure
+        path="/",
+    )
+
+
+@router.post("/logout")
+@limiter.limit("30/minute")
+async def logout(
+    request: Request,
+    response: Response,
+) -> dict[str, bool]:
+    """Clear the session cookie (idempotent — 幂等, 无 cookie 也返回成功)."""
+    response.delete_cookie(key="access_token", path="/")
+    return {"success": True}
 
 
 @router.get("/me", response_model=UserResponse)

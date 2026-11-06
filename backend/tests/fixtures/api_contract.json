@@ -58,6 +58,7 @@
   "POST /api/v1/admin/tasks/score",
   "POST /api/v1/admin/tasks/top20",
   "POST /api/v1/auth/login",
+  "POST /api/v1/auth/logout",
   "POST /api/v1/auth/register",
   "POST /api/v1/domains/",
   "POST /api/v1/domains/suggest-keywords",

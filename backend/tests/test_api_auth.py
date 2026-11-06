@@ -169,3 +169,66 @@ async def test_me_invalid_token(auth_client: AsyncClient):
         headers={"Authorization": "Bearer not.a.real.token"},
     )
     assert resp.status_code == 401
+
+@pytest.mark.asyncio
+async def test_login_sets_httponly_session_cookie(auth_client: AsyncClient):
+    """2026-11-06 cookie 会话迁移: login 下发 HttpOnly access_token cookie."""
+    reg = await auth_client.post(
+        "/api/v1/auth/register",
+        json={"username": "cookieuser", "email": "cookie@example.com",
+              "password": "S3curePass!x"},
+    )
+    assert reg.status_code == 201, reg.text
+
+    resp = await auth_client.post(
+        "/api/v1/auth/login",
+        json={"username": "cookieuser", "password": "S3curePass!x"},
+    )
+    assert resp.status_code == 200
+    set_cookie = resp.headers.get("set-cookie", "")
+    assert "access_token=" in set_cookie
+    assert "httponly" in set_cookie.lower()
+    assert "samesite=lax" in set_cookie.lower()
+
+
+@pytest.mark.asyncio
+async def test_me_accepts_session_cookie_without_header(auth_client: AsyncClient):
+    """HttpOnly cookie 即可作为 /auth/me 的唯一凭证 (无 Authorization 头)."""
+    await auth_client.post(
+        "/api/v1/auth/register",
+        json={"username": "cookyme", "email": "cookyme@example.com",
+              "password": "S3curePass!x"},
+    )
+    login = await auth_client.post(
+        "/api/v1/auth/login",
+        json={"username": "cookyme", "password": "S3curePass!x"},
+    )
+    assert login.status_code == 200
+
+    # AsyncClient 自动回传 cookie 域内的 set-cookie; 显式去掉 Authorization 头
+    resp = await auth_client.get("/api/v1/auth/me")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["username"] == "cookyme"
+
+
+@pytest.mark.asyncio
+async def test_logout_clears_session_cookie(auth_client: AsyncClient):
+    """logout 清除会话 cookie, 之后 /auth/me 回到 401."""
+    await auth_client.post(
+        "/api/v1/auth/register",
+        json={"username": "cookieout", "email": "cookieout@example.com",
+              "password": "S3curePass!x"},
+    )
+    login = await auth_client.post(
+        "/api/v1/auth/login",
+        json={"username": "cookieout", "password": "S3curePass!x"},
+    )
+    assert login.status_code == 200
+    assert (await auth_client.get("/api/v1/auth/me")).status_code == 200
+
+    out = await auth_client.post("/api/v1/auth/logout")
+    assert out.status_code == 200
+    assert out.json() == {"success": True}
+
+    resp = await auth_client.get("/api/v1/auth/me")
+    assert resp.status_code == 401

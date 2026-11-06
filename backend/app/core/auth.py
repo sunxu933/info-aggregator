@@ -96,13 +96,21 @@ async def require_admin(
 
 
 async def get_current_user(
+    request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     session: AsyncSession = Depends(get_db),
 ) -> User:
     """
-    Resolve the authenticated user from a JWT Bearer token.
+    Resolve the authenticated user from a JWT.
+
+    Two token carriers are accepted (2026-11-06 cookie-session migration):
+    * ``Authorization: Bearer <token>`` header — API clients / tests; and
+    * the ``access_token`` HttpOnly cookie set by /auth/login — the web
+      console. HttpOnly keeps the token out of reach of any injected script
+      (localStorage 方案的 XSS 爆炸半径问题, 见诊断 A1)。
 
     Args:
+        request: Incoming request (cookie access).
         creds: Bearer credentials extracted from Authorization header.
         session: Database session.
 
@@ -114,14 +122,20 @@ async def get_current_user(
     """
     creds_error = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Not authenticated. Provide a valid Bearer token.",
+        detail="Not authenticated. Provide a valid Bearer token or session cookie.",
         headers={"WWW-Authenticate": "Bearer"},
     )
 
-    if creds is None or creds.scheme.lower() != "bearer":
+    token: str | None
+    if creds is not None and creds.scheme.lower() == "bearer":
+        token = creds.credentials
+    else:
+        # Cookie 兜底: 无 Authorization 头时读 HttpOnly 会话 cookie
+        token = request.cookies.get("access_token")
+    if not token:
         raise creds_error
 
-    user_id = verify_token(creds.credentials)
+    user_id = verify_token(token)
     if user_id is None:
         raise creds_error
 

@@ -7,32 +7,14 @@ const api = axios.create({
   },
   // 2026-07-04: 30s 太短，撞 docker 40s 重启窗口会被截断。改 90s 留 buffer
   timeout: 90000,
+  // 2026-11-06 cookie 会话迁移: JWT 由后端以 HttpOnly cookie 下发
+  // (JS 不可读, XSS 无法窃取), axios 跨端口请求需显式携带 cookie。
+  // localhost:3000 -> localhost:8000 属同站(cookie 域不区分端口),
+  // SameSite=Lax 可正常携带。
+  withCredentials: true,
 })
 
-// 请求拦截器：自动注入 JWT token
-api.interceptors.request.use(
-  (config) => {
-    // 跳过登录/注册接口本身
-    const url = config.url || ''
-    // 管理类接口（/admin/*、/source-discovery/*、/sources/manage/*）由后端
-    // require_admin 保护：携带管理员角色的 JWT 即可。这里不要再附带
-    // X-API-Key —— NEXT_PUBLIC_* 会被构建期内联进 JS bundle，等于把共享
-    // 管理密钥公开给任何打开控制台的人。
-    if (!url.includes('/auth/login') && !url.includes('/auth/register')) {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null
-      if (token) {
-        config.headers = config.headers || {}
-        config.headers.Authorization = `Bearer ${token}`
-      }
-    }
-    return config
-  },
-  (error) => {
-    return Promise.reject(error)
-  }
-)
-
-// 响应拦截器：401 时清除 token 并跳转登录页
+// 响应拦截器：401 时清除登录态并跳转登录页
 // 防抖标志：多个请求同时 401 时只清除+跳转一次，避免级联触发
 let isHandling401 = false
 
@@ -45,11 +27,10 @@ api.interceptors.response.use(
       const path = window.location.pathname
       if (path !== '/login' && path !== '/register' && !isHandling401) {
         isHandling401 = true
-        localStorage.removeItem('access_token')
         localStorage.removeItem('user')
         window.location.href = '/login'
         // 跳转去抖后必须复位标志：否则 isHandling401 永久为 true，
-        // 之后的 401（如重新登录后 token 再过期）不会再触发登出跳转。
+        // 之后的 401（如重新登录后 cookie 再过期）不会再触发登出跳转。
         // 同一瞬间的并发 401 仍由标志去重，1s 后复位无循环风险。
         setTimeout(() => {
           isHandling401 = false
@@ -180,6 +161,10 @@ export const apiClient = {
       api.post('/auth/login', data).then(r => r.data),
     register: (data: { username: string; email: string; password: string }) =>
       api.post('/auth/register', data).then(r => r.data),
+    // 清除后端会话 cookie (幂等); 401 静默忽略 —— 登出时 cookie 可能已过期
+    logout: () =>
+      api.post('/auth/logout').then(r => r.data).catch(() => null),
+    me: () => api.get('/auth/me').then(r => r.data),
   },
 }
 

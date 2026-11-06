@@ -10,12 +10,14 @@ export const API_BASE_URL =
   process.env.E2E_API_BASE_URL || 'http://localhost:8000/api/v1'
 
 /**
- * 预置登录态：应用从 localStorage 恢复 token/user（lib/auth-context.tsx），
- * 路由守卫 RequireAuth 凭此放行。所有需要认证的页面测试先调用本函数。
+ * 预置登录态：应用从 localStorage 恢复缓存的用户资料（lib/auth-context.tsx，
+ * 2026-11-06 cookie 会话迁移后前端不再持有任何 token），路由守卫 RequireAuth
+ * 凭此放行。挂载时的 /auth/me 会话校验对网络失败保留缓存态（仅 401 清除），
+ * e2e 里该请求未 mock 会 599 abort —— 缓存态保持，测试照常进行。
+ * 所有需要认证的页面测试先调用本函数。
  */
 export async function seedAuth(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    window.localStorage.setItem('access_token', 'e2e-test-token')
     window.localStorage.setItem(
       'user',
       JSON.stringify({

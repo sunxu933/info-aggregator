@@ -42,7 +42,7 @@ export default function RegisterPage() {
       // 提示手动登录并给出登录入口
       try {
         const data = await apiClient.auth.login({ username, password })
-        login(data.access_token, data.user)
+        login(data.user)
         router.push('/')
       } catch {
         setNeedsManualLogin(true)

@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import apiClient from '@/lib/api'
 
 export interface AuthUser {
   id: string
@@ -11,89 +12,88 @@ export interface AuthUser {
 
 interface AuthState {
   user: AuthUser | null
-  token: string | null
   loading: boolean
 }
 
 interface AuthContextValue extends AuthState {
-  login: (token: string, user: AuthUser) => void
+  login: (user: AuthUser) => void
   logout: () => void
 }
 
 const AuthContext = React.createContext<AuthContextValue | undefined>(undefined)
 
 /**
- * 校验 JWT 是否过期：解码 payload 取 exp（Unix 秒）与当前时间比较，
- * 预留 30s 余量以吸收少量时钟偏差；token 结构非法或解析失败一律按过期处理。
+ * 2026-11-06 cookie 会话迁移:
+ *
+ * JWT 改由后端以 HttpOnly cookie 下发 —— 浏览器端不再持有任何可被 JS
+ * 读取的 token, 注入脚本的 XSS 爆炸半径不再覆盖「窃取登录凭证」
+ * (原 localStorage 方案的诊断 A1)。前端只缓存非敏感的用户资料用于即时
+ * 渲染; 登录态的真实性以 /auth/me 对后端会话 cookie 的校验为准。
  */
-function isTokenExpired(token: string): boolean {
-  try {
-    const payloadPart = token.split('.')[1]
-    if (!payloadPart) return true
-    // JWT 用 base64url 编码，atob 只认标准 base64：换回 +/ 并补齐 padding
-    const base64 = payloadPart.replace(/-/g, '+').replace(/_/g, '/')
-    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
-    const payload = JSON.parse(atob(padded)) as { exp?: unknown }
-    if (typeof payload.exp !== 'number') return true
-    return payload.exp <= Date.now() / 1000 + 30
-  } catch {
-    return true
-  }
-}
 
-/** 过期 token 不能留在登录态：清掉 storage 并回退到未登录 */
-function clearAuthStorage() {
-  localStorage.removeItem('access_token')
-  localStorage.removeItem('user')
+/** 非敏感用户资料的本地缓存键 (不含任何凭证) */
+const USER_KEY = 'user'
+
+function readCachedUser(): AuthUser | null {
+  try {
+    const raw = localStorage.getItem(USER_KEY)
+    return raw ? (JSON.parse(raw) as AuthUser) : null
+  } catch {
+    // JSON 解析失败，清理脏数据
+    localStorage.removeItem(USER_KEY)
+    return null
+  }
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = React.useState<AuthState>({
     user: null,
-    token: null,
     loading: true,
   })
 
-  // 初次加载：从 localStorage 恢复登录态
+  // 初次加载: 先用缓存资料即时渲染, 再向后端校验会话 cookie —— cookie 过期
+  // 或被清除时回退到未登录 (原 token+exp 校验方案随之退役)。
   React.useEffect(() => {
-    const token = localStorage.getItem('access_token')
-    const userStr = localStorage.getItem('user')
-    if (token && isTokenExpired(token)) {
-      // 过期 token 不能让 UI 误显示已登录：清除并视为未登录
-      clearAuthStorage()
-      setState({ user: null, token: null, loading: false })
-      return
+    let cancelled = false
+    const cached = readCachedUser()
+    if (cached) {
+      setState({ user: cached, loading: false })
     }
-    if (token && userStr) {
-      try {
-        const user = JSON.parse(userStr) as AuthUser
-        setState({ user, token, loading: false })
-        return
-      } catch {
-        // JSON 解析失败，清理脏数据
-        localStorage.removeItem('access_token')
-        localStorage.removeItem('user')
-      }
+    apiClient.auth
+      .me()
+      .then((user: AuthUser) => {
+        if (!cancelled) {
+          localStorage.setItem(USER_KEY, JSON.stringify(user))
+          setState({ user, loading: false })
+        }
+      })
+      .catch((err: unknown) => {
+        // 仅 401 (会话确实不存在/过期) 清缓存回退未登录;
+        // 网络失败等场景保留缓存登录态 —— 离线容错, 后续真实请求的
+        // 401 拦截器仍会统一跳登录页
+        const status = (err as { response?: { status?: number } })?.response?.status
+        if (!cancelled && status === 401) {
+          localStorage.removeItem(USER_KEY)
+          setState({ user: null, loading: false })
+        } else if (!cancelled) {
+          setState((prev) => ({ ...prev, loading: false }))
+        }
+      })
+    return () => {
+      cancelled = true
     }
-    setState({ user: null, token: null, loading: false })
   }, [])
 
-  const login = React.useCallback((token: string, user: AuthUser) => {
-    if (isTokenExpired(token)) {
-      // 收到过期的 token：不写入登录态
-      clearAuthStorage()
-      setState({ user: null, token: null, loading: false })
-      return
-    }
-    localStorage.setItem('access_token', token)
-    localStorage.setItem('user', JSON.stringify(user))
-    setState({ user, token, loading: false })
+  const login = React.useCallback((user: AuthUser) => {
+    localStorage.setItem(USER_KEY, JSON.stringify(user))
+    setState({ user, loading: false })
   }, [])
 
   const logout = React.useCallback(() => {
-    localStorage.removeItem('access_token')
-    localStorage.removeItem('user')
-    setState({ user: null, token: null, loading: false })
+    // 通知后端清会话 cookie (fire-and-forget, 失败不影响本地登出)
+    void apiClient.auth.logout()
+    localStorage.removeItem(USER_KEY)
+    setState({ user: null, loading: false })
   }, [])
 
   const value = React.useMemo<AuthContextValue>(
