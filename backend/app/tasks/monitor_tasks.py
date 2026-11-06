@@ -158,7 +158,11 @@ async def _check_queue_backlog_async() -> dict[str, Any]:
             "alarm": alarm,
         }
     finally:
-        async with contextlib.suppress(Exception):
+        # 【真 bug 修复】contextlib.suppress 是同步上下文管理器，``async with``
+        # 在 Python 3.13 上必抛 TypeError（无 __aenter__），导致每次队列堆积
+        # 检查都在 finally 里失败、任务永远返回 error dict 且 Redis 连接不被
+        # 关闭。改回同步 ``with``（内部 await 正常工作，异常仍被吞掉）。
+        with contextlib.suppress(Exception):
             await redis_client.close()
 
 

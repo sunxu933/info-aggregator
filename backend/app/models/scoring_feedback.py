@@ -3,7 +3,7 @@ ScoringFeedback model for human feedback on article quality scoring.
 
 Tracks human evaluations of automated scoring to improve algorithm accuracy.
 """
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import (
     JSON,
@@ -158,7 +158,11 @@ class ScoringFeedback(Base, IntegerIDMixin, TimestampMixin):
         """
         if None in (self.auto_relevance_score, self.corrected_relevance_score):
             return None
-        return abs(self.auto_relevance_score - self.corrected_relevance_score)
+        # ``None in (...)`` 守卫已排除空值，cast 仅为类型收窄。
+        return abs(
+            cast(float, self.auto_relevance_score)
+            - cast(float, self.corrected_relevance_score)
+        )
 
     def calculate_final_error(self) -> float | None:
         """
@@ -169,7 +173,11 @@ class ScoringFeedback(Base, IntegerIDMixin, TimestampMixin):
         """
         if None in (self.auto_final_score, self.corrected_final_score):
             return None
-        return abs(self.auto_final_score - self.corrected_final_score)
+        # ``None in (...)`` 守卫已排除空值，cast 仅为类型收窄。
+        return abs(
+            cast(float, self.auto_final_score)
+            - cast(float, self.corrected_final_score)
+        )
 
     def is_high_confidence(self, threshold: float = 0.8) -> bool:
         """

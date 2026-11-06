@@ -33,11 +33,11 @@ These tasks handle:
     domain without a configuration scores on keywords and embeddings only.
 """
 import asyncio
-from datetime import UTC, datetime, timedelta
-from typing import Any
+from datetime import UTC, date, datetime, timedelta
+from typing import TYPE_CHECKING, Any, cast
 
 from celery import chain
-from sqlalchemy import and_, desc, func, or_, select, update
+from sqlalchemy import ColumnElement, CursorResult, and_, desc, func, or_, select, update
 
 from app.core.config import settings
 from app.db.base import get_db_context
@@ -56,6 +56,9 @@ from app.services.scoring.aggregator import ScoreAggregator
 from app.services.scoring.stage1.timeliness_scorer import TimelinessScorer
 from app.tasks.celery_app import celery_app
 from app.utils.logger import get_logger
+
+if TYPE_CHECKING:
+    from celery import Task
 
 logger = get_logger(__name__)
 
@@ -79,15 +82,18 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     """
     # pgvector may return numpy arrays; normalize to lists so truthiness
     # checks (not a) don't raise "ambiguous truth value" ValueError.
+    # cast 仅为收窄 tolist() 的 Any 返回值，运行时是恒等操作。
     if hasattr(a, "tolist"):
-        a = a.tolist()
+        a = cast("list[float]", a.tolist())
     if hasattr(b, "tolist"):
-        b = b.tolist()
+        b = cast("list[float]", b.tolist())
     if not a or not b or len(a) != len(b):
         return 0.0
-    dot = sum(x * y for x, y in zip(a, b, strict=True))
-    norm_a = sum(x * x for x in a) ** 0.5
-    norm_b = sum(y * y for y in b) ** 0.5
+    # 显式 float 注解：typeshed 里 int ** float 的返回值是 Any，会让下面的
+    # 除法变成 no-any-return。
+    dot: float = sum(x * y for x, y in zip(a, b, strict=True))
+    norm_a: float = sum(x * x for x in a) ** 0.5
+    norm_b: float = sum(y * y for y in b) ** 0.5
     if norm_a == 0 or norm_b == 0:
         return 0.0
     return dot / (norm_a * norm_b)
@@ -100,7 +106,7 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     name="app.tasks.scoring_tasks.score_stage1_task",
 )
 def score_stage1_task(
-    self, domain_id: int | None = None, date: str | None = None
+    self: "Task", domain_id: int | None = None, date: str | None = None
 ) -> dict[str, Any]:
     """
     阶段一评分任务 - 全量文章启发式评分.
@@ -752,7 +758,7 @@ def _calculate_importance(article: Article) -> tuple[float, float]:
     name="app.tasks.scoring_tasks.score_stage2_task",
 )
 def score_stage2_task(
-    self,
+    self: "Task",
     domain_id: int | None = None,
     date: str | None = None,
     candidate_count: int = 100,
@@ -803,7 +809,9 @@ def score_stage2_task(
         }
 
 
-def _stage2_candidate_filters(domain_id: int, score_date: datetime.date):
+def _stage2_candidate_filters(
+    domain_id: int, score_date: date
+) -> ColumnElement[bool]:
     """阶段二候选的筛选条件。
 
     选文与配额分配共用同一份条件, 避免两处口径漂移
@@ -822,7 +830,7 @@ def _stage2_candidate_filters(domain_id: int, score_date: datetime.date):
     )
 
 
-def _resolve_score_date(date: str | None) -> datetime.date:
+def _resolve_score_date(date: str | None) -> date:
     """解析目标评分日 —— 与 stage1 写入、top20 读取用完全相同的口径。"""
     if date:
         target_date = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=None)
@@ -2251,7 +2259,9 @@ async def _cleanup_old_top20_async(days: int) -> dict[str, Any]:
         )
 
         result = await db.execute(stmt)
-        updated_count = result.rowcount
+        # UPDATE 语句的 execute 返回 CursorResult（Result 基类没有 rowcount），
+        # cast 仅为类型收窄，运行时对象本来就是 CursorResult。
+        updated_count = cast("CursorResult[Any]", result).rowcount
 
         await db.commit()
 

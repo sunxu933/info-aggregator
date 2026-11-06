@@ -11,17 +11,19 @@ from __future__ import annotations
 import redis
 
 
-def _patch_pool(pool_cls) -> None:
-    _orig_init = pool_cls.__init__
+def _patch_pool(pool_cls: type) -> None:
+    # type 是类对象, 但 .__init__ 的子类不变式 mypy 视为 unsound —— 运行时正是
+    # 要替换类上的 __init__ 本体
+    _orig_init = pool_cls.__init__  # type: ignore[misc]
 
-    def _init(self, *args, **kwargs) -> None:
+    def _init(self: object, *args: object, **kwargs: object) -> None:
         # Redis.__init__ 显式传入 protocol=None；Redis 5 只支持 RESP2，
         # 因此把 None/缺省统一替换为 2。
         if kwargs.get("protocol") is None:
             kwargs["protocol"] = 2
         _orig_init(self, *args, **kwargs)
 
-    pool_cls.__init__ = _init  # type: ignore[method-assign]
+    pool_cls.__init__ = _init  # type: ignore[misc]
 
 
 def apply_redis_resp2_compat() -> None:

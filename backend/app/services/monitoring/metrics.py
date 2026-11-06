@@ -27,7 +27,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -129,7 +129,8 @@ def build_fetch_success_metric(
         )
 
     if day_rate is not None and alarm:
-        message += f"；24 小时成功率 {day_rate:.1%}"
+        # alarm=True 时 message 在上面分支里必然已被赋值为 str，cast 仅收窄类型
+        message = cast(str, message) + f"；24 小时成功率 {day_rate:.1%}"
 
     # status 用项目约定的取值（checks.critical -> "down"）。
     # store._severity 只把 "down" 映射成 critical severity，返回 "critical"

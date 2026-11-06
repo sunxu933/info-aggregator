@@ -8,7 +8,7 @@ comprehensive error handling and retry logic.
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urljoin
 
 import feedparser
@@ -92,7 +92,8 @@ class RSSWorker:
         self._client: httpx.AsyncClient | None = None
 
         # Track feed update timestamps for delta detection
-        self._last_fetch_times: dict[str, datetime] = {}
+        # 实际存的是 ETag / Last-Modified 响应头字符串（见 _remember_fetch_info）
+        self._last_fetch_times: dict[str, str] = {}
 
     async def _get_client(self) -> httpx.AsyncClient:
         """
@@ -531,7 +532,7 @@ class RSSWorker:
 
     # Helper methods
 
-    def _remember_fetch_info(self, key: str, value) -> None:
+    def _remember_fetch_info(self, key: str, value: str) -> None:
         """把 ETag/Last-Modified 写入 _last_fetch_times（容量有界）。
 
         A14: 这个 dict 之前只增不减，长跑进程随源数量无界增长。
@@ -553,20 +554,23 @@ class RSSWorker:
         """Extract primary feed link."""
         # Try direct link
         if feed_info.get("link"):
-            return feed_info["link"]
+            # feedparser 无 stubs，值为 Any；运行时该字段是 str，cast 收窄
+            return cast(str, feed_info["link"])
 
         # Try HTML link from links array
         for link in feed_info.get("links", []):
             if link.get("type", "").startswith("text/html"):
-                return link.get("href")
+                # feedparser 无 stubs，值为 Any；运行时该字段是 str，cast 收窄
+                return cast("str | None", link.get("href"))
 
         return None
 
     def _extract_feed_author(self, feed_info: dict) -> str | None:
         """Extract feed author."""
         if hasattr(feed_info, "author_detail"):
-            return feed_info.author_detail.get("name")
-        return feed_info.get("author")
+            # feedparser 无 stubs，值为 Any；运行时为 str 或 None，cast 收窄
+            return cast("str | None", feed_info.author_detail.get("name"))
+        return cast("str | None", feed_info.get("author"))
 
     def _extract_feed_tags(self, feed_info: dict) -> list[str]:
         """Extract feed categories/tags."""
@@ -584,7 +588,12 @@ class RSSWorker:
         """Parse feed updated date."""
         if feed_info.get("updated_parsed"):
             try:
-                return datetime(*feed_info.updated_parsed[:6], tzinfo=UTC)
+                # struct_time 前 6 个字段是 (year, month, day, hour, minute, second)，
+                # 定长 tuple cast 让 mypy 确认 tzinfo 不会被位置参数占用
+                return datetime(
+                    *cast("tuple[int, int, int, int, int, int]", feed_info["updated_parsed"][:6]),
+                    tzinfo=UTC,
+                )
             except (TypeError, ValueError):
                 pass
         return None
@@ -594,14 +603,22 @@ class RSSWorker:
         # Try published_parsed first
         if entry.get("published_parsed"):
             try:
-                return datetime(*entry.published_parsed[:6], tzinfo=UTC)
+                # struct_time 前 6 个字段是 (year, month, day, hour, minute, second)，
+                # 定长 tuple cast 让 mypy 确认 tzinfo 不会被位置参数占用
+                return datetime(
+                    *cast("tuple[int, int, int, int, int, int]", entry.published_parsed[:6]),
+                    tzinfo=UTC,
+                )
             except (TypeError, ValueError):
                 pass
 
         # Try updated_parsed
         if entry.get("updated_parsed"):
             try:
-                return datetime(*entry.updated_parsed[:6], tzinfo=UTC)
+                return datetime(
+                    *cast("tuple[int, int, int, int, int, int]", entry.updated_parsed[:6]),
+                    tzinfo=UTC,
+                )
             except (TypeError, ValueError):
                 pass
 
@@ -614,24 +631,25 @@ class RSSWorker:
             for content in entry.content:
                 value = content.get("value", "")
                 if value:
+                    # feedparser 无 stubs，值为 Any；运行时是 str，cast 收窄
                     # Prefer HTML content
                     if content.get("type") == "text/html":
-                        return value[: self.MAX_CONTENT_LENGTH]
+                        return cast(str, value)[: self.MAX_CONTENT_LENGTH]
                     # Fallback to text content
                     if content.get("type") == "text/plain":
-                        return value[: self.MAX_CONTENT_LENGTH]
+                        return cast(str, value)[: self.MAX_CONTENT_LENGTH]
                     # Unspecified type - use it
-                    return value[: self.MAX_CONTENT_LENGTH]
+                    return cast(str, value)[: self.MAX_CONTENT_LENGTH]
 
         # Fallback to summary
         summary = entry.get("summary")
         if summary:
-            return summary[: self.MAX_CONTENT_LENGTH]
+            return cast(str, summary)[: self.MAX_CONTENT_LENGTH]
 
         # Fallback to description
         description = entry.get("description")
         if description:
-            return description[: self.MAX_CONTENT_LENGTH]
+            return cast(str, description)[: self.MAX_CONTENT_LENGTH]
 
         return None
 
@@ -639,17 +657,18 @@ class RSSWorker:
         """Extract author from entry."""
         # Try author_detail
         if hasattr(entry, "author_detail"):
-            return entry.author_detail.get("name")
+            # feedparser 无 stubs，值为 Any；运行时为 str 或 None，cast 收窄
+            return cast("str | None", entry.author_detail.get("name"))
 
         # Try author field
         if entry.get("author"):
-            return entry.get("author")
+            return cast(str, entry.get("author"))
 
         # Try to extract from dc:creator
         if hasattr(entry, "get"):
             dc_creator = entry.get("dc_creator")
             if dc_creator:
-                return dc_creator
+                return cast(str, dc_creator)
 
         return None
 

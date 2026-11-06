@@ -216,7 +216,11 @@ class ArticleResponse(
     hidden_by_feedback: bool = Field(
         default=False, description="Whether the article was hidden by negative feedback"
     )
-    model_config = ConfigDict(from_attributes=True, populate_by_name=True, by_alias=False)
+    # 注：pydantic 2.13 的 ConfigDict 没有 ``by_alias`` 键（等价配置叫
+    # ``serialize_by_alias``，默认即 False），原先传入的 ``by_alias=False``
+    # 一直被静默忽略 —— 删除只是去掉死键，线上序列化行为不变（别名仍由
+    # FastAPI 序列化时的 by_alias=True 生效）。
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
     # source_name is added at serialization time via model_serializer
     source_name: str | None = Field(None, description="Source name")

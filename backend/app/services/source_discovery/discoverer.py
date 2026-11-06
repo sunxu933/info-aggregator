@@ -8,7 +8,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urljoin, urlparse
 
 from sqlalchemy import and_, or_, select
@@ -122,7 +122,8 @@ def _source_discovery_metadata(discovery: SourceDiscovery) -> dict[str, Any]:
     meta = dict(meta)
     meta["domain_relevance"] = discovery.domain_relevance
     meta["quality_estimate"] = discovery.quality_estimate
-    return meta
+    # meta 上面经过 Any → dict[Any, Any] 的收窄链，cast 对齐声明的返回类型
+    return cast("dict[str, Any]", meta)
 
 # Common RSS/Atom feed paths to probe when auto-detecting feeds.
 # Ordered by likelihood of success on typical blog/CMS platforms.
@@ -299,7 +300,15 @@ class SourceDiscoverer:
             results_per_query=(config.get("search_results_per_query", 10) if config else 10),
         )
 
-        self._strategies = {
+        # 四个策略没有公共基类，用具体类型的联合标注（否则推断成 object，
+        # strategy.discover 会报 no attribute）
+        self._strategies: dict[
+            str,
+            SeedStrategy
+            | LinkDiffusionStrategy
+            | RSSDirectoryStrategy
+            | SearchSupplementStrategy,
+        ] = {
             "seed": self._seed_strategy,
             "link_diffusion": self._link_strategy,
             "rss_directory": self._rss_strategy,
@@ -721,7 +730,9 @@ class SourceDiscoverer:
         stmt = delete(SourceDiscovery).where(and_(*conditions))
 
         result = await self._session.execute(stmt)
-        deleted_count = result.rowcount
+        # execute() 的静态签名返回 Result（无 rowcount 属性）；运行时 DELETE
+        # 语句返回 CursorResult，rowcount 为 int —— 类型层面用 cast+ignore 处理
+        deleted_count = cast(int, result.rowcount)  # type: ignore[attr-defined]
 
         logger.info(f"Cleaned up {deleted_count} old discoveries")
         return deleted_count
@@ -969,7 +980,9 @@ class SourceDiscoverer:
                         text,
                     )
                     if matches:
-                        feed_url = matches[0]
+                        # 正则只有一个捕获组，运行时返回 str（typeshed 因无法
+                        # 判断分组数声明为 list[str] | list[tuple]，cast 收窄）
+                        feed_url = cast(str, matches[0])
                         if not feed_url.startswith("http"):
                             feed_url = urljoin(base_url, feed_url)
                         return feed_url

@@ -20,12 +20,15 @@ drifted apart.
 import asyncio
 import logging
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 
 from .parsing import coerce_reasoning, coerce_score, extract_json_object
 from .prompts import get_quality_scoring_prompt
+
+if TYPE_CHECKING:
+    from types import TracebackType
 
 logger = logging.getLogger(__name__)
 
@@ -311,7 +314,10 @@ class LLMClient(ABC):
                     logger.error(f"Error scoring article {i + idx}: {result}")
                     results.append(self._fallback_score(batch[idx], domain))
                 else:
-                    results.append(result)
+                    # gather(return_exceptions=True) 时理论上非 Exception 的
+                    # BaseException（如子任务被取消）也会走到这里；正常运行
+                    # 只会是 dict，cast 仅为收窄类型
+                    results.append(cast("dict[str, Any]", result))
 
             # 添加延迟避免速率限制
             if i + batch_size < len(articles):
@@ -346,10 +352,15 @@ class LLMClient(ABC):
         if self._client:
             await self._client.aclose()
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> "LLMClient":
         """异步上下文管理器入口"""
         return self
 
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: "TracebackType | None",
+    ) -> None:
         """异步上下文管理器退出，清理资源"""
         await self.close()

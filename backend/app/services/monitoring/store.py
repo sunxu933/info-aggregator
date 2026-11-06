@@ -131,4 +131,6 @@ async def cleanup_old_snapshots(db: AsyncSession, keep_days: int = 7) -> int:
         delete(MonitoringSnapshot).where(MonitoringSnapshot.checked_at < cutoff)
     )
     await db.commit()
-    return result.rowcount or 0
+    # 类型存根的 Result 上没有 rowcount；运行时是 CursorResult，该属性恒为 int
+    rowcount: int = result.rowcount  # type: ignore[attr-defined]
+    return rowcount or 0

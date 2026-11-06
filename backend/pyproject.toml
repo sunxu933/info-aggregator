@@ -145,6 +145,14 @@ module = [
     "feedparser.*",
     "scrapy.*",
     "celery.*",
+    # 无类型标记/缺 stubs 的第三方库 (2026-11-06 排债): 仅忽略缺失分析,
+    # 不影响对项目代码本身的类型检查
+    "pgvector.*",
+    "yaml",
+    "asyncpg",
+    "jose.*",
+    "dateutil.*",
+    "nest_asyncio",
 ]
 ignore_missing_imports = true
 

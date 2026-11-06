@@ -7,6 +7,7 @@ triggering discovery tasks, and retrieving domain statistics.
 
 import logging
 from datetime import UTC, timedelta
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import and_, func, select
@@ -38,13 +39,16 @@ from app.services.keyword_suggester import suggest_keywords
 from app.tasks.discovery_tasks import discover_sources_task as trigger_discovery_task
 from app.utils.timeutils import utcnow_naive
 
+if TYPE_CHECKING:
+    from uuid import UUID
+
 router = APIRouter(prefix="/domains", tags=["domains"])
 
 
 async def get_domain_or_404(
     domain_id: int,
     session: AsyncSession,
-    user_id: str | None = None,
+    user_id: "str | UUID | None" = None,
 ) -> Domain:
     """
     Get domain by ID or raise 404.
@@ -81,7 +85,7 @@ async def list_domains(
     ),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> DomainListResponse:
     """
     Get list of domains.
 
@@ -126,7 +130,7 @@ async def create_domain(
     domain: DomainCreate,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> DomainResponse:
     """
     Create a new domain.
 
@@ -170,7 +174,7 @@ async def suggest_domain_keywords(
     request: Request,
     payload: KeywordSuggestionRequest,
     current_user: User = Depends(get_current_user),
-):
+) -> KeywordSuggestionResponse:
     """
     Use LLM to suggest keywords for a domain based on its name and description.
 
@@ -222,7 +226,7 @@ async def get_domain(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> DomainResponse:
     """
     Get domain details by ID.
 
@@ -243,7 +247,7 @@ async def update_domain(
     domain: DomainUpdate,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> DomainResponse:
     """
     Update domain information.
 
@@ -293,7 +297,7 @@ async def delete_domain(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> None:
     """
     Delete a domain.
 
@@ -304,10 +308,12 @@ async def delete_domain(
     db_domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
 
     # Check if domain has sources
+    # COUNT(*) 恒返回一行非空整数，``or 0`` 仅用于类型收窄（与 articles/sources
+    # 路由的既有 count 写法一致），对正常返回值无影响。
     sources_count = await session.execute(
         select(func.count()).select_from(Source).where(Source.domain_id == domain_id)
     )
-    if sources_count.scalar() > 0:
+    if (sources_count.scalar() or 0) > 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot delete domain with associated sources. "
@@ -323,7 +329,7 @@ async def trigger_discovery(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> DiscoveryTriggerResponse:
     """
     Trigger source discovery for a domain.
 
@@ -358,7 +364,7 @@ async def trigger_domain_fetch(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> DomainFetchTriggerResponse:
     """
     Manually trigger the full end-to-end pipeline for a domain:
 
@@ -421,7 +427,7 @@ async def get_domain_stats(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> DomainStatsResponse:
     """
     Get statistics for a domain.
 

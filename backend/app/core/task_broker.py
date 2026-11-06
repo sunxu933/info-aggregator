@@ -9,6 +9,7 @@ tasks should use :func:`broker_delay` so the client gets a fast, explicit
 
 import logging
 import socket
+from typing import Any  # noqa: E402  (celery/AsyncMock 类型宽, 统一 Any)
 from unittest.mock import Mock
 from urllib.parse import urlparse
 
@@ -31,7 +32,7 @@ def _broker_reachable(timeout: float = 1.0) -> bool:
         return False
 
 
-def broker_delay(task, *args, **kwargs):
+def broker_delay(task: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
     """Dispatch ``task.delay(*args, **kwargs)`` with broker-failure handling.
 
     Returns the Celery ``AsyncResult`` on success; raises ``503`` when the

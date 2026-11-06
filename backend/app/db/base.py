@@ -6,6 +6,7 @@ Provides async database session using SQLAlchemy 2.0 patterns.
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -20,7 +21,7 @@ from app.core.config import settings
 # Celery workers run each task in its own ``asyncio.run`` loop; a shared
 # connection pool would hand connections to the wrong loop and explode at
 # teardown. Use NullPool there (connection per task, closed in-loop).
-_engine_kwargs = {
+_engine_kwargs: dict[str, Any] = {
     "echo": settings.database_echo,
     "pool_pre_ping": not settings.celery_worker,
 }

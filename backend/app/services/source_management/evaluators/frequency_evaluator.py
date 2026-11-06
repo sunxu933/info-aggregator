@@ -7,7 +7,7 @@ Evaluates the update frequency of a source based on:
 """
 
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -205,12 +205,16 @@ class FrequencyEvaluator:
         peak_row = hourly_result.first()
         peak_hour = int(peak_row[0]) if peak_row else None
 
+        # Row 是 tuple 子类，mypy 把标签属性 row.count 推断成 tuple.count 方法；
+        # 运行时它是 COUNT(*) 的 int 值，cast 仅收窄类型
+        count = cast(int, row.count)
+
         return {
-            "total_articles": row.count or 0,
-            "avg_articles_per_day": (row.count or 0) / days,
+            "total_articles": count or 0,
+            "avg_articles_per_day": (count or 0) / days,
             "avg_interval_hours": (row.avg_interval or 0) / 3600,
             "peak_hour": peak_hour,
-            "is_daily": (row.count or 0) >= days * 0.8,  # ~80% of days have articles
+            "is_daily": (count or 0) >= days * 0.8,  # ~80% of days have articles
         }
 
     async def estimate_update_frequency(

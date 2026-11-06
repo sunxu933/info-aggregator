@@ -89,7 +89,7 @@ class CacheService:
         """
         if not isinstance(value, str):
             value = json.dumps(value)
-        return await self.redis.set(key, value, ex=expire)
+        return bool(await self.redis.set(key, value, ex=expire))
 
     async def delete(self, key: str) -> bool:
         """

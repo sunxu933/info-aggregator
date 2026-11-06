@@ -10,10 +10,11 @@ CONSUMER-FRIENDLY endpoints (feed, trending, search, stats) for front-end
 display. Both read the Article table but serve different purposes.
 """
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import and_, desc, func, select
+from sqlalchemy import ColumnElement, and_, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -29,7 +30,6 @@ from app.schemas.article import (
     Top20Item,
     Top20Response,
 )
-from app.utils.timeutils import utcnow_naive
 
 from ._display import (
     display_excerpt,
@@ -38,6 +38,9 @@ from ._display import (
     policy_fields,
     time_fields,
 )
+
+if TYPE_CHECKING:
+    from uuid import UUID
 
 router = APIRouter(prefix="/articles", tags=["articles"])
 
@@ -56,7 +59,7 @@ def _escape_like(value: str) -> str:
     )
 
 
-def _article_to_response_dict(article) -> dict:
+def _article_to_response_dict(article: Article) -> "dict[str, Any]":
     """
     Convert ORM Article to dict including computed source_name field.
 
@@ -106,15 +109,19 @@ def _article_to_response_dict(article) -> dict:
 
 
 
-def _user_article_scope(user_id: str):
-    """Return a filter confining articles to those owned by the given user."""
+def _user_article_scope(user_id: "str | UUID") -> ColumnElement[bool]:
+    """Return a filter confining articles to those owned by the given user.
+
+    user_id 运行时是 UUID（``User.id`` 为 PG_UUID(as_uuid=True)），兼容
+    contract 测试直接传 str 的用法，故标为 ``str | UUID``。
+    """
     return Article.source_id.in_(
         select(Source.id).where(Source.user_id == user_id)
     )
 async def get_article_or_404(
     article_id: int,
     session: AsyncSession,
-    user_id: str | None = None,
+    user_id: "str | UUID | None" = None,
 ) -> Article:
     """
     Get article by ID or raise 404.
@@ -158,7 +165,7 @@ async def list_articles(
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> ArticleListResponse:
     """
     Get list of articles with optional filtering.
 
@@ -232,7 +239,7 @@ async def get_global_top20(
     score_date: date | None = Query(None, description="Score calculation date"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> Top20Response:
     """
     Get Top20 ranked articles (global or by domain).
     - Without domain_id: returns top 20 across all domains
@@ -254,10 +261,13 @@ async def get_global_top20(
         domain = await require_domain_owner(domain_id, session, current_user)
 
     # Set date filter (optional): the scoring day, not the fetch time.
+    date_condition: ColumnElement[bool]
     if score_date:
         date_condition = Article.score_date == score_date
     else:
-        date_condition = True
+        # 空日期条件：运行时仍是字面量 True（cast 恒等），SQLAlchemy 会把
+        # True 编译为恒真条件，与原行为一致；cast 仅为让 and_() 的类型通过。
+        date_condition = cast("ColumnElement[bool]", True)
 
     # Build base conditions
     base_conditions = [
@@ -326,7 +336,7 @@ async def get_global_top20(
         score_date=score_date or date.today(),
         items=items,
         total_articles=total_articles,
-        generated_at=utcnow_naive(),
+        generated_at=datetime.now(UTC),
     )
 
 
@@ -336,7 +346,7 @@ async def get_top20(
     score_date: date | None = Query(None, description="Score calculation date"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> Top20Response:
     """
     Get Top20 ranked articles for a domain.
 
@@ -352,11 +362,13 @@ async def get_top20(
     domain = await require_domain_owner(domain_id, session, current_user)
 
     # Set date filter (optional): the scoring day, not the fetch time.
+    date_condition: ColumnElement[bool]
     if score_date:
         date_condition = Article.score_date == score_date
     else:
         # No date filter - the current Top20 set of the domain.
-        date_condition = True
+        # 运行时仍是字面量 True（cast 恒等），SQLAlchemy 照旧编译为恒真条件。
+        date_condition = cast("ColumnElement[bool]", True)
 
     # The Top20 set the scoring task actually produced. The old code
     # recomputed "top 20 by final_rank_score" here, which is a different
@@ -428,7 +440,7 @@ async def get_top20(
         score_date=score_date or date.today(),
         items=items,
         total_articles=total_articles,
-        generated_at=utcnow_naive(),
+        generated_at=datetime.now(UTC),
     )
 
 
@@ -440,7 +452,7 @@ async def get_daily_articles(
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> ArticleListResponse:
     """
     Get articles for a specific date.
 
@@ -510,7 +522,7 @@ async def search_articles(
     limit: int = Query(20, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> "dict[str, Any]":
     """
     Search articles by title, excerpt, or content.
 
@@ -590,7 +602,7 @@ async def get_article(
     article_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> ArticleResponse:
     """
     Get article details by ID.
 

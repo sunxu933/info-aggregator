@@ -5,7 +5,7 @@ Fetches articles from RSS and Atom feeds using feedparser.
 """
 import contextlib
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import feedparser
 
@@ -101,6 +101,8 @@ class RSSFetcher(BaseFetcher):
                 response.raise_for_status()
 
                 # Parse the feed content
+                # feedparser 无 stubs（模块为 Any），运行时返回 FeedParserDict
+                # （dict 的鸭子类型），cast 收窄
                 feed = feedparser.parse(response.content)
 
                 # Check for errors
@@ -109,7 +111,7 @@ class RSSFetcher(BaseFetcher):
                         f"Feed parsing warning for {feed_url}: {feed.bozo_exception}"
                     )
 
-                return feed
+                return cast("dict[str, Any]", feed)
 
         except httpx.HTTPError as e:
             self._logger.error(f"HTTP error fetching feed {feed_url}: {e}")
@@ -171,7 +173,12 @@ class RSSFetcher(BaseFetcher):
         published = None
         if entry.get("published_parsed"):
             with contextlib.suppress(TypeError, ValueError):
-                published = datetime(*entry.published_parsed[:6], tzinfo=UTC)
+                # struct_time 前 6 个字段是 (year, month, day, hour, minute, second)，
+                # 定长 tuple cast 让 mypy 确认 tzinfo 不会被位置参数占用
+                published = datetime(
+                    *cast("tuple[int, int, int, int, int, int]", entry["published_parsed"][:6]),
+                    tzinfo=UTC,
+                )
 
         # Extract tags
         tags = []

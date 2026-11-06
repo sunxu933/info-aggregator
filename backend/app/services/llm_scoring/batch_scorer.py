@@ -4,14 +4,19 @@ Batch Scorer
 Manages batch article scoring with caching, progress tracking, and error handling.
 """
 
+from __future__ import annotations
+
 import hashlib
 import json
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from .base import LLMClient
+
+if TYPE_CHECKING:
+    from redis.asyncio import Redis
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +83,7 @@ class BatchScorer:
     def __init__(
         self,
         llm_client: LLMClient,
-        redis_client=None,
+        redis_client: Redis | None = None,
         cache_ttl: timedelta = DEFAULT_CACHE_TTL,
         daily_limit: int | None = None,
     ):
@@ -143,7 +148,8 @@ class BatchScorer:
             评分结果列表，按文章顺序返回
         """
         total = len(articles)
-        results = [None] * total
+        # 占位 None 会在下面按文章顺序全部替换；最终不会残留 None
+        results: list[dict[str, Any] | None] = [None] * total
         pending_indices = []  # list of (idx, article, content_hash)
         cached_count = 0
 
@@ -177,7 +183,8 @@ class BatchScorer:
                 )
                 for idx, article, _ in pending_indices:
                     results[idx] = self._default_score(article, domain)
-                return results
+                # cached 的位置在阶段一已填，此处 pending 也已填 —— 不会残留 None
+                return cast("list[dict[str, Any]]", results)
 
             # 2b) 实际调用 LLM
             pending_articles = [article for _, article, _ in pending_indices]
@@ -199,7 +206,8 @@ class BatchScorer:
                 )
                 for idx, article, _ in pending_indices:
                     results[idx] = self._default_score(article, domain)
-                return results
+                # cached 的位置在阶段一已填，此处 pending 也已填 —— 不会残留 None
+                return cast("list[dict[str, Any]]", results)
 
             # 将结果填入正确位置
             for (idx, article, content_hash), score in zip(pending_indices, batch_results, strict=False):
@@ -212,7 +220,8 @@ class BatchScorer:
                 if progress_callback:
                     progress_callback(len([r for r in results if r is not None]), total)
 
-        return results
+        # cached + 全部 pending 均已填分 —— 不会残留 None，cast 仅为收窄返回类型
+        return cast("list[dict[str, Any]]", results)
 
     def _get_cache_key(self, article_id: str) -> str:
         """
@@ -309,10 +318,13 @@ class BatchScorer:
                 )
 
         # ── 非原子回退路径（与脚本同语义）───────────────────────────
-        count = await self.redis.incrby(key, increment)
+        # 调用方 _check_and_increment_daily 在 redis 为空时已 fail-open 返回，
+        # 这里必然非 None；cast 仅为收窄类型，不改运行时行为
+        redis = cast("Redis", self.redis)
+        count = await redis.incrby(key, increment)
         if count == increment:
             # First call today — set 48h TTL (covers date rollover + grace)
-            await self.redis.expire(key, 48 * 3600)
+            await redis.expire(key, 48 * 3600)
 
         if count > self.daily_limit:
             # Roll back the increment so retries tomorrow see the right number
@@ -324,7 +336,7 @@ class BatchScorer:
             # turned it into fail-open, and the daily limit was silently
             # never enforced (the counter ran to 711 against a limit of 200).
             try:
-                await self.redis.decrby(key, increment)
+                await redis.decrby(key, increment)
             except Exception as rollback_err:  # noqa: BLE001 - best effort
                 logger.warning(
                     "Failed to roll back the daily LLM counter: %s", rollback_err
@@ -371,7 +383,8 @@ class BatchScorer:
             for label, cache_key in keys_to_try:
                 cached_data = await self.redis.get(cache_key)
                 if cached_data:
-                    return json.loads(cached_data)
+                    # 缓存写入端 json.dumps 的一定是评分 dict
+                    return cast("dict[str, Any]", json.loads(cached_data))
         except Exception as e:
             logger.warning(f"Failed to get cached score (article_id={article_id}): {e}")
 
@@ -382,7 +395,7 @@ class BatchScorer:
         cache_key_or_id: str,
         score: dict[str, Any],
         article_id: str | None = None,
-    ):
+    ) -> None:
         """
         缓存评分结果。
 
@@ -490,7 +503,7 @@ class BatchScorer:
             "error": True
         }
 
-    async def clear_cache(self, article_id: str | None = None):
+    async def clear_cache(self, article_id: str | None = None) -> None:
         """
         清除缓存
 
@@ -636,7 +649,7 @@ class BatchScorer:
             logger.error(f"Failed to get cache stats: {e}")
             return {"cached_count": 0, "provider": self.llm.provider_name}
 
-    async def close(self):
+    async def close(self) -> None:
         """关闭评分器，释放资源"""
         if self.llm:
             await self.llm.close()

@@ -24,6 +24,12 @@ from app.core.config import settings  # noqa: E402  (需在模块常量后引用
 
 _API_KEY_PRIORITY = ("scoring_api_key", "deepseek_api_key")
 
+# 缺 Key 时的报错文案用的环境变量名（真实 bug 修复：此前这两个名字
+# 只在 suggest_keywords 的 f-string 里被引用、从未定义，未配置 Key 时
+# 会直接 NameError 而不是给出可操作的提示）。
+_DEFAULT_API_KEY_ENV = "SCORING_API_KEY"
+_DEEPSEEK_API_KEY_ENV = "DEEPSEEK_API_KEY"
+
 API_URL = "https://api.deepseek.com/v1/chat/completions"
 DEFAULT_MODEL = "deepseek-chat"
 DEFAULT_COUNT = 8

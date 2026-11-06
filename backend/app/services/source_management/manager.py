@@ -5,7 +5,7 @@ Provides high-level operations for managing sources throughout their lifecycle.
 """
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -143,7 +143,9 @@ class SourceManager:
             .values(is_active=False, status="inactive", updated_at=datetime.now(UTC))
         )
 
-        success = result.rowcount > 0
+        # 类型存根的 Result 上没有 rowcount；运行时是 CursorResult，该属性恒为 int
+        rowcount: int = result.rowcount  # type: ignore[attr-defined]
+        success = rowcount > 0
         if success:
             self._logger.info(f"Deactivated source {source_id}")
         else:
@@ -169,7 +171,7 @@ class SourceManager:
     async def get_sources_by_domain(
         self,
         domain_id: int,
-        status: str = "active",
+        status: str | None = "active",
         is_active: bool | None = None,
         limit: int | None = None,
     ) -> list[Source]:
@@ -178,7 +180,7 @@ class SourceManager:
 
         Args:
             domain_id: Domain ID
-            status: Filter by status (default: "active")
+            status: Filter by status (default: "active"; None = 不过滤)
             is_active: Filter by active status (optional)
             limit: Maximum number of results (optional)
 
@@ -223,7 +225,8 @@ class SourceManager:
             .values(status=status, updated_at=datetime.now(UTC))
         )
 
-        count = result.rowcount
+        # 类型存根的 Result 上没有 rowcount；运行时是 CursorResult，该属性恒为 int
+        count: int = result.rowcount  # type: ignore[attr-defined]
         self._logger.info(f"Bulk updated {count} sources to status '{status}'")
         return count
 
@@ -457,4 +460,5 @@ class SourceManager:
         query = query.group_by(Source.status)
 
         result = await self.session.execute(query)
-        return dict(result.all())
+        # Row[tuple[str, int]] 运行时按 tuple 解包给 dict()；类型上是 Row，cast 收窄
+        return dict(cast("list[tuple[str, int]]", result.all()))

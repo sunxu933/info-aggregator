@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeVar, cast
 
 import asyncpg
 import httpx
@@ -31,6 +32,9 @@ BEAT_HEARTBEAT_TIMEOUT = timedelta(minutes=10)
 QUEUE_BACKLOG_WARN = 500
 QUEUE_BACKLOG_CRIT = 1000
 EXTERNAL_TIMEOUT = 15.0
+
+# 探针返回值类型（check_redis/check_workers/check_queues 的 probe 闭包各不相同）
+_T = TypeVar("_T")
 
 
 def _utcnow() -> datetime:
@@ -96,7 +100,11 @@ async def check_postgres() -> dict[str, Any]:
         return critical(f"PostgreSQL 不可达: {type(e).__name__}", error=str(e))
 
 
-async def _redis_probe_with_retry(operation, attempts: int = 3, delay: float = 0.6):
+async def _redis_probe_with_retry(
+    operation: Callable[[], Awaitable[_T]],
+    attempts: int = 3,
+    delay: float = 0.6,
+) -> _T:
     """Run a fresh Redis probe, retrying transient WSL2 localhost-forwarding
     failures (Windows error 64: network name no longer available).
 
@@ -275,13 +283,15 @@ async def check_data_freshness() -> dict[str, Any]:
     if last_fetch is None:
         fetch = critical("从未采集过任何文章")
     else:
+        # asyncpg 对 timestamptz 返回 datetime；dict 的值类型是逐键联合，这里收窄
+        fetch_at = cast(datetime, last_fetch)
         # asyncpg returns tz-aware for timestamptz; ensure tz-aware.
-        if last_fetch.tzinfo is None:
-            last_fetch = last_fetch.replace(tzinfo=UTC)
-        age = now - last_fetch
+        if fetch_at.tzinfo is None:
+            fetch_at = fetch_at.replace(tzinfo=UTC)
+        age = now - fetch_at
         if age > FRESHNESS_FETCH_CRIT:
             fetch = critical(
-                f"采集停滞 {format_age(age)}（最后采集于 {last_fetch:%m-%d %H:%M}）",
+                f"采集停滞 {format_age(age)}（最后采集于 {fetch_at:%m-%d %H:%M}）",
                 last_fetch_age_h=round(age.total_seconds() / 3600, 1),
             )
         elif age > FRESHNESS_FETCH_WARN:
@@ -294,7 +304,12 @@ async def check_data_freshness() -> dict[str, Any]:
 
     # Today's throughput as a soft signal.
     throughput = ok(today_count=today, total_articles=total)
-    return {"last_fetch": fetch, "throughput": throughput, "last_score": _score_freshness(now, last_score)}
+    # last_score 键运行时是 datetime（max(updated_at)），同样从逐键联合里收窄
+    return {
+        "last_fetch": fetch,
+        "throughput": throughput,
+        "last_score": _score_freshness(now, cast("datetime | None", last_score)),
+    }
 
 
 def _score_freshness(now: datetime, last_score: datetime | None) -> dict[str, Any]:

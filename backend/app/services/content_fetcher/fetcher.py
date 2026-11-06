@@ -6,7 +6,7 @@ Coordinates content fetching from multiple source types using specialized worker
 
 import asyncio
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +22,11 @@ from .models import ArticleData, FetchResult, FetchStatus
 from .parsers import ArticleParser
 from .storage import ArticleStorage
 from .workers import APIWorker, RSSWorker, WebWorker
+
+if TYPE_CHECKING:
+    from redis.asyncio import Redis
+
+    from app.services.embedding.factory import EmbeddingService
 
 logger = get_logger(__name__)
 
@@ -54,7 +59,7 @@ class ContentFetcher:
     def __init__(
         self,
         db_session: AsyncSession,
-        redis_client,
+        redis_client: "Redis | None",
         config: dict | None = None,
     ) -> None:
         """
@@ -83,7 +88,7 @@ class ContentFetcher:
         self._workers: dict[str, RSSWorker | WebWorker | APIWorker] | None = None
         self._logger = logger
 
-    def _get_embedding_service(self):
+    def _get_embedding_service(self) -> "EmbeddingService | None":
         """Get embedding service for vector deduplication."""
         # Lazy import to avoid circular dependencies
         try:
@@ -167,7 +172,8 @@ class ContentFetcher:
             # private/loopback/metadata addresses.
             if source.url:
                 await validate_outbound_url(source.url)
-            if getattr(source, "rss_url", None):
+            # 直接属性访问让 mypy 收窄出 str（getattr 的类型不参与收窄）
+            if source.rss_url:
                 await validate_outbound_url(source.rss_url)
 
             # Determine worker type
@@ -258,9 +264,12 @@ class ContentFetcher:
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         # Convert exceptions to failed results
+        # gather(return_exceptions=True) 会把 BaseException（含 CancelledError）
+        # 原样放进结果；只判 Exception 会漏掉 CancelledError，导致异常对象
+        # 本身被塞进 fetch_results。按 BaseException 判别才与 gather 语义一致。
         fetch_results: list[FetchResult] = []
         for i, result in enumerate(results):
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
                 fetch_results.append(
                     FetchResult(
                         source_id=sources[i].id,

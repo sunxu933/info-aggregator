@@ -32,7 +32,9 @@ class APIWorker:
     MAX_ITEMS = 100
 
     # Common API response structures
-    RESPONSE_STRUCTURES = {
+    # 显式标注内层 dict 的值类型：否则各结构体的 dict 字面量类型因
+    # dict 不变性 join 成 object，下游 structure["xxx_field"] 报不可索引
+    RESPONSE_STRUCTURES: dict[str, dict[str, str | None]] = {
         "medium": {
             "items_path": "data",
             "title_field": "title",
@@ -225,7 +227,8 @@ class APIWorker:
             Extracted value or None
         """
         keys = path.split(".")
-        value = data
+        # 逐层下钻时 value 会从 dict 变成任意 JSON 值，用 Any 承接
+        value: Any = data
 
         for key in keys:
             if isinstance(value, dict):

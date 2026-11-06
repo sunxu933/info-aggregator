@@ -7,6 +7,7 @@ triggering fetch/evaluation tasks, and retrieving source statistics.
 
 import logging
 from datetime import UTC, timedelta
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, func, select
@@ -32,6 +33,9 @@ from app.schemas.source import (
 )
 from app.utils.timeutils import utcnow_naive
 
+if TYPE_CHECKING:
+    from uuid import UUID
+
 router = APIRouter(prefix="/sources", tags=["sources"])
 
 logger = logging.getLogger(__name__)
@@ -40,7 +44,7 @@ logger = logging.getLogger(__name__)
 async def get_source_or_404(
     source_id: int,
     session: AsyncSession,
-    user_id: str | None = None,
+    user_id: "str | UUID | None" = None,
 ) -> Source:
     """
     Get source by ID or raise 404.
@@ -78,7 +82,7 @@ async def list_sources(
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> SourceListResponse:
     """
     Get list of sources with optional filtering.
 
@@ -132,7 +136,7 @@ async def create_source(
     source: SourceCreate,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> SourceResponse:
     """
     Add a new information source.
 
@@ -180,7 +184,7 @@ async def get_source(
     source_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> SourceResponse:
     """
     Get source details by ID.
 
@@ -201,7 +205,7 @@ async def update_source(
     source: SourceUpdate,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> SourceResponse:
     """
     Update source information.
 
@@ -251,7 +255,7 @@ async def delete_source(
     source_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> None:
     """
     Delete a source.
 
@@ -262,10 +266,12 @@ async def delete_source(
     db_source = await get_source_or_404(source_id, session, user_id=current_user.id)
 
     # Check if source has articles
+    # COUNT(*) 恒返回一行非空整数，``or 0`` 仅用于类型收窄（与文件内既有
+    # count 写法一致），对正常返回值无影响。
     articles_count = await session.execute(
         select(func.count()).select_from(Article).where(Article.source_id == source_id)
     )
-    if articles_count.scalar() > 0:
+    if (articles_count.scalar() or 0) > 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot delete source with associated articles. "
@@ -281,7 +287,7 @@ async def trigger_fetch(
     source_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> FetchTriggerResponse:
     """
     Manually trigger content fetch for a source, then auto-trigger scoring.
 
@@ -362,7 +368,7 @@ async def trigger_evaluation(
     source_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> EvaluationTriggerResponse:
     """
     Trigger quality evaluation for a source.
 
@@ -402,7 +408,7 @@ async def get_source_stats(
     source_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> SourceStatsResponse:
     """
     Get statistics for a source.
 

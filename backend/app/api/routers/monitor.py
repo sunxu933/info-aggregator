@@ -6,6 +6,7 @@ operational data, so every endpoint except the public ``/status`` summary
 requires an administrator.
 """
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import desc, select
@@ -15,6 +16,9 @@ from app.core.auth import get_current_user
 from app.db.base import get_db
 from app.models.monitoring import MonitoringAlert, MonitoringSnapshot
 from app.models.user import User
+
+if TYPE_CHECKING:
+    from typing import Any
 
 router = APIRouter(prefix="/monitor", tags=["monitor"])
 
@@ -37,7 +41,7 @@ async def require_admin_user(
 
 
 @router.get("/status")
-async def get_monitor_status(session: AsyncSession = Depends(get_db)):
+async def get_monitor_status(session: AsyncSession = Depends(get_db)) -> "dict[str, Any]":
     """Return a public health summary plus the active alerts.
 
     This endpoint intentionally stays unauthenticated so the global alert
@@ -76,7 +80,7 @@ async def get_monitor_status(session: AsyncSession = Depends(get_db)):
 async def get_monitor_metrics(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin_user),
-):
+) -> "dict[str, Any]":
     """Return the latest snapshot including the full internal metrics blob.
 
     Requires an administrator -- the metrics blob is internal operational data.
@@ -103,7 +107,7 @@ async def get_monitor_history(
     hours: int = Query(24, ge=1, le=168, description="Lookback window in hours"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin_user),
-):
+) -> "dict[str, Any]":
     """Return historical snapshots for trend charts (default last 24h).
 
     Requires an administrator (internal operational data).
@@ -116,7 +120,9 @@ async def get_monitor_history(
     )
     history = []
     for snap in rows:
-        entry = {
+        # 显式 dict[str, Any]：字面量推断会把 entry 钉死成 str/int/None 形状，
+        # 后续 "values" 键（dict 值）会报 assignment 不兼容。
+        entry: dict[str, Any] = {
             "checked_at": snap.checked_at.isoformat() if snap.checked_at else None,
             "overall_status": snap.overall_status,
             "alarm_count": snap.alarm_count,
@@ -134,7 +140,7 @@ async def get_alerts(
     limit: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin_user),
-):
+) -> "dict[str, Any]":
     """Return alert records, optionally filtered by status.
 
     Requires an administrator (alerts are platform-global internal data).
@@ -151,7 +157,7 @@ async def acknowledge_alert(
     alert_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin_user),
-):
+) -> "dict[str, Any]":
     """Acknowledge (silence) an active alert. Requires an administrator.
 
     Monitoring alerts are platform-global (they are not owned by a tenant),
@@ -169,7 +175,7 @@ def _extract_chart_values(metrics: dict, metric_filter: str | None) -> dict:
     """Pull a flat {metric_key: numeric_value} map from a snapshot for charts."""
     values: dict[str, float] = {}
 
-    def walk(node, prefix=""):
+    def walk(node: "Any", prefix: str = "") -> None:
         if isinstance(node, dict):
             if "status" in node and "alarm" in node:
                 # Leaf metric. Prefer a representative numeric value.

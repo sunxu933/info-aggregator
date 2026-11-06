@@ -21,6 +21,10 @@
 
 import re
 from datetime import datetime
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    from bs4 import BeautifulSoup, Tag
 
 # 列表页/正文页里出现的日期文本
 DATE_IN_TEXT_PATTERN = re.compile(
@@ -39,7 +43,9 @@ _MAX_PARENT_LEVELS = 3
 _MAX_DATE_TEXT = 40
 
 
-def collect_listing_dates(soup, base_url: str) -> dict[str, datetime]:
+def collect_listing_dates(
+    soup: "BeautifulSoup | None", base_url: str
+) -> dict[str, datetime]:
     """从列表页批量提取 {文章URL: 发布日期}。
 
     为什么不用"链接旁边找日期"
@@ -68,7 +74,7 @@ def collect_listing_dates(soup, base_url: str) -> dict[str, datetime]:
 
     from bs4 import NavigableString, Tag
 
-    events: list[tuple[str, object]] = []
+    events: list[tuple[str, Tag | datetime]] = []
     for el in soup.descendants:
         if isinstance(el, Tag) and el.name == "a" and el.get("href"):
             events.append(("link", el))
@@ -100,18 +106,21 @@ def collect_listing_dates(soup, base_url: str) -> dict[str, datetime]:
         if anchor is None:
             continue
 
-        href = anchor.get("href") or ""
+        # kind == "link" 的事件 value 恒为 Tag（datetime 只挂在 "date" 上）；
+        # href 属性在 html.parser 下恒为单个 str —— mypy 看不到这两点，cast 收窄
+        href = cast("str | None", cast(Tag, anchor).get("href")) or ""
         if href.startswith(("javascript:", "mailto:", "#")):
             continue
         full = urljoin(base_url, href)
         if urlparse(full).netloc != base_host:
             continue
-        out.setdefault(full, value)  # type: ignore[arg-type]
+        # kind == "date" 的事件 value 恒为 datetime，mypy 无法从 tuple 推知
+        out.setdefault(full, cast(datetime, value))
 
     return out
 
 
-def find_date_near_title(soup) -> datetime | None:
+def find_date_near_title(soup: "BeautifulSoup | None") -> datetime | None:
     """在正文页的标题附近找发布日期。
 
     很多站点（政府站、媒体站）把日期放在**标题下方**那一行，形如::
@@ -138,7 +147,8 @@ def find_date_near_title(soup) -> datetime | None:
 
     node = title_el
     for _ in range(3):
-        node = node.parent
+        # bs4 的 parent 可能为 None，循环内的 None 检查会兜底；cast 保持类型连续
+        node = cast("Tag", node.parent)
         if node is None:
             break
         text = node.get_text(" ", strip=True)
@@ -171,7 +181,7 @@ def parse_date_from_text(text: str) -> datetime | None:
         return None
 
 
-def find_date_near(anchor) -> datetime | None:
+def find_date_near(anchor: "Tag | None") -> datetime | None:
     """在链接附近找发布日期（向上最多 3 层，每层文本不超过 300 字符）。
 
     覆盖三种实测结构：
@@ -190,7 +200,8 @@ def find_date_near(anchor) -> datetime | None:
 
     node = anchor
     for _ in range(_MAX_PARENT_LEVELS):
-        node = node.parent
+        # bs4 的 parent 可能为 None，循环内的 None 检查会兜底；cast 保持类型连续
+        node = cast("Tag", node.parent)
         if node is None:
             break
         text = node.get_text(" ", strip=True)

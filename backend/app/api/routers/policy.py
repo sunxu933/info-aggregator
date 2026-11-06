@@ -18,9 +18,10 @@
 时非本人域一律 404。
 """
 from datetime import UTC, date, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import desc, or_, select
+from sqlalchemy import ColumnElement, desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
@@ -41,6 +42,9 @@ from app.services.policy.fields import (
     hits_required_groups,
     hits_title_exclude_groups,
 )
+
+if TYPE_CHECKING:
+    from uuid import UUID
 
 router = APIRouter(prefix="/policy", tags=["policy"])
 
@@ -63,8 +67,12 @@ _POLICY_LIKE = or_(
 )
 
 
-def _user_article_scope(user_id: str):
-    """租户隔离：只看自己拥有的信源下的文章。"""
+def _user_article_scope(user_id: "str | UUID") -> ColumnElement[bool]:
+    """租户隔离：只看自己拥有的信源下的文章。
+
+    user_id 运行时是 UUID（``User.id`` 为 PG_UUID(as_uuid=True)），兼容
+    直接传 str 的调用，故标为 ``str | UUID``。
+    """
     return Article.source_id.in_(
         select(Source.id).where(Source.user_id == user_id)
     )
@@ -87,7 +95,7 @@ def _escape_like(value: str) -> str:
 async def _policy_domains_for(
     session: AsyncSession,
     domain_id: int | None,
-    user_id: str,
+    user_id: "str | UUID",
 ) -> list[Domain]:
     """取参与词表合并的域，全部限定为**当前用户自己的**域。
 
@@ -125,7 +133,7 @@ async def _policy_domains_for(
 
 
 async def _required_groups_for(
-    session: AsyncSession, domain_id: int | None, user_id: str
+    session: AsyncSession, domain_id: int | None, user_id: "str | UUID"
 ) -> dict[str, list[str]]:
     """取域级"必需语义组"（白名单）。
 
@@ -147,7 +155,7 @@ async def _required_groups_for(
 
 
 async def _title_exclude_groups_for(
-    session: AsyncSession, domain_id: int | None, user_id: str
+    session: AsyncSession, domain_id: int | None, user_id: "str | UUID"
 ) -> dict[str, list[str]]:
     """取域级"标题层排除组"。
 
@@ -170,7 +178,7 @@ async def _title_exclude_groups_for(
 
 
 async def _off_topic_groups_for(
-    session: AsyncSession, domain_id: int | None, user_id: str
+    session: AsyncSession, domain_id: int | None, user_id: "str | UUID"
 ) -> dict[str, list[str]]:
     """取域级"跑题组"。
 
@@ -212,7 +220,7 @@ async def list_policy_documents(
     limit: int = Query(50, ge=1, le=200, description="条数"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> PolicyDocumentListResponse:
     """查询政策文件列表。
 
     默认按发布时间倒序 —— 跟踪新政要的是"最新出台了什么"，而不是"哪篇最相关"。
@@ -369,7 +377,7 @@ async def list_policy_documents(
 async def list_policy_facets(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> PolicyFacetsResponse:
     """返回可筛选的地区 / 文种 / 发文机关 / 领域清单。"""
     base = [
         not_deleted_articles(),

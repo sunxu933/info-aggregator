@@ -8,6 +8,7 @@ import asyncio
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 import httpx
@@ -21,6 +22,10 @@ from ..date_hints import find_date_near
 from ..models import ArticleData
 from ..parsers import ArticleParser
 from ..parsers.robots_checker import RobotsChecker
+
+if TYPE_CHECKING:
+    from bs4 import BeautifulSoup, Tag
+    from playwright.async_api import Browser, BrowserContext, Playwright
 
 logger = get_logger(__name__)
 
@@ -199,19 +204,17 @@ class WebWorker:
 
         # HTTP client
         self._client: httpx.AsyncClient | None = None
-        self._playwright = None
-        self._browser = None
-        self._browser_context = None
+        # Playwright 对象按需惰性创建（见 _start_browser），类型仅在 TYPE_CHECKING 引入
+        self._playwright: Playwright | None = None
+        self._browser: Browser | None = None
+        self._browser_context: BrowserContext | None = None
         # 浏览器按需启动，并发下只启一次
         self._browser_lock = asyncio.Lock()
 
         # 列表页上抓到的发布日期 {normalized_url: datetime}。
         # 正文页解析不出日期时用它兜底（中文政府站的日期只在列表页）。
-        self._link_dates: dict[str, datetime] = {}
-
-        # 列表页上抓到的发布日期 {normalized_url: datetime}。
-        # 正文页解析不出日期时用它兜底（中文政府站的日期只在列表页）。
-        self._link_dates: dict[str, datetime] = {}
+        # 取不到日期的链接存 None（find_date_near 可返回 None）。
+        self._link_dates: dict[str, datetime | None] = {}
 
         # Semaphore for concurrency control
         self._semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_REQUESTS)
@@ -252,7 +255,7 @@ class WebWorker:
     async def _start_browser(self) -> None:
         """启动 Playwright 浏览器并建好 context。"""
         try:
-            from playwright.async_api import Browser, async_playwright
+            from playwright.async_api import async_playwright
 
             self._playwright = await async_playwright().start()
 
@@ -265,7 +268,7 @@ class WebWorker:
             ]
 
             try:
-                self._browser: Browser = await self._playwright.chromium.launch(
+                self._browser = await self._playwright.chromium.launch(
                     headless=True,
                     args=launch_args,
                 )
@@ -285,7 +288,7 @@ class WebWorker:
                     str(bundled_error).splitlines()[0][:200],
                     local_exe,
                 )
-                self._browser: Browser = await self._playwright.chromium.launch(
+                self._browser = await self._playwright.chromium.launch(
                     headless=True,
                     executable_path=str(local_exe),
                     args=launch_args,
@@ -526,7 +529,7 @@ class WebWorker:
             self._logger.error(f"Error fetching {url}: {e}")
             return None
 
-    def _pick_main_container(self, soup) -> object:
+    def _pick_main_container(self, soup: "BeautifulSoup") -> "Tag | BeautifulSoup":
         """
         Phase 3A Step 2: 定位 HTML 主内容容器.
         按 _MAIN_SELECTORS 优先级扫描, 避开 _SKIP_CLASS_KEYWORDS 区域.
@@ -536,7 +539,8 @@ class WebWorker:
             soup: BeautifulSoup 解析后的 HTML
 
         Returns:
-            Tag 对象 (容器), 外部只在此容器内搜索文章链接
+            Tag 对象 (容器), 外部只在此容器内搜索文章链接；兜底时可能返回
+            soup 本身（BeautifulSoup）
         """
         from bs4 import Tag
 
@@ -556,8 +560,10 @@ class WebWorker:
             for parent in (container, container.parent):
                 if parent is None or not isinstance(parent, Tag):
                     continue
-                class_str = " ".join(parent.get("class", []) or [])
-                id_str = parent.get("id", "") or ""
+                # bs4 stubs 里 get() 默认值不允许 list、返回值是宽类型；
+                # html.parser 下 class 恒为 list[str]，cast 收窄（恒等操作）
+                class_str = " ".join(cast("list[str]", parent.get("class") or []))
+                id_str = cast("str", parent.get("id", "")) or ""
                 combined = (class_str + " " + id_str).lower()
                 for kw in self._SKIP_CLASS_KEYWORDS:
                     if kw in combined:
@@ -573,7 +579,7 @@ class WebWorker:
                 "_pick_main_container: matched selector=%r tag=%s.%s",
                 selector,
                 container.name or "",
-                ".".join(container.get("class", []) or []),
+                ".".join(cast("list[str]", container.get("class") or [])),
             )
             return container
 
@@ -621,7 +627,9 @@ class WebWorker:
 
         return links
 
-    def _collect_links(self, container, base_url: str) -> set[str]:
+    def _collect_links(
+        self, container: "Tag | BeautifulSoup | None", base_url: str
+    ) -> set[str]:
         """在给定容器内收集文章链接。
 
         同时把**列表页上的发布日期**记到 ``self._link_dates``：中文政府站
@@ -637,7 +645,8 @@ class WebWorker:
             return links
 
         for a_tag in container.find_all("a", href=True):
-            href = a_tag["href"]
+            # find_all(href=True) 保证属性存在且为单个 str；bs4 stubs 宽类型 cast 收窄
+            href = cast(str, a_tag["href"])
 
             # Resolve relative URLs
             if not href.startswith("http"):
@@ -1040,8 +1049,12 @@ class WebWorker:
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         # Collect successful results
+        # gather(return_exceptions=True) 会把 BaseException（含 CancelledError）
+        # 原样放进结果；只判 Exception 会漏掉 CancelledError，导致异常对象
+        # 因真值判断通过被 append 进 articles。按 BaseException 判别才与
+        # gather 语义一致。
         for result in results:
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
                 self._logger.debug(f"Error processing article: {result}")
                 continue
             if result:

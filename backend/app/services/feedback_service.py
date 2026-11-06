@@ -8,6 +8,10 @@ hidden from Top20. Ownership verification happens in the router via
 ``require_article_access`` so the service stays thin and reusable.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, cast
+
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -18,6 +22,11 @@ from app.models.scoring_feedback import ScoringFeedback
 from app.models.user import User
 from app.utils.timeutils import utcnow_naive
 
+if TYPE_CHECKING:
+    from uuid import UUID
+
+    from sqlalchemy import Insert
+
 # Negative feedback (relevance_score <= 2) immediately hides the article from
 # Top20. Kept in sync with the router constant.
 NEGATIVE_FEEDBACK_THRESHOLD = 2
@@ -25,13 +34,13 @@ NEGATIVE_FEEDBACK_THRESHOLD = 2
 
 def _upsert_statement(
     article_id: int,
-    user_id,
+    user_id: UUID,
     relevance_score: int,
     quality_score: int,
     notes: str | None,
     dialect: str,
     auto_scores: dict[str, float | None] | None = None,
-):
+) -> Insert:
     """Build INSERT ... ON CONFLICT (article_id, user_id) DO UPDATE."""
     base = pg_insert if dialect == "postgresql" else sqlite_insert
     # Snapshot the automatic scores the human was reacting to. Without them
@@ -126,4 +135,5 @@ async def submit_feedback(
             ScoringFeedback.user_id == user.id,
         )
     )
-    return feedback, hidden
+    # 上面的 upsert 保证了行必然存在（插入或更新），scalar 只是类型上返回 Optional
+    return cast(ScoringFeedback, feedback), hidden

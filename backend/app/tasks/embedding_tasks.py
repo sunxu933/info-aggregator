@@ -11,7 +11,7 @@ Workflow integration:
 import asyncio
 import concurrent.futures
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import and_, select, update
 
@@ -24,8 +24,16 @@ from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+if TYPE_CHECKING:
+    from collections.abc import Coroutine
+    from typing import TypeVar
 
-def _run_async(coro):
+    from celery import Task
+
+    _T = TypeVar("_T")
+
+
+def _run_async(coro: "Coroutine[Any, Any, _T]") -> "_T":
     """
     在 celery eager 模式下安全运行 async 代码。
 
@@ -54,7 +62,7 @@ EMBEDDING_BATCH_SIZE = 8
     name="app.tasks.embedding.generate_article_embeddings",
 )
 def generate_article_embeddings(
-    self,
+    self: "Task",
     domain_id: int | None = None,
     date: str | None = None,
     batch_size: int = EMBEDDING_BATCH_SIZE,
@@ -177,9 +185,11 @@ async def _generate_embeddings_async(
 
         try:
             results = await embedding_service.embed(batch_texts)
-            for article_id, result in zip(batch_ids, results, strict=False):
-                all_embeddings.append((article_id, result.embedding))
-                total_tokens += result.usage
+            # 循环变量改名为 emb_result：与上方 db.execute 的 `result`
+            # 同名会让 mypy 把它的类型钉死在 Result[tuple[Article]]。
+            for article_id, emb_result in zip(batch_ids, results, strict=False):
+                all_embeddings.append((article_id, emb_result.embedding))
+                total_tokens += emb_result.usage
         except Exception as e:
             logger.error(f"Embedding API batch failed (offset={i}): {e}", exc_info=True)
             # 继续处理剩余批次

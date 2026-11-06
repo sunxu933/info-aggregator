@@ -7,7 +7,7 @@ triggering manual tasks, and retrieving task statistics.
 
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import and_, func, select
+from sqlalchemy import Select, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
@@ -39,7 +39,7 @@ async def list_tasks(
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> TaskListResponse:
     """
     Get list of tasks with optional filtering.
 
@@ -91,7 +91,7 @@ async def get_task_stats(
     task_type: str | None = Query(None, description="Filter by task type"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> TaskStatsResponse:
     """
     Get task statistics.
 
@@ -106,7 +106,7 @@ async def get_task_stats(
 
     # 所有计数都在同一查询内应用 领域范围 + 类型 + 状态 过滤，
     # 避免把 WHERE 加在 subquery 外层导致绕过用户/领域范围。
-    def _count(status: str | None = None):
+    def _count(status: str | None = None) -> Select[tuple[int]]:
         q = select(func.count()).select_from(FetchTask).where(
             FetchTask.domain_id.in_(user_domain_ids)
         )
@@ -161,7 +161,7 @@ async def get_task(
     task_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> TaskResponse:
     """
     Get task details by ID.
 
@@ -197,7 +197,7 @@ async def trigger_discovery_task_endpoint(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> TaskTriggerResponse:
     """
     Manually trigger source discovery task for a domain.
 
@@ -243,7 +243,7 @@ async def trigger_fetch_task_endpoint(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> TaskTriggerResponse:
     """
     Manually trigger content fetch task for a domain.
 
@@ -289,7 +289,7 @@ async def trigger_scoring_task_endpoint(
     domain_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> TaskTriggerResponse:
     """
     Manually trigger quality scoring task for a domain.
 

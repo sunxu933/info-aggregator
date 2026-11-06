@@ -24,7 +24,7 @@ from app.core.redis_compat import apply_redis_resp2_compat
 # 统一强制 RESP2（同步 + 异步连接池）。
 apply_redis_resp2_compat()
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
@@ -86,7 +86,12 @@ def create_app() -> FastAPI:
     # actually enforces the default limits on every un-decorated route.
     app.state.limiter = limiter
     app.add_middleware(SlowAPIMiddleware)
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    # slowapi 的处理器签名 (Request, RateLimitExceeded) 与 Starlette 泛型
+    # (Request, Exception) 不变式一致但窄化, mypy 无法自动接受 —— 运行时正确
+    app.add_exception_handler(
+        RateLimitExceeded,
+        _rate_limit_exceeded_handler,  # type: ignore[arg-type]
+    )
 
     # Include API router
     app.include_router(api_router, prefix="/api/v1")
@@ -117,7 +122,7 @@ def create_app() -> FastAPI:
 
     # Exception handlers
     @app.exception_handler(Exception)
-    async def global_exception_handler(request, exc) -> JSONResponse:
+    async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         """Global exception handler for uncaught exceptions.
 
         P0 #10b: 只返回通用 500 消息, 不泄漏 str(exc) 到客户端.

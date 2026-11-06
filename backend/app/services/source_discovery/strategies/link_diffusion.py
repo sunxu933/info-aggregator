@@ -272,7 +272,11 @@ class LinkDiffusionStrategy:
 
         discoveries: list[dict[str, Any]] = []
         for result in results:
-            if isinstance(result, Exception):
+            # gather(return_exceptions=True) 会把 BaseException（含
+            # CancelledError）原样放进结果；只判 Exception 会漏掉
+            # CancelledError，导致 extend 收到异常对象本身。
+            # 按 BaseException 判别才与 gather 语义一致。
+            if isinstance(result, BaseException):
                 logger.error(f"Source processing error: {result}")
                 continue
             discoveries.extend(result)
@@ -429,7 +433,9 @@ class LinkDiffusionStrategy:
         # 并发校验链接（HTTP 是最大耗时点）
         validation_sem = asyncio.Semaphore(self.LINK_CONCURRENCY)
 
-        async def validate_link(link):
+        async def validate_link(
+            link: ExtractedLink,
+        ) -> tuple[ExtractedLink, ValidationResult] | None:
             async with validation_sem:
                 try:
                     return link, await self.validate_source(link.url)

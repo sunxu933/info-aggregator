@@ -8,6 +8,7 @@ called by the Celery monitoring task.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -222,7 +223,7 @@ async def run_full_monitoring() -> dict[str, Any]:
     return {"overall_status": overall_status, "alarm_count": alarm_count, "metrics": metrics}
 
 
-def _iter_leaf(metrics: dict[str, Any]):
+def _iter_leaf(metrics: dict[str, Any]) -> Iterator[dict[str, Any]]:
     for v in metrics.values():
         if isinstance(v, dict):
             if "alarm" in v:

@@ -16,6 +16,7 @@ Usage:
 
 import logging
 import urllib.robotparser
+from typing import cast
 from urllib.parse import urlparse
 
 import httpx
@@ -102,7 +103,9 @@ class RobotsChecker:
             return default
 
         delay = rp.crawl_delay(self.user_agent)
-        return delay if delay is not None else default
+        # urllib.robotparser 解析 Crawl-Delay 时只会产出 int/float（非数字直接
+        # 跳过），typeshed 为兼容旧版本多声明了 str；cast 为恒等操作
+        return cast(float, delay) if delay is not None else default
 
     async def _get_robot_parser(self, domain: str) -> urllib.robotparser.RobotFileParser | None:
         """

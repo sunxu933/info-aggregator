@@ -5,10 +5,13 @@ Fetches articles by parsing HTML pages and extracting content.
 """
 import re
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 from bs4 import BeautifulSoup
+
+if TYPE_CHECKING:
+    from bs4 import Tag
 
 from app.core.http_headers import browser_headers
 from app.core.ssrf import ssrf_guarded_client, validate_outbound_url
@@ -220,7 +223,8 @@ class HTMLFetcher(BaseFetcher):
 
         for selector in selectors:
             for anchor in soup.select(selector):
-                href = anchor.get("href")
+                # [href] 选择器保证属性存在且为单个 str；bs4 stubs 宽类型 cast 收窄
+                href = cast("str | None", anchor.get("href"))
 
                 if not href:
                     continue
@@ -265,14 +269,16 @@ class HTMLFetcher(BaseFetcher):
 
         return links
 
-    def _anchor_for_url(self, soup: BeautifulSoup, url: str) -> BeautifulSoup | None:
+    def _anchor_for_url(self, soup: BeautifulSoup, url: str) -> "Tag | None":
         """在页面里找回指向该 URL 的 <a> 节点（用于就近取日期）。"""
         for anchor in soup.find_all("a", href=True):
-            if anchor["href"] == url or url.endswith(anchor["href"]):
+            # find_all(href=True) 保证属性存在且为单个 str；bs4 stubs 宽类型 cast 收窄
+            href = cast(str, anchor["href"])
+            if href == url or url.endswith(href):
                 return anchor
         return None
 
-    def _find_date_near(self, anchor: BeautifulSoup | None) -> datetime | None:
+    def _find_date_near(self, anchor: "Tag | None") -> datetime | None:
         """在链接附近找发布日期（向上最多 3 层，每层文本不超过 300 字符）。
 
         实现见 ``app/services/content_fetcher/date_hints.py``（与 WebWorker 共用）。
@@ -316,7 +322,8 @@ class HTMLFetcher(BaseFetcher):
         parsed_base = urlparse(base_url)
 
         for a_tag in soup.find_all("a", href=True):
-            href = a_tag["href"]
+            # find_all(href=True) 保证属性存在且为单个 str；bs4 stubs 宽类型 cast 收窄
+            href = cast(str, a_tag["href"])
             full = urljoin(base_url, href)
             parsed = urlparse(full)
 
@@ -513,7 +520,8 @@ class HTMLFetcher(BaseFetcher):
             element = soup.select_one(selector)
             if element:
                 if element.name == "meta":
-                    author = element.get("content", "")
+                    # meta 的 content 恒为单个 str；bs4 stubs 宽类型 cast 收窄
+                    author = cast(str, element.get("content", ""))
                 else:
                     author = element.get_text(strip=True)
 
@@ -543,7 +551,8 @@ class HTMLFetcher(BaseFetcher):
         for selector in meta_selectors:
             element = soup.select_one(selector)
             if element:
-                date_str = element.get("content")
+                # meta 的 content 恒为单个 str；bs4 stubs 宽类型 cast 收窄
+                date_str = cast("str | None", element.get("content"))
                 if date_str:
                     return self._parse_date(date_str)
 
@@ -558,7 +567,8 @@ class HTMLFetcher(BaseFetcher):
         for selector in date_selectors:
             element = soup.select_one(selector)
             if element:
-                date_str = element.get("datetime") or element.get_text(strip=True)
+                # datetime 属性恒为单个 str；bs4 stubs 宽类型 cast 收窄
+                date_str = cast("str | None", element.get("datetime")) or element.get_text(strip=True)
                 if date_str:
                     return self._parse_date(date_str)
 
@@ -577,7 +587,8 @@ class HTMLFetcher(BaseFetcher):
         from dateutil import parser as date_parser
 
         try:
-            return date_parser.parse(date_str)
+            # dateutil 无 stubs（模块为 Any），运行时返回 datetime，cast 收窄
+            return cast("datetime", date_parser.parse(date_str))
         except Exception:
             return None
 

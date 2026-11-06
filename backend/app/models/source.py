@@ -4,7 +4,7 @@ Source model for information source tracking.
 Represents RSS feeds, blogs, news sites, and other information sources.
 """
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import (
     JSON,
@@ -297,17 +297,20 @@ class Source(Base, IntegerIDMixin, TimestampMixin):
         # Normalize update_frequency: target = 24h ideal, decay = exp(-hours/72)
         # (every 24h -> 0.72, every 72h -> 0.37, every 168h -> 0.10)
         try:
-            freq_hours = float(self.update_frequency)
+            # 上方 ``None in (...)`` 守卫已保证 update_frequency 非空，
+            # cast 仅为类型收窄，不改变运行时行为。
+            freq_hours = float(cast(float, self.update_frequency))
             import math
             frequency_score = max(0.0, min(1.0, math.exp(-freq_hours / 72.0)))
         except (TypeError, ValueError):
             frequency_score = 0.0
 
         # Weighted average across 4 dimensions (sum = 1.00)
+        # originality_score / impact_score 的非空性同样由上方守卫保证。
         quality = (
             normalized_authority * 0.30
-            + self.originality_score * 0.25
-            + self.impact_score * 0.25
+            + cast(float, self.originality_score) * 0.25
+            + cast(float, self.impact_score) * 0.25
             + frequency_score * 0.20
         )
 

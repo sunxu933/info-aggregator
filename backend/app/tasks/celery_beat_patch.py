@@ -85,15 +85,15 @@ class _InMemoryShelf:
             return len(self._data)
 
     # --- shelve.Shelf-compatible ------------------------------------------
-    def keys(self):
+    def keys(self) -> list[str]:
         with self._lock:
             return list(self._data.keys())
 
-    def values(self):
+    def values(self) -> list[Any]:
         with self._lock:
             return list(self._data.values())
 
-    def items(self):
+    def items(self) -> list[tuple[str, Any]]:
         with self._lock:
             return list(self._data.items())
 
@@ -138,7 +138,7 @@ class _InMemoryPersistence:
     """Module-level shim that mimics `shelve`'s `open()` factory."""
 
     @staticmethod
-    def open(filename: str = "", flag: str = "c", protocol: Any = None, writeback: bool = False):  # noqa: ARG004
+    def open(filename: str = "", flag: str = "c", protocol: Any = None, writeback: bool = False) -> _InMemoryShelf:  # noqa: ARG004
         # We accept (and ignore) filename/flag/protocol/writeback — they are
         # only meaningful for a real dbm-backed shelf.  Returning a fresh
         # dict-backed shelf per process is exactly what we want.
@@ -159,8 +159,10 @@ def apply_beat_patch() -> None:
     PersistentScheduler.known_suffixes = ()  # nothing to delete on corruption
     # Also clear the corruption-recovery loop's mental model: there is no
     # file to remove.
-    PersistentScheduler._open_schedule_orig = PersistentScheduler._open_schedule  # type: ignore[attr-defined]
-    PersistentScheduler._open_schedule = lambda self: self.persistence.open(  # type: ignore[assignment]
+    # celery.* 在 mypy 里按 ignore_missing_imports 处理（无 stubs），这些
+    # 属性读写都是对 Any 的操作，无需 type: ignore。
+    PersistentScheduler._open_schedule_orig = PersistentScheduler._open_schedule
+    PersistentScheduler._open_schedule = lambda self: self.persistence.open(
         self.schedule_filename or ":memory:"
     )
 

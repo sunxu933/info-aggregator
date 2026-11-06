@@ -10,7 +10,7 @@
 """
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select, update
 
@@ -20,12 +20,15 @@ from app.models.article import Article
 from app.services.llm_scoring.factory import create_llm_client
 from app.services.translation.translator import needs_translation, translate_article
 
+if TYPE_CHECKING:
+    from redis.asyncio import Redis
+
 logger = logging.getLogger(__name__)
 
 DAILY_COUNTER_KEY = "translation:daily:{date}"
 
 
-async def _daily_count(redis_client) -> int:
+async def _daily_count(redis_client: "Redis | None") -> int:
     """今天已经翻译了多少篇。"""
     if redis_client is None:
         return 0
@@ -37,7 +40,7 @@ async def _daily_count(redis_client) -> int:
         return 0
 
 
-async def _bump_daily_count(redis_client, n: int) -> None:
+async def _bump_daily_count(redis_client: "Redis | None", n: int) -> None:
     if redis_client is None or n <= 0:
         return
     key = DAILY_COUNTER_KEY.format(date=datetime.now(UTC).strftime("%Y-%m-%d"))
@@ -51,7 +54,7 @@ async def _bump_daily_count(redis_client, n: int) -> None:
 
 async def translate_pending_articles(
     limit: int = 20,
-    redis_client=None,
+    redis_client: "Redis | None" = None,
 ) -> dict[str, Any]:
     """翻译一批待翻译的文章。
 

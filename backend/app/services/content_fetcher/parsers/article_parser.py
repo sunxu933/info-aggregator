@@ -8,7 +8,7 @@ import asyncio
 import hashlib
 import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
@@ -157,7 +157,7 @@ class ArticleParser:
         Returns:
             Dictionary with metadata
         """
-        metadata = {}
+        metadata: dict[str, Any] = {}
 
         try:
             soup = BeautifulSoup(html, "html.parser")
@@ -166,8 +166,9 @@ class ArticleParser:
             meta_tags = soup.find_all("meta")
 
             for tag in meta_tags:
-                name = tag.get("name") or tag.get("property")
-                content = tag.get("content")
+                # html.parser 下这些属性恒为单个 str；bs4 stubs 为宽类型，cast 收窄
+                name = cast("str | None", tag.get("name") or tag.get("property"))
+                content = cast("str | None", tag.get("content"))
 
                 if not name or not content:
                     continue
@@ -207,7 +208,9 @@ class ArticleParser:
                 import json
 
                 try:
-                    data = json.loads(json_ld.string)
+                    # script.string 类型上可能为 None（多子节点），运行时为 str；
+                    # 真为 None 时 json.loads 抛 TypeError，仍被下方 except 接住
+                    data = json.loads(cast(str, json_ld.string))
                     if isinstance(data, list) and data:
                         data = data[0]
 
@@ -238,7 +241,7 @@ class ArticleParser:
             # <time datetime="..."> —— 语义化 HTML 的标准位置
             if "published_at" not in metadata:
                 for time_el in soup.find_all("time"):
-                    raw = time_el.get("datetime") or time_el.get_text(strip=True)
+                    raw = cast("str | None", time_el.get("datetime")) or time_el.get_text(strip=True)
                     parsed = self._parse_iso_date(raw) or self._parse_loose_date(raw)
                     if parsed is not None:
                         metadata["published_at"] = parsed
@@ -255,7 +258,7 @@ class ArticleParser:
             # Detect language from html tag
             html_tag = soup.find("html")
             if html_tag:
-                lang = html_tag.get("lang")
+                lang = cast("str | None", html_tag.get("lang"))
                 if lang:
                     metadata["language"] = lang.split("-")[0]
 
@@ -280,12 +283,12 @@ class ArticleParser:
             # Find canonical link
             canonical = soup.find("link", rel="canonical")
             if canonical and canonical.get("href"):
-                return canonical["href"]
+                return cast(str, canonical["href"])
 
             # Try og:url
             og_url = soup.find("meta", property="og:url")
             if og_url and og_url.get("content"):
-                return og_url["content"]
+                return cast(str, og_url["content"])
 
         except Exception as e:
             self._logger.debug(f"Error detecting canonical: {e}")
@@ -305,7 +308,7 @@ class ArticleParser:
             # Try og:title
             og_title = soup.find("meta", property="og:title")
             if og_title and og_title.get("content"):
-                return og_title["content"].strip()
+                return cast(str, og_title["content"]).strip()
 
             # Try h1
             h1 = soup.find("h1")
@@ -317,8 +320,12 @@ class ArticleParser:
 
         return None
 
-    def _create_excerpt(self, content: str, max_length: int = 500) -> str:
-        """Create excerpt from content."""
+    def _create_excerpt(self, content: str, max_length: int = 500) -> str | None:
+        """Create excerpt from content.
+
+        注：content 为空时返回 None —— 原签名声称 ``-> str`` 与实际返回不符
+        （现仓库内调用方都先判空，所以不会触发 None 分支）。
+        """
         if not content:
             return None
 
@@ -331,7 +338,7 @@ class ArticleParser:
 
         return excerpt
 
-    def _parse_iso_date(self, date_string: str) -> datetime | None:
+    def _parse_iso_date(self, date_string: str | None) -> datetime | None:
         """Parse ISO 8601 date string（归一为 naive UTC）。"""
         if not date_string:
             return None

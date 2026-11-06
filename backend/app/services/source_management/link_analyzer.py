@@ -9,7 +9,7 @@ Provides tools for:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,11 @@ from app.models.source import Source
 from app.models.source_link import SourceLink
 from app.utils.lazy_import import LazyModule
 from app.utils.logger import get_logger
+
+if TYPE_CHECKING:
+    # networkx 未随包发布类型标注（也无 stubs），运行时仍走下面的 LazyModule；
+    # 这里只是给注解一个可解析的名字。
+    DiGraph = Any
 
 logger = get_logger(__name__)
 
@@ -49,7 +54,7 @@ class LinkAnalyzer:
         domain_id: int | None = None,
         min_confidence: float = 0.5,
         include_weights: bool = True,
-    ) -> nx.DiGraph:
+    ) -> DiGraph:
         """
         Build a citation graph from source links.
 
@@ -121,7 +126,7 @@ class LinkAnalyzer:
 
     async def calculate_pagerank(
         self,
-        graph: nx.DiGraph | None = None,
+        graph: DiGraph | None = None,
         domain_id: int | None = None,
         alpha: float = 0.85,
         max_iter: int = 100,
@@ -156,11 +161,12 @@ class LinkAnalyzer:
             if max_pr > 0:
                 pagerank = {k: round(v / max_pr, 4) for k, v in pagerank.items()}
 
-        return pagerank
+        # nx.pagerank 返回 {node_id: float}，经 LazyModule 推断为 Any —— 收窄
+        return cast("dict[int, float]", pagerank)
 
     async def calculate_betweenness_centrality(
         self,
-        graph: nx.DiGraph | None = None,
+        graph: DiGraph | None = None,
         domain_id: int | None = None,
     ) -> dict[int, float]:
         """
@@ -189,7 +195,8 @@ class LinkAnalyzer:
             if max_c > 0:
                 centrality = {k: round(v / max_c, 4) for k, v in centrality.items()}
 
-        return centrality
+        # nx.betweenness_centrality 返回 {node_id: float}，经 LazyModule 推断为 Any —— 收窄
+        return cast("dict[int, float]", centrality)
 
     async def get_influence_metrics(
         self, source_id: int, domain_id: int | None = None

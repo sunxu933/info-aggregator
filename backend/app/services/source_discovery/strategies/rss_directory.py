@@ -338,7 +338,7 @@ class RSSDirectoryStrategy:
 
             url = f"{self.DIRECTORIES['feedly']['base_url']}{self.DIRECTORIES['feedly']['search_endpoint']}"
 
-            params = {
+            params: dict[str, str | int] = {
                 "query": query,
                 "count": self.MAX_RESULTS_PER_DIRECTORY,
                 "locale": "en_US",

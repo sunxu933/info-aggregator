@@ -6,6 +6,7 @@ Factory pattern for creating LLM client instances.
 
 import logging
 from enum import StrEnum
+from typing import Any
 
 from app.core.config import settings
 
@@ -63,7 +64,7 @@ def create_llm_client(
     provider: str | LLMProvider,
     api_key: str | None = None,
     model: str | None = None,
-    **kwargs
+    **kwargs: Any,
 ) -> LLMClient:
     """
     创建LLM客户端实例

@@ -36,7 +36,7 @@ async def submit_feedback(
     feedback: FeedbackCreate,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> FeedbackResponse:
     """
     Submit human feedback on article quality.
 
@@ -77,7 +77,7 @@ async def get_article_feedback(
     article_id: int,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> FeedbackListResponse:
     """
     Get all feedback for a specific article.
 
@@ -131,7 +131,7 @@ async def get_user_feedback(
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> FeedbackListResponse:
     """
     Get all feedback from a specific user.
 
@@ -189,7 +189,7 @@ async def get_feedback_stats(
     date_str: str,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> FeedbackStatsResponse:
     """
     Get feedback statistics for a domain on a specific date.
 

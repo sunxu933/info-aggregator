@@ -9,10 +9,10 @@ These tasks handle:
 import asyncio
 import time
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from redis.asyncio import from_url
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import ColumnElement, CursorResult, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -26,6 +26,11 @@ from app.services.content_fetcher.workers.web_worker import WebWorker
 from app.tasks.celery_app import celery_app
 from app.utils.logger import get_logger
 from app.utils.timeutils import utcnow_naive
+
+if TYPE_CHECKING:
+    from celery import Task
+
+    from app.services.content_fetcher.fetchers.base import BaseFetcher
 
 logger = get_logger(__name__)
 
@@ -139,7 +144,7 @@ def _finish_fetch_task_record(
         logger.warning(f"Failed to update FetchTask record {task_id}: {exc}")
 
 
-def _crawlable_filter():
+def _crawlable_filter() -> ColumnElement[bool]:
     """Construct crawlable-source filter, supporting suspended retry on cooldown expiry."""
     cooldown_cutoff = utcnow_naive() - timedelta(
         hours=Source.SUSPEND_COOLDOWN_HOURS
@@ -400,7 +405,7 @@ def _extract_fetch_error(result: dict[str, Any]) -> str | None:
     default_retry_delay=300,  # 5 minutes
     name="app.tasks.fetch_tasks.fetch_source_task",
 )
-def fetch_source_task(self, source_id: int) -> dict[str, Any]:
+def fetch_source_task(self: "Task", source_id: int) -> dict[str, Any]:
     """
     Fetch content from a single source.
 
@@ -736,7 +741,7 @@ async def _legacy_fetch_source_async(source_id: int) -> dict[str, Any]:
             raise
 
 
-def _legacy_get_fetcher_for_source(source: Source):
+def _legacy_get_fetcher_for_source(source: Source) -> "BaseFetcher | None":
     """
     Legacy fetcher 选择 (仅 fallback 链路使用).
     """
@@ -1338,7 +1343,14 @@ async def _backfill_published_dates_async(limit: int) -> dict[str, Any]:
                 if resp.status_code < 400:
                     r = resp
                     if not r.encoding or r.encoding.lower() in ("iso-8859-1", "ascii"):
-                        r.encoding = r.apparent_encoding
+                        # 【真 bug 修复】httpx.Response 没有 requests 的
+                        # apparent_encoding（chardet 探测），原写法运行时必抛
+                        # AttributeError、被 except 吞掉，整篇文章被当成
+                        # "抓取失败"跳过。等价回落：清空声明的字符集（设为
+                        # 空串，httpx 的 .text 按 ``encoding or "utf-8"``
+                        # 解码），可正确解码常见的"声明 latin-1 实为 utf-8"
+                        # 页面。
+                        r.encoding = ""
                     published = parser.extract_metadata(r.text, url).get("published_at")
             except Exception as exc:
                 logger.debug(f"Backfill fetch failed for article {aid}: {exc}")
@@ -1453,7 +1465,9 @@ async def _cleanup_old_articles_async(days: int) -> dict[str, Any]:
         )
 
         result = await db.execute(stmt)
-        deleted_count = result.rowcount
+        # DELETE 语句的 execute 返回 CursorResult（Result 基类没有 rowcount），
+        # cast 仅为类型收窄，运行时对象本来就是 CursorResult。
+        deleted_count = cast("CursorResult[Any]", result).rowcount
 
         await db.commit()
 

@@ -41,7 +41,7 @@ async def get_domain_analytics(
     end_date: date | None = Query(None, description="Analysis period end date"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> AnalyticsResponse:
     """
     Get comprehensive analytics for a domain.
 
@@ -337,7 +337,7 @@ async def get_domain_analytics(
 async def get_overview(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> OverviewResponse:
     """
     Get system overview with statistics scoped to the current user.
 

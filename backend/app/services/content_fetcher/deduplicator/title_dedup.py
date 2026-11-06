@@ -5,6 +5,7 @@ Uses Levenshtein distance and cosine similarity for title comparison.
 """
 
 import asyncio
+from typing import cast
 
 import numpy as np
 
@@ -97,7 +98,9 @@ class TitleDeduplicator:
         lev_ratio = self._levenshtein_ratio(t1, t2)
 
         # Calculate TF-IDF cosine similarity
-        cosine_sim = self._cosine_similarity([t1], [t2])[0]
+        # _cosine_similarity 经 LazyAttr 动态解析返回 ndarray，下标取值是
+        # np.float64（float 的子类），cast 收窄为 float（恒等操作）
+        cosine_sim = cast(float, self._cosine_similarity([t1], [t2])[0])
 
         # Combine scores (weighted average)
         # Give more weight to Levenshtein for short titles
@@ -298,7 +301,9 @@ class TitleDeduplicator:
                 min_df=1,
             )
             matrix = vectorizer.fit_transform(norms)
-            return np.nan_to_num(cosine_similarity(matrix))
+            # sklearn 的 TfidfVectorizer/cosine_similarity 经 LazyAttr 动态解析，
+            # 静态类型为 Any；运行时返回 ndarray，cast 收窄
+            return cast("np.ndarray", np.nan_to_num(cosine_similarity(matrix)))
         except Exception as e:
             self._logger.warning(f"TF-IDF similarity calculation failed: {e}")
             # Fallback to simple word overlap
@@ -348,7 +353,8 @@ class TitleDeduplicator:
             # Calculate cosine similarity
             similarities = cosine_similarity(matrix1, matrix2)
 
-            return similarities.diagonal()
+            # LazyAttr 动态解析，静态类型 Any；运行时 diagonal() 返回 ndarray
+            return cast("np.ndarray", similarities.diagonal())
 
         except Exception as e:
             self._logger.warning(f"TF-IDF similarity calculation failed: {e}")
@@ -444,7 +450,7 @@ class TitleDeduplicator:
 
         for i in range(n):
             if not visited[i]:
-                component = []
+                component: list[int] = []
                 dfs(i, component)
                 if component:
                     components.append(component)

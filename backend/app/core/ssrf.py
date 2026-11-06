@@ -15,7 +15,10 @@ re-validation covers the practical attack surface.
 import asyncio
 import ipaddress
 import socket
+from typing import Any
 from urllib.parse import urlparse
+
+import httpx
 
 from app.core.config import settings
 
@@ -133,7 +136,7 @@ async def validate_outbound_url(
     )
 
 
-async def _ssrf_request_hook(request) -> None:
+async def _ssrf_request_hook(request: httpx.Request) -> None:
     """httpx request event hook: validate every outbound request, including
     each redirect hop (a redirect is sent as a brand-new request, so this
     hook *prevents* a redirect to an internal address instead of merely
@@ -141,7 +144,7 @@ async def _ssrf_request_hook(request) -> None:
     await validate_outbound_url(str(request.url))
 
 
-def ssrf_guarded_client(**kwargs):
+def ssrf_guarded_client(**kwargs: Any) -> httpx.AsyncClient:
     """Create an ``httpx.AsyncClient`` whose every request (including redirect
     hops) passes :func:`validate_outbound_url` first.
 

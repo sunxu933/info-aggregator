@@ -5,6 +5,8 @@ Uses embeddings to detect semantically similar content.
 """
 
 
+from typing import cast
+
 import numpy as np
 
 from app.services.embedding.base import EmbeddingService
@@ -235,7 +237,9 @@ class VectorDeduplicator:
             int: The embedding dimension
         """
         if self.embedding_service and hasattr(self.embedding_service, 'dimension'):
-            return self.embedding_service.dimension
+            # hasattr 已确认属性存在；EmbeddingService 未静态声明 dimension，
+            # 运行时按约定是 int，cast 收窄
+            return cast(int, self.embedding_service.dimension)
         return self.DEFAULT_EMBEDDING_DIM
 
     async def find_duplicates(
@@ -275,11 +279,12 @@ class VectorDeduplicator:
                 for j in range(i + 1, len(articles)):
                     # 空内容文章没有向量（占位 None）：跳过比较。
                     # 拿错位向量算相似度或直接越界都是老 bug 的根源。
+                    # 上面的 None 检查已保证非空；mypy 无法收窄下标表达式，cast。
                     if embeddings[i] is None or embeddings[j] is None:
                         continue
                     similarity = self.calculate_cosine_similarity(
-                        embeddings[i],
-                        embeddings[j],
+                        cast("np.ndarray", embeddings[i]),
+                        cast("np.ndarray", embeddings[j]),
                     )
 
                     if similarity >= self.threshold:
@@ -331,9 +336,13 @@ class VectorDeduplicator:
             for i in range(n):
                 for j in range(i + 1, n):
                     # 空内容占位 None：相似度保持 0，不参与成组
+                    # 上面的 None 检查已保证非空；mypy 无法收窄下标表达式，cast。
                     if embeddings[i] is None or embeddings[j] is None:
                         continue
-                    sim = self.calculate_cosine_similarity(embeddings[i], embeddings[j])
+                    sim = self.calculate_cosine_similarity(
+                        cast("np.ndarray", embeddings[i]),
+                        cast("np.ndarray", embeddings[j]),
+                    )
                     similarity_matrix[i, j] = sim
                     similarity_matrix[j, i] = sim
 
@@ -414,7 +423,7 @@ class VectorDeduplicator:
 
         for i in range(n):
             if not visited[i]:
-                component = []
+                component: list[int] = []
                 dfs(i, component)
                 if component:
                     components.append(component)
@@ -543,9 +552,13 @@ class VectorDeduplicator:
             for i in range(n):
                 for j in range(i + 1, n):
                     # 空内容占位 None：相似度保持 0
+                    # 上面的 None 检查已保证非空；mypy 无法收窄下标表达式，cast。
                     if embeddings[i] is None or embeddings[j] is None:
                         continue
-                    sim = self.calculate_cosine_similarity(embeddings[i], embeddings[j])
+                    sim = self.calculate_cosine_similarity(
+                        cast("np.ndarray", embeddings[i]),
+                        cast("np.ndarray", embeddings[j]),
+                    )
                     similarity_matrix[i, j] = sim
                     similarity_matrix[j, i] = sim
 

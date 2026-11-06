@@ -6,7 +6,19 @@ Handles article persistence with duplicate handling and metadata enrichment.
 
 import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from typing import TypedDict
+
+    class _BatchStoreResult(TypedDict):
+        """``batch_store`` 的返回结构（int 计数 + str 错误列表，异构 dict）。"""
+
+        total: int
+        created: int
+        updated: int
+        failed: int
+        errors: list[str]
 
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -85,7 +97,7 @@ class ArticleStorage:
     async def batch_store(
         self,
         articles: list[ArticleData],
-    ) -> dict[str, Any]:
+    ) -> "_BatchStoreResult":
         """
         Store multiple articles in batch.
 
@@ -98,7 +110,7 @@ class ArticleStorage:
         Returns:
             Dictionary with storage results
         """
-        results = {
+        results: _BatchStoreResult = {
             "total": len(articles),
             "created": 0,
             "updated": 0,

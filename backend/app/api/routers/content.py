@@ -10,7 +10,7 @@ DATA MANAGEMENT endpoints (CRUD, Top20, daily queries) with strict Pydantic
 schemas. Both read the Article table but serve different purposes.
 """
 
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import and_, func, or_, select
@@ -100,7 +100,9 @@ async def list_items(
         query = query.where(Article.source_id == source_id)
     if language is not None:
         query = query.where(Article.language == language)
-    if min_score > 0:
+    # min_score 是带默认值 0.5 的可选 query 参数，FastAPI 校验后运行时恒为
+    # float（不会是 None），cast 仅为类型收窄。
+    if cast("float", min_score) > 0:
         query = query.where(Article.final_rank_score >= min_score)
     if is_top20 is not None:
         query = query.where(Article.is_top20 == is_top20)
@@ -538,7 +540,12 @@ async def get_content_stats(
         .where(and_(*base_conditions))
         .group_by(Article.language)
     )
-    language_dist = dict(lang_result.all())
+    # dict(Row 序列) 的构造 mypy 推不动（Row 不是 tuple），改为按列索引取值，
+    # 键序/覆盖语义与 dict(...) 完全一致（language 可为 NULL，键类型为
+    # str | None，与原行为相同）。
+    language_dist: dict[str | None, int] = {
+        row[0]: row[1] for row in lang_result.all()
+    }
 
     # Daily publication trend (last 7 days).
     # published_at 是 naive UTC 列：func.date(published_at) 直接按 UTC 日历日

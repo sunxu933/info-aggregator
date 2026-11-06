@@ -5,6 +5,7 @@ Uses SHA256 hashes to detect exact duplicates.
 """
 
 import hashlib
+from typing import cast
 
 from redis.asyncio import Redis
 
@@ -56,7 +57,9 @@ class HashDeduplicator:
         url_hash = self.generate_url_hash(url)
         key = f"{self.URL_HASH_PREFIX}{url_hash}"
 
-        is_duplicate = await self.redis.exists(key) > 0
+        # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
+        redis = cast(Redis, self.redis)
+        is_duplicate = await redis.exists(key) > 0
 
         if is_duplicate:
             self._logger.debug(f"Duplicate URL detected: {url}")
@@ -78,7 +81,9 @@ class HashDeduplicator:
         key = f"{self.URL_HASH_PREFIX}{url_hash}"
 
         expire = expire or self.HASH_EXPIRE_SECONDS
-        await self.redis.set(key, "1", ex=expire)
+        # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
+        redis = cast(Redis, self.redis)
+        await redis.set(key, "1", ex=expire)
 
     async def unmark_url(self, url: str) -> None:
         """
@@ -97,7 +102,9 @@ class HashDeduplicator:
         url_hash = self.generate_url_hash(url)
         key = f"{self.URL_HASH_PREFIX}{url_hash}"
 
-        await self.redis.delete(key)
+        # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
+        redis = cast(Redis, self.redis)
+        await redis.delete(key)
 
     async def check_content_duplicate(self, content: str) -> bool:
         """
@@ -118,7 +125,9 @@ class HashDeduplicator:
         content_hash = self.generate_content_hash(content)
         key = f"{self.CONTENT_HASH_PREFIX}{content_hash}"
 
-        is_duplicate = await self.redis.exists(key) > 0
+        # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
+        redis = cast(Redis, self.redis)
+        is_duplicate = await redis.exists(key) > 0
 
         if is_duplicate:
             self._logger.debug(f"Duplicate content detected (hash: {content_hash[:16]}...)")
@@ -143,7 +152,9 @@ class HashDeduplicator:
         key = f"{self.CONTENT_HASH_PREFIX}{content_hash}"
 
         expire = expire or self.HASH_EXPIRE_SECONDS
-        await self.redis.set(key, "1", ex=expire)
+        # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
+        redis = cast(Redis, self.redis)
+        await redis.set(key, "1", ex=expire)
 
     async def batch_check_urls(self, urls: list[str]) -> dict[str, bool]:
         """
@@ -168,7 +179,9 @@ class HashDeduplicator:
         ]
 
         # Check existence in batch
-        exists = await self.redis.mget(keys)
+        # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
+        redis = cast(Redis, self.redis)
+        exists = await redis.mget(keys)
 
         return {
             url: result is not None
@@ -192,7 +205,9 @@ class HashDeduplicator:
         expire = expire or self.HASH_EXPIRE_SECONDS
 
         # Create pipeline for efficiency
-        async with self.redis.pipeline() as pipe:
+        # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
+        redis = cast(Redis, self.redis)
+        async with redis.pipeline() as pipe:
             for url in urls:
                 url_hash = self.generate_url_hash(url)
                 key = f"{self.URL_HASH_PREFIX}{url_hash}"
@@ -275,10 +290,12 @@ class HashDeduplicator:
         url_count = 0
         content_count = 0
 
-        async for _key in self.redis.scan_iter(f"{self.URL_HASH_PREFIX}*"):
+        # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
+        redis = cast(Redis, self.redis)
+        async for _key in redis.scan_iter(f"{self.URL_HASH_PREFIX}*"):
             url_count += 1
 
-        async for _key in self.redis.scan_iter(f"{self.CONTENT_HASH_PREFIX}*"):
+        async for _key in redis.scan_iter(f"{self.CONTENT_HASH_PREFIX}*"):
             content_count += 1
 
         return {

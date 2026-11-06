@@ -293,7 +293,7 @@ class ScoreAggregator:
         relevance: float,
         timeliness: float,
         heuristic: float,
-    ):
+    ) -> None:
         """
         设置阶段一权重
 
@@ -314,7 +314,7 @@ class ScoreAggregator:
         depth: float,
         uniqueness: float,
         relevance: float,
-    ):
+    ) -> None:
         """
         设置阶段二权重
 

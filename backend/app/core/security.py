@@ -36,7 +36,7 @@ def create_access_token(subject: str | Any, expires_delta: timedelta | None = No
     encoded_jwt = jwt.encode(
         to_encode, settings.secret_key, algorithm=settings.algorithm
     )
-    return encoded_jwt
+    return str(encoded_jwt)
 
 
 def verify_token(token: str) -> str | None:
@@ -53,7 +53,8 @@ def verify_token(token: str) -> str | None:
         payload = jwt.decode(
             token, settings.secret_key, algorithms=[settings.algorithm]
         )
-        return payload.get("sub")
+        sub = payload.get("sub")
+        return str(sub) if sub is not None else None
     except jwt.JWTError:
         return None
 

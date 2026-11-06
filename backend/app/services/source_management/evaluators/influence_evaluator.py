@@ -8,7 +8,7 @@ Evaluates the influence of a source based on internal citation graph:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -331,4 +331,5 @@ class InfluenceEvaluator:
             if max_pr > 0:
                 pagerank = {k: v / max_pr for k, v in pagerank.items()}
 
-        return pagerank
+        # nx.pagerank 返回 {node_id: float}，经 LazyModule 推断为 Any —— 收窄
+        return cast("dict[int, float]", pagerank)

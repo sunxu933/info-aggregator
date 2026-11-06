@@ -8,7 +8,7 @@ These tasks handle:
 """
 import asyncio
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -25,6 +25,14 @@ from app.services.source_discovery.domain_relevance import (
 )
 from app.tasks.celery_app import celery_app
 from app.utils.logger import get_logger
+
+if TYPE_CHECKING:
+    from app.services.source_discovery.validators.content_validator import (
+        ContentValidationResult,
+    )
+    from app.services.source_discovery.validators.url_validator import (
+        ValidationResult,
+    )
 
 logger = get_logger(__name__)
 
@@ -114,7 +122,9 @@ async def _discover_sources_async(
         # 一个多小时的长事务 (曾实测 73 分钟, 阻塞 DDL 迁移与回收)。
         await db.commit()
 
-        aggregated = {
+        # 显式 dict[str, Any]：字面量混合 int/str/dict 会让 mypy 推断成
+        # dict[str, object]，后续 `+=` 与嵌套 dict 操作全部报错。
+        aggregated: dict[str, Any] = {
             "success": True,
             "sources_found": 0,
             "new_discoveries": 0,
@@ -301,7 +311,9 @@ async def _validate_sources_async(
             # for this domain -- relevance is the gate that keeps the pool on
             # topic.
             relevant_domain_ids = {d.domain_id for d in discoveries if d.domain_id}
-            domain_keywords: dict[int, dict[str, Any] | None] = {}
+            # key 放宽为 int | None：下方 get(discovery.domain_id) 的实参类型
+            # 是 int | None（None 只会 miss，行为不变）。
+            domain_keywords: dict[int | None, dict[str, Any] | None] = {}
             if relevant_domain_ids:
                 domain_rows = await db.execute(
                     select(Domain).where(Domain.id.in_(relevant_domain_ids))
@@ -356,7 +368,14 @@ async def _validate_sources_async(
             async def validate_one(
                 discovery: SourceDiscovery,
                 sem: asyncio.Semaphore = validation_sem,
-            ) -> tuple[SourceDiscovery, Any, Any] | tuple[SourceDiscovery, Exception]:
+            ) -> (
+                tuple[
+                    SourceDiscovery,
+                    "ValidationResult",
+                    "ContentValidationResult | None",
+                ]
+                | tuple[SourceDiscovery, Exception]
+            ):
                 async with sem:
                     uv = URLValidator()
                     try:
@@ -374,9 +393,16 @@ async def _validate_sources_async(
                     finally:
                         uv.close()
 
-            results = await asyncio.gather(
-                *(validate_one(d) for d in to_assess),
-                return_exceptions=True,
+            # validate_one 自己 try/except 了所有 Exception，gather 的
+            # return_exceptions=True 实际只会收集这两类元组（非 Exception 的
+            # BaseException 会被 gather 直接抛出，不会落到 results 里），
+            # cast 仅为收窄 asyncio.gather 的宽返回类型。
+            results = cast(
+                "list[tuple[SourceDiscovery, ValidationResult, ContentValidationResult | None] | tuple[SourceDiscovery, Exception]]",
+                await asyncio.gather(
+                    *(validate_one(d) for d in to_assess),
+                    return_exceptions=True,
+                ),
             )
 
             # 阶段二：串行应用校验结果到数据库（共享 session，必须串行）
@@ -384,6 +410,10 @@ async def _validate_sources_async(
                 if isinstance(item, Exception):
                     failed += 1
                     continue
+                # 预先声明联合类型：两种元组形状解包出的变量类型不同，
+                # 不声明的话 mypy 会把首分支的类型钉死给整个循环。
+                url_result: ValidationResult | Exception
+                feed_result: ContentValidationResult | None
                 if len(item) == 2:
                     # validate_one 在 HTTP 校验抛异常时返回 (discovery, exc)
                     discovery, url_result = item
@@ -445,19 +475,23 @@ async def _validate_sources_async(
 
                     # Validate RSS feed if available
                     if discovery.rss_url:
-                        if not feed_result.is_valid:
+                        # 上方 "Feed validation not performed" 分支已保证：
+                        # rss_url 存在时 feed_result 必非 None（否则 continue），
+                        # cast 仅为类型收窄，不改运行时行为。
+                        feed = cast("ContentValidationResult", feed_result)
+                        if not feed.is_valid:
                             discovery.mark_rejected(
-                                f"Feed validation failed: {feed_result.error}"
+                                f"Feed validation failed: {feed.error}"
                             )
                             failed += 1
                             continue
 
                         # Update metadata from feed
-                        if feed_result.feed_info:
-                            discovery.name = feed_result.feed_info.get(
+                        if feed.feed_info:
+                            discovery.name = feed.feed_info.get(
                                 "title", discovery.name
                             )
-                            discovery.description = feed_result.feed_info.get(
+                            discovery.description = feed.feed_info.get(
                                 "description", discovery.description
                             )
 

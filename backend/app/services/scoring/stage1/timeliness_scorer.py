@@ -7,6 +7,7 @@ Different decay rates for different content types (news vs reports).
 
 import math
 from datetime import UTC, datetime
+from typing import cast
 
 from app.utils.logger import get_logger
 from app.utils.timeutils import utcnow_naive
@@ -40,9 +41,10 @@ class TimelinessScorer:
     REPORT_HALF_LIFE = 30   # 深度报告类半衰期30天
     REFERENCE_HALF_LIFE = 180  # 参考资料/文档类半衰期180天
 
-    def __init__(self):
+    def __init__(self) -> None:
         """初始化时效性评分器"""
-        self._half_lives = {
+        # 半衰期可以经 set_half_life() 设成小数，统一按 float 记
+        self._half_lives: dict[str, float] = {
             "news": self.NEWS_HALF_LIFE,
             "report": self.REPORT_HALF_LIFE,
             "reference": self.REFERENCE_HALF_LIFE,
@@ -66,7 +68,7 @@ class TimelinessScorer:
 
     async def calculate_timeliness(
         self,
-        published_at: datetime,
+        published_at: datetime | None,
         article_type: str = "news",
         reference_time: datetime | None = None,
     ) -> float:
@@ -182,7 +184,9 @@ class TimelinessScorer:
         # 1. 检查显式类型标记
         explicit_type = article.get("type", article.get("article_type"))
         if explicit_type in self._half_lives:
-            return explicit_type
+            # 能命中 _half_lives（键都是 str）说明 explicit_type 等于某个
+            # 类型名，必为 str；cast 仅收窄 Any
+            return cast(str, explicit_type)
 
         # 2. 基于内容长度推断
         word_count = article.get("word_count", 0)
@@ -205,7 +209,7 @@ class TimelinessScorer:
         # 默认为新闻类型
         return "news"
 
-    def set_half_life(self, article_type: str, days: float):
+    def set_half_life(self, article_type: str, days: float) -> None:
         """
         设置特定类型内容的半衰期
 

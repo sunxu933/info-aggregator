@@ -9,7 +9,7 @@ Provides endpoints for managing source discovery workflow:
 - Rejecting discoveries
 """
 
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
@@ -128,7 +128,9 @@ async def list_discoveries(
         query = query.where(SourceDiscovery.is_validated == is_validated)
     if is_promoted is not None:
         query = query.where(SourceDiscovery.is_promoted == is_promoted)
-    if min_confidence > 0:
+    # min_confidence 是带默认值 0.0 的可选 query 参数，FastAPI 校验后运行时
+    # 恒为 float（不会是 None），cast 仅为类型收窄。
+    if cast("float", min_confidence) > 0:
         query = query.where(SourceDiscovery.confidence >= min_confidence)
 
     # Get total count

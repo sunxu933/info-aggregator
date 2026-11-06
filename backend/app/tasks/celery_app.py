@@ -8,10 +8,20 @@ Provides Celery app with async task support for:
 """
 import asyncio as _asyncio
 import logging
+from typing import TYPE_CHECKING, cast
 
 import nest_asyncio
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine
+    from datetime import datetime
+    from typing import Any, TypeVar
+
+    from redis.asyncio import Redis
+
+    _T = TypeVar("_T")
 
 from app.core.redis_compat import apply_redis_resp2_compat
 
@@ -53,7 +63,14 @@ apply_beat_patch()
 _orig_asyncio_run = _asyncio.run
 
 
-def _safe_asyncio_run(coro, *args, **kwargs):
+def _safe_asyncio_run(
+    coro: "Coroutine[Any, Any, _T]", *args: "Any", **kwargs: "Any"
+) -> "_T":
+    """asyncio.run 的包装：任务结束后释放 async engine（Windows 循环重建）。
+
+    泛型签名与 asyncio.run 一致（多出的 *args/**kwargs 用于透传 debug 等
+    参数），因此可以直接替换 ``asyncio.run``。
+    """
     try:
         return _orig_asyncio_run(coro, *args, **kwargs)
     finally:
@@ -67,7 +84,9 @@ def _safe_asyncio_run(coro, *args, **kwargs):
             pass  # Best-effort dispose; never mask the original error
 
 
-_asyncio.run = _safe_asyncio_run
+# cast 仅为通过 mypy 对 ``asyncio.run`` 签名的检查：包装函数保留
+# (*args, **kwargs) 转发（等价于 asyncio.run 的动态签名），运行时行为不变。
+_asyncio.run = cast("Callable[..., Any]", _safe_asyncio_run)
 
 # Redis key holding the UTC date on which the daily scoring workflow was
 # started. Celery beat does NOT replay tasks it missed, so after a machine
@@ -138,7 +157,7 @@ def daily_task_marker_key(schedule_name: str) -> str:
     return f"{DAILY_TASK_MARKER_PREFIX}{schedule_name}:last_period"
 
 
-def _now_beat_tz():
+def _now_beat_tz() -> "datetime":
     """beat 的调度时区（Asia/Shanghai）下的当前时刻。"""
     from datetime import datetime
     from zoneinfo import ZoneInfo
@@ -146,7 +165,7 @@ def _now_beat_tz():
     return datetime.now(ZoneInfo("Asia/Shanghai"))
 
 
-def _maintenance_period_id(now, cadence: str) -> str:
+def _maintenance_period_id(now: "datetime", cadence: str) -> str:
     """周期标识：daily 用日期，weekly 用 ISO 年-周。"""
     iso = now.isocalendar()
     if cadence == "weekly":
@@ -154,7 +173,7 @@ def _maintenance_period_id(now, cadence: str) -> str:
     return now.strftime("%Y-%m-%d")
 
 
-def _scheduled_time_passed(now, hour: int, minute: int, cadence: str) -> bool:
+def _scheduled_time_passed(now: "datetime", hour: int, minute: int, cadence: str) -> bool:
     """当前时刻是否已过本周期的调度时刻（补跑只补「已错过」的）。
 
     weekly 任务调度在周一：周一调度时刻之前开机不补（等正常调度），
@@ -196,7 +215,7 @@ def mark_daily_task_started(schedule_name: str) -> None:
         logger.warning(f"Could not mark '{schedule_name}' as started: {exc}")
 
 
-async def _catch_up_missed_maintenance_tasks(app, redis) -> list[str]:
+async def _catch_up_missed_maintenance_tasks(app: Celery, redis: "Redis") -> list[str]:
     """补发本周期错过的维护任务，返回补发的调度名列表。"""
     reissued: list[str] = []
     now = _now_beat_tz()
@@ -473,7 +492,7 @@ if settings.celery_beat_schedule_enabled:
     }
 
 
-async def _catch_up_if_needed(app, redis) -> bool:
+async def _catch_up_if_needed(app: Celery, redis: "Redis") -> bool:
     """核心补跑逻辑: 今天没跑过就补发一次每日工作流。
 
     Returns True when the workflow was re-issued.
@@ -545,7 +564,7 @@ try:
     from celery.signals import beat_init
 
     @beat_init.connect
-    def _on_beat_init(sender=None, **kwargs):  # pragma: no cover - signal handler
+    def _on_beat_init(sender: "Any" = None, **kwargs: "Any") -> None:  # pragma: no cover - signal handler
         _catch_up_missed_daily_workflow()
 except ImportError:  # pragma: no cover - celery always provides it
     pass

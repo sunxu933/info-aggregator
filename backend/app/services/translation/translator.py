@@ -20,10 +20,13 @@
 import json
 import logging
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.core.config import settings
 from app.services.llm_scoring.factory import create_llm_client
+
+if TYPE_CHECKING:
+    from app.services.llm_scoring.base import LLMClient
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +97,7 @@ async def translate_article(
     title: str,
     excerpt: str | None,
     *,
-    client=None,
+    client: "LLMClient | None" = None,
 ) -> dict[str, str]:
     """翻译一篇文章的标题与摘要。
 

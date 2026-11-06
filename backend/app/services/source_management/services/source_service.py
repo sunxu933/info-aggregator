@@ -251,7 +251,8 @@ class SourceService:
         # 卡住"的真实成因（实测一次评估任务把迁移堵了 16 分钟）。
         await self.session.commit()
 
-        results = {}
+        # 值混合了 float（各项分数）与 str（各项 error 信息），统一 Any
+        results: dict[str, Any] = {}
 
         # Evaluate each component
         authority_eval = AuthorityEvaluator(self.session)

@@ -7,7 +7,7 @@ Environment variables are loaded from .env file and override default values.
 import logging
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -307,7 +307,7 @@ class Settings(BaseSettings):
             if v.startswith("[") and v.endswith("]"):
                 import json
 
-                return json.loads(v)
+                return cast("list[str]", json.loads(v))
             return [origin.strip() for origin in v.split(",")]
         return v
 

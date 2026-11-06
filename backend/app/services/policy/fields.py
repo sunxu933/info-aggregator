@@ -458,7 +458,7 @@ def extract_authority(title: str) -> str | None:
     """
     if not title:
         return None
-    best: str | None = None
+    best: tuple[str, int] | None = None  # (机构名, 动作词位置)
     for word in _AUTHORITY_ACTION_WORDS:
         idx = title.find(word)
         if idx > 0 and (best is None or idx < best[1]):

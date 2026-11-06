@@ -9,7 +9,7 @@ Provides endpoints for:
 """
 
 from datetime import UTC
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -298,7 +298,9 @@ async def list_domain_scores(
         query = query.where(
             Article.fetched_at >= filter_date
         )
-    if min_score > 0:
+    # min_score 是带默认值 0.0 的可选 query 参数，FastAPI 校验后运行时恒为
+    # float（不会是 None），cast 仅为类型收窄。
+    if cast("float", min_score) > 0:
         query = query.where(Article.final_rank_score >= min_score)
 
     # Get total count

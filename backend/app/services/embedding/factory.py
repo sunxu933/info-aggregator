@@ -11,6 +11,7 @@ which meant two places to change and silent divergence when the process ran
 with a different working directory.
 """
 from abc import ABC, abstractmethod
+from typing import cast
 
 import httpx
 import numpy as np
@@ -219,7 +220,10 @@ class ZhipuEmbeddingService(EmbeddingService):
             headers=headers,
             json=payload,
             timeout=60,
-            proxies={"http": None, "https": None} if not self.proxy else None,
+            # requests 运行时接受 None 值（= 该协议不走代理），typeshed 只声明 str
+            proxies=cast("dict[str, str]", {"http": None, "https": None})
+            if not self.proxy
+            else None,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -292,7 +296,10 @@ class MiniMaxEmbeddingService(EmbeddingService):
             headers=headers,
             json=payload,
             timeout=60,
-            proxies={"http": None, "https": None} if not self.proxy else None,
+            # requests 运行时接受 None 值（= 该协议不走代理），typeshed 只声明 str
+            proxies=cast("dict[str, str]", {"http": None, "https": None})
+            if not self.proxy
+            else None,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -451,7 +458,16 @@ class OpenAIEmbeddingService(EmbeddingService):
 # Factory
 # ---------------------------------------------------------------------------
 
-_PROVIDER_CLASSES = {
+# 显式标注为具体实现的联合类型：标注成 type[EmbeddingService] 会让 mypy 在
+# get_embedding_service() 里报"抽象类不可实例化"
+_PROVIDER_CLASSES: dict[
+    str,
+    type[JinaEmbeddingService]
+    | type[ZhipuEmbeddingService]
+    | type[MiniMaxEmbeddingService]
+    | type[DashScopeEmbeddingService]
+    | type[OpenAIEmbeddingService],
+] = {
     "jina": JinaEmbeddingService,
     "zhipu": ZhipuEmbeddingService,
     "minimax": MiniMaxEmbeddingService,
