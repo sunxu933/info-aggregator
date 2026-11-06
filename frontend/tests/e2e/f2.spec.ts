@@ -80,10 +80,13 @@ test.describe('F2 — 每日 Top20', () => {
   test('反馈表单默认折叠，点击后展开', async ({ page }) => {
     await page.goto('/articles/daily?domainId=1&date=2026-08-06')
     await expect(page.getByRole('button', { name: '反馈' }).first()).toBeVisible()
-    // 默认折叠：无评分按钮
-    await expect(page.getByRole('button', { name: '差' })).toHaveCount(0)
+    // 默认折叠：无评分按钮。用 aria-label 精确匹配反馈表单的"质量差"
+    // 按钮 —— 模糊 name='差' 会同时命中 Top20 卡片的"差评,从 Top20 移除
+    // 该文章"按钮（strict mode violation；该歧义在 depth null 崩溃修复
+    // 让页面首次完整渲染后暴露）。
+    await expect(page.getByRole('button', { name: '质量差', exact: true })).toHaveCount(0)
     await page.getByRole('button', { name: '反馈' }).first().click()
-    await expect(page.getByRole('button', { name: '差' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '质量差', exact: true })).toBeVisible()
   })
 
   test('空列表显示空态', async ({ page }) => {
