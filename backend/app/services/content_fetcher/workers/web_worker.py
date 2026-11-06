@@ -344,7 +344,7 @@ class WebWorker:
         except AttributeError:
             return False
 
-    async def fetch(self, source: Source) -> list[ArticleData]:
+    async def fetch(self, source: Source) -> list[ArticleData] | None:
         """
         Fetch articles from a web source.
 
@@ -352,7 +352,8 @@ class WebWorker:
             source: Source to fetch from
 
         Returns:
-            List of ArticleData objects
+            List of ArticleData objects; None 表示 fetch 过程发生异常
+            （区别于"成功但 0 篇"的空列表，调用方据此记 FAILED 而非 PARTIAL）
         """
         try:
             # Start from source URL
@@ -388,8 +389,10 @@ class WebWorker:
             return articles
 
         except Exception as e:
+            # A5: 异常必须返回 None（而非 []）。返回 [] 会被上游当成
+            # "页面正常但没新文章"，把失败污染成健康抓取的语义。
             self._logger.error(f"Error fetching web source {source.id}: {e}")
-            return []
+            return None
 
     async def extract_article_links(
         self,
@@ -462,10 +465,9 @@ class WebWorker:
             return None
 
         async with self._semaphore:  # Limit concurrent Playwright pages
+            page = None
             try:
-                from playwright.async_api import Page
-
-                page: Page = await self._browser_context.new_page()
+                page = await self._browser_context.new_page()
 
                 # Navigate to URL
                 await page.goto(url, wait_until="domcontentloaded", timeout=timeout)
@@ -478,15 +480,20 @@ class WebWorker:
                 await asyncio.sleep(0.5)
 
                 # Get page content
-                html = await page.content()
-
-                await page.close()
-
-                return html
+                return await page.content()
 
             except Exception as e:
                 self._logger.error(f"Playwright error fetching {url}: {e}")
                 return None
+            finally:
+                # A6: page 必须无条件关闭。之前 close() 在 try 尾部，
+                # goto/wait_for_selector 抛异常时 page 泄漏 —— 反爬站高频
+                # 报错时浏览器进程的内存/句柄会持续上涨。
+                if page is not None:
+                    try:
+                        await page.close()
+                    except Exception as close_err:
+                        self._logger.debug(f"Failed to close playwright page: {close_err}")
 
     async def fetch_page_http(self, url: str) -> str | None:
         """

@@ -181,6 +181,20 @@ class ScoreAggregator:
 
         return float(max(0.0, min(1.0, stage2_score)))
 
+    @staticmethod
+    def _has_stage2(article: dict) -> bool:
+        """判断文章是否参与阶段二聚合。
+
+        A11: 统一口径 —— depth_score 或 p2_raw_score 任一存在即视为
+        有阶段二分数。calculate_final 与 aggregate_articles 必须用同一
+        判定，否则 final 按 stage2 加权、stage2_score 却是 None 的
+        口径不一致（之前 aggregate_articles 只看 depth_score）。
+        """
+        return (
+            article.get("depth_score") is not None
+            or article.get("p2_raw_score") is not None
+        )
+
     def calculate_final(self, article: dict) -> float:
         """
         计算最终分数
@@ -196,12 +210,7 @@ class ScoreAggregator:
         stage1_score = self.aggregate_stage1(article)
 
         # 检查是否有阶段二分数
-        has_stage2 = (
-            article.get("depth_score") is not None or
-            article.get("p2_raw_score") is not None
-        )
-
-        if has_stage2:
+        if self._has_stage2(article):
             stage2_score = self.aggregate_stage2(article)
             final_score = (
                 stage1_score * self.FINAL_STAGE1_WEIGHT +
@@ -228,7 +237,12 @@ class ScoreAggregator:
                 # 计算各阶段分数
                 article["stage1_score"] = self.aggregate_stage1(article)
 
-                if article.get("depth_score") is not None:
+                # A11: 与 calculate_final 用同一 stage2 判定口径。
+                # 之前只看 depth_score —— 只有 p2_raw_score 没有 depth 的
+                # 文章，final 按 stage2 加权、stage2_score 却是 None。
+                # 没有 depth 的文章走 aggregate_stage2 的默认值路径
+                # （depth 缺省 0.5）。
+                if self._has_stage2(article):
                     article["stage2_score"] = self.aggregate_stage2(article)
                 else:
                     article["stage2_score"] = None

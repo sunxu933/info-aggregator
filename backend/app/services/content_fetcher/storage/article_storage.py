@@ -110,17 +110,20 @@ class ArticleStorage:
             return results
 
         # ── Bulk pre-fetch existing articles by URL ───────────────────
+        # A3: 查询失败才回退逐条查询。空 dict 是合法结果（首次抓取常态：
+        # bulk 查询成功但库里没有任何已存在文章），不能当成失败 ——
+        # 之前 `not existing_map` 把它误判成 bulk 失败，每篇文章多打
+        # 一次 _find_by_url，整个批次退化成 N+1。
         urls = [a.url for a in articles]
-        existing_map: dict[str, Article] = {
-            a.url: a for a in await self._bulk_find_by_urls(urls)
-        }
+        existing_map = await self._bulk_find_by_urls(urls)
 
         for article_data in articles:
             try:
-                existing = existing_map.get(article_data.url)
-                if existing is None and not existing_map:
-                    # Bulk lookup failed above; fall back to a per-item lookup.
+                if existing_map is None:
+                    # Bulk 查询失败：降级为逐条查询（N+1 是降级代价，不是常态）
                     existing = await self._find_by_url(article_data.url)
+                else:
+                    existing = existing_map.get(article_data.url)
                 if existing:
                     result = await self._update_article(existing, article_data)
                     results["updated"] += 1
@@ -157,23 +160,25 @@ class ArticleStorage:
         )
         return result.scalar_one_or_none()
 
-    async def _bulk_find_by_urls(self, urls: list[str]) -> list[Article]:
-        """Bulk-load existing articles by URL.
+    async def _bulk_find_by_urls(self, urls: list[str]) -> dict[str, Article] | None:
+        """Bulk-load existing articles by URL, keyed by URL.
 
-        Falls back to an empty list on error so the per-item loop can degrade
-        gracefully (each item is then looked up individually).
+        Returns:
+            URL → Article 映射；**查询失败**时返回 None（调用方降级为
+            逐条查询）。注意空 dict 是合法结果 —— bulk 查询成功但库里
+            没有任何匹配文章（首次抓取的常态），不能与失败混淆。
         """
         try:
             existing_result = await self.session.execute(
                 select(Article).where(Article.url.in_(urls))
             )
-            return list(existing_result.scalars().all())
+            return {a.url: a for a in existing_result.scalars().all()}
         except Exception as exc:  # noqa: BLE001 - degrade gracefully
             self._logger.warning(
                 "Bulk existing-article lookup failed, falling back per item: %s",
                 exc,
             )
-            return []
+            return None
 
     async def _create_article(self, article_data: ArticleData) -> Article:
         """

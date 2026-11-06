@@ -211,6 +211,7 @@ class TestAPIWorkerFetch:
 
     @pytest.mark.asyncio
     async def test_fetch_handles_exception(self) -> None:
+        """A5: fetch 异常返回 None（区别于"成功但 0 篇"的 []）。"""
         worker = APIWorker(article_parser=_make_article_parser())
         source = _make_source()
 
@@ -219,7 +220,7 @@ class TestAPIWorkerFetch:
         ):
             articles = await worker.fetch(source)
 
-        assert articles == []
+        assert articles is None
 
     @pytest.mark.asyncio
     async def test_fetch_skips_items_that_raise_parse_error(self) -> None:

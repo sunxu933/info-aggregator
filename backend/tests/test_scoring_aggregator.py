@@ -530,6 +530,48 @@ class TestAggregateArticles:
         # Article 1 should not have stage2_score
         assert results[0]["stage2_score"] is None
 
+    async def test_aggregate_articles_stage2_via_p2_raw_score(
+        self, aggregator: ScoreAggregator
+    ) -> None:
+        """A11 回归：只有 p2_raw_score 没有 depth_score 的文章也要算 stage2_score。
+
+        final（calculate_final）的口径是 depth_score 或 p2_raw_score 任一
+        存在即有阶段二；aggregate_articles 之前只看 depth_score，同一篇
+        文章 final 按 stage2 加权、stage2_score 却是 None —— 两处口径
+        不一致。修复后 depth 走 aggregate_stage2 的默认值（0.5）。
+        """
+        article = {
+            "id": 1,
+            "p1_relevance_score": 0.8,
+            "p1_timeliness_score": 0.7,
+            "p1_importance_score": 0.6,
+            "p2_raw_score": 0.85,
+            "uniqueness_score": 0.6,
+            "p2_relevance_score": 0.9,
+        }
+
+        results = await aggregator.aggregate_articles([article])
+
+        assert results[0]["stage2_score"] is not None
+        # 与 calculate_final 的 stage2 输入保持同一口径
+        expected_stage2 = aggregator.aggregate_stage2(results[0])
+        assert results[0]["stage2_score"] == pytest.approx(expected_stage2)
+
+    async def test_aggregate_articles_no_stage2_stays_none(
+        self, aggregator: ScoreAggregator
+    ) -> None:
+        """A11：depth 和 p2_raw_score 都不存在时 stage2_score 仍为 None。"""
+        article = {
+            "id": 1,
+            "p1_relevance_score": 0.8,
+            "p1_timeliness_score": 0.7,
+            "p1_importance_score": 0.6,
+        }
+
+        results = await aggregator.aggregate_articles([article])
+
+        assert results[0]["stage2_score"] is None
+
     async def test_aggregate_articles_empty(
         self, aggregator: ScoreAggregator
     ) -> None:

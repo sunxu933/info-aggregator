@@ -84,7 +84,9 @@ class VectorDeduplicator:
             # Generate embeddings
             embeddings = await self.batch_encode([content1, content2])
 
-            if len(embeddings) < 2:
+            if len(embeddings) < 2 or embeddings[0] is None or embeddings[1] is None:
+                # 拿不到向量（该层不可用/内容为空占位）：诚实返回 0，
+                # 不能拿 None 去算余弦相似度
                 return 0.0
 
             # Calculate cosine similarity
@@ -161,55 +163,69 @@ class VectorDeduplicator:
     async def batch_encode(
         self,
         contents: list[str],
-    ) -> np.ndarray:
+    ) -> list[np.ndarray | None]:
         """
         Generate embeddings for multiple texts.
 
         Handles large batches by splitting into smaller chunks.
 
+        历史 bug: 这里把空内容过滤掉后才发给 embedding API，返回的向量
+        序列与 ``contents`` 下标错位 —— 调用方拿 ``embeddings[i]`` 算出的
+        是别人的相似度；文章靠后时直接越界 IndexError，又被外层 except
+        吞成空结果，整个向量去重层静默失效。
+
+        现在对空内容返回占位 ``None``（保持下标对齐），且不给 API 发空请求。
+
         Args:
             contents: List of texts to encode
 
         Returns:
-            Array of embeddings with shape (n, dimension)
+            与 ``contents`` 下标对齐的向量列表；空内容或该批拿不到向量的
+            位置为 None（调用方必须把 None 视为"无向量，跳过比较"）
         """
         if not self.embedding_service:
             raise RuntimeError("No embedding service available")
 
-        # Filter out empty contents
-        valid_contents = [c for c in contents if c and c.strip()]
+        # 占位列表：与 contents 下标一一对齐，空内容保持 None
+        results: list[np.ndarray | None] = [None] * len(contents)
 
-        if not valid_contents:
-            return np.array([])
+        # 只收集非空内容的下标，分批请求 API（不发空请求）
+        valid_indices = [i for i, c in enumerate(contents) if c and c.strip()]
+
+        if not valid_indices:
+            return results
 
         try:
-            # Split into batches if needed
-            all_embeddings = []
-
-            for i in range(0, len(valid_contents), self.MAX_BATCH_SIZE):
-                batch = valid_contents[i:i + self.MAX_BATCH_SIZE]
-                embeddings = await self.embedding_service.batch_encode(batch)
+            for start in range(0, len(valid_indices), self.MAX_BATCH_SIZE):
+                batch_indices = valid_indices[start:start + self.MAX_BATCH_SIZE]
+                embeddings = await self.embedding_service.batch_encode(
+                    [contents[j] for j in batch_indices]
+                )
 
                 if isinstance(embeddings, list):
                     embeddings = np.array(embeddings)
 
-                all_embeddings.append(embeddings)
+                if len(embeddings) == 0:
+                    # 这一批整体失败/为空：对应槽位保持 None，
+                    # 不影响其他批次
+                    continue
 
-            # Concatenate all batches
-            if len(all_embeddings) > 1:
-                return np.vstack(all_embeddings)
+                # 按请求下标回填；API 返回行数与请求不一致时只填能对上的
+                # 部分（防御式，宁可留 None 也不错位）
+                for offset, j in enumerate(batch_indices):
+                    if offset >= len(embeddings):
+                        break
+                    results[j] = np.asarray(embeddings[offset])
 
-            return all_embeddings[0] if all_embeddings else np.array([])
+            return results
 
         except Exception as e:
             self._logger.error(f"Error generating embeddings: {e}")
 
-            # Returning zero vectors made every cosine similarity 0.0, so the
-            # vector layer silently degraded into a no-op while still claiming
-            # to have run. Return an empty result instead: every caller
-            # treats "no embeddings" as "this layer is unavailable" and skips
-            # it, which is the honest outcome.
-            return np.array([])
+            # 整体失败时全部置 None：调用方把 None 视为"该层不可用"并跳过
+            # 向量比较。之前这里返回零向量，每对相似度都算出 0.0，向量层
+            # 静默退化成 no-op 还装作跑过了；返回 None 是诚实的结果。
+            return [None] * len(contents)
 
     def _get_embedding_dimension(self) -> int:
         """
@@ -249,7 +265,7 @@ class VectorDeduplicator:
             # Generate embeddings
             embeddings = await self.batch_encode(contents)
 
-            if len(embeddings) == 0:
+            if not embeddings:
                 return []
 
             # Find duplicates
@@ -257,6 +273,10 @@ class VectorDeduplicator:
 
             for i in range(len(articles)):
                 for j in range(i + 1, len(articles)):
+                    # 空内容文章没有向量（占位 None）：跳过比较。
+                    # 拿错位向量算相似度或直接越界都是老 bug 的根源。
+                    if embeddings[i] is None or embeddings[j] is None:
+                        continue
                     similarity = self.calculate_cosine_similarity(
                         embeddings[i],
                         embeddings[j],
@@ -301,7 +321,7 @@ class VectorDeduplicator:
             # Generate embeddings
             embeddings = await self.batch_encode(contents)
 
-            if len(embeddings) == 0:
+            if not embeddings:
                 return []
 
             # Build similarity matrix
@@ -310,6 +330,9 @@ class VectorDeduplicator:
 
             for i in range(n):
                 for j in range(i + 1, n):
+                    # 空内容占位 None：相似度保持 0，不参与成组
+                    if embeddings[i] is None or embeddings[j] is None:
+                        continue
                     sim = self.calculate_cosine_similarity(embeddings[i], embeddings[j])
                     similarity_matrix[i, j] = sim
                     similarity_matrix[j, i] = sim
@@ -510,7 +533,8 @@ class VectorDeduplicator:
 
             embeddings = await self.batch_encode(contents)
 
-            if len(embeddings) == 0:
+            if not embeddings or all(e is None for e in embeddings):
+                # 一个向量都拿不到（该层不可用）：诚实返回空矩阵
                 return np.array([])
 
             n = len(articles)
@@ -518,6 +542,9 @@ class VectorDeduplicator:
 
             for i in range(n):
                 for j in range(i + 1, n):
+                    # 空内容占位 None：相似度保持 0
+                    if embeddings[i] is None or embeddings[j] is None:
+                        continue
                     sim = self.calculate_cosine_similarity(embeddings[i], embeddings[j])
                     similarity_matrix[i, j] = sim
                     similarity_matrix[j, i] = sim

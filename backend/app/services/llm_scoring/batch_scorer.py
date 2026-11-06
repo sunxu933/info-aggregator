@@ -15,6 +15,23 @@ from .base import LLMClient
 
 logger = logging.getLogger(__name__)
 
+# A10: 「读取-判断-自增」必须原子完成。之前的 INCRBY → 判断 → DECRBY 是
+# 三次独立往返，并发批次同时越过判断点时会一起拿到 allowed=True，
+# 日限额被打穿。Lua 脚本在 Redis 单线程内原子执行，判断与回滚不可能被打断。
+# KEYS[1] = 日计数键; ARGV[1] = increment; ARGV[2] = daily_limit; ARGV[3] = TTL 秒
+# 返回: {allowed(1/0), incr 后的 count}
+_DAILY_LIMIT_LUA = """
+local count = redis.call('INCRBY', KEYS[1], ARGV[1])
+if count == tonumber(ARGV[1]) then
+    redis.call('EXPIRE', KEYS[1], ARGV[3])
+end
+if count > tonumber(ARGV[2]) then
+    redis.call('DECRBY', KEYS[1], ARGV[1])
+    return {0, count}
+end
+return {1, count}
+"""
+
 
 class ScoreStats:
     """评分统计结果"""
@@ -92,6 +109,18 @@ class BatchScorer:
         except Exception:
             self.alert_threshold = 0.8
 
+        # 预注册日限额 Lua 脚本（redis-py 会自动处理 EVALSHA → EVAL 降级）。
+        # 注册失败或注册结果不可调用（测试桩/极端环境）不致命：运行时
+        # 退回非原子路径。
+        self._daily_limit_script = None
+        if redis_client is not None:
+            try:
+                script = redis_client.register_script(_DAILY_LIMIT_LUA)
+                if callable(script):
+                    self._daily_limit_script = script
+            except Exception:
+                self._daily_limit_script = None
+
     async def batch_score(
         self,
         articles: list[dict],
@@ -160,7 +189,10 @@ class BatchScorer:
                     batch_size=batch_size
                 )
             except Exception as e:
-                # LLM 调用整体失败 → 降级为 default 分数（与日限额超限同一降级路径）
+                # LLM 调用整体失败 → 降级为 default 分数（与日限额超限同一降级路径）。
+                # A10: 这批额度是先 incr 的，但 LLM 调用实际没有发生 ——
+                # 必须 decrby 回滚，否则幽灵计数挤掉后续批次的真实额度。
+                await self._rollback_daily_quota(len(pending_indices))
                 logger.error(
                     f"LLM batch_score failed ({e}), degrading "
                     f"{len(pending_indices)} articles to default scores"
@@ -222,6 +254,9 @@ class BatchScorer:
         """
         Increment daily LLM call counter and check against limit.
 
+        A10: 判定走 Lua 脚本原子完成（并发批次不再越过限额）；脚本机制
+        不可用时退回非原子的 incrby/decrby 路径（语义一致，只是不原子）。
+
         Args:
             increment: How many calls this batch will make (default 1).
 
@@ -234,27 +269,10 @@ class BatchScorer:
             return True, -1
         try:
             key = self._daily_counter_key()
-            # INCRBY is atomic across the batch
-            count = await self.redis.incrby(key, increment)
-            if count == increment:
-                # First call today — set 48h TTL (covers date rollover + grace)
-                await self.redis.expire(key, 48 * 3600)
+            allowed, count = await self._run_daily_limit_check(key, increment)
 
-            if count > self.daily_limit:
-                # Roll back the increment so retries tomorrow see the right number
-                # (best-effort; if Redis is down here, the next batch will correct it).
-                #
-                # NOTE: this used to be ``async with contextlib.suppress(...)``.
-                # ``contextlib.suppress`` is a *synchronous* context manager, so
-                # the ``async with`` raised AttributeError, the outer except
-                # turned it into fail-open, and the daily limit was silently
-                # never enforced (the counter ran to 711 against a limit of 200).
-                try:
-                    await self.redis.decrby(key, increment)
-                except Exception as rollback_err:  # noqa: BLE001 - best effort
-                    logger.warning(
-                        "Failed to roll back the daily LLM counter: %s", rollback_err
-                    )
+            if not allowed:
+                # 超限：脚本/回退路径内部已回滚计数，这里直接降级
                 return False, count
 
             usage_ratio = count / self.daily_limit
@@ -267,6 +285,68 @@ class BatchScorer:
         except Exception as e:
             logger.warning(f"Failed to check daily limit (fail-open): {e}")
             return True, -1
+
+    async def _run_daily_limit_check(self, key: str, increment: int) -> tuple[int, int]:
+        """
+        原子执行日限额「读取-判断-自增」，返回 (allowed, count)。
+
+        优先走预注册的 Lua 脚本；脚本调用失败（测试桩 / 老代理不支持
+        EVAL 等）退回非原子的 incrby/decrby 路径 —— 判定方向保守
+        （宁可少用额度也不放行超额批次）。
+        """
+        if self._daily_limit_script is not None:
+            try:
+                result = await self._daily_limit_script(
+                    keys=[key],
+                    args=[increment, self.daily_limit, 48 * 3600],
+                )
+                return int(result[0]), int(result[1])
+            except Exception as script_err:
+                logger.warning(
+                    "Daily-limit Lua script unavailable (%s), "
+                    "falling back to non-atomic path",
+                    script_err,
+                )
+
+        # ── 非原子回退路径（与脚本同语义）───────────────────────────
+        count = await self.redis.incrby(key, increment)
+        if count == increment:
+            # First call today — set 48h TTL (covers date rollover + grace)
+            await self.redis.expire(key, 48 * 3600)
+
+        if count > self.daily_limit:
+            # Roll back the increment so retries tomorrow see the right number
+            # (best-effort; if Redis is down here, the next batch will correct it).
+            #
+            # NOTE: this used to be ``async with contextlib.suppress(...)``.
+            # ``contextlib.suppress`` is a *synchronous* context manager, so
+            # the ``async with`` raised AttributeError, the outer except
+            # turned it into fail-open, and the daily limit was silently
+            # never enforced (the counter ran to 711 against a limit of 200).
+            try:
+                await self.redis.decrby(key, increment)
+            except Exception as rollback_err:  # noqa: BLE001 - best effort
+                logger.warning(
+                    "Failed to roll back the daily LLM counter: %s", rollback_err
+                )
+            return 0, count
+
+        return 1, count
+
+    async def _rollback_daily_quota(self, amount: int) -> None:
+        """
+        A10: LLM 调用失败后回滚本批已 incr 的日限额（尽力而为）。
+
+        批次拿到额度后 LLM 才失败 —— 这次调用实际没有发生，不回滚的话
+        幽灵计数会挤掉后续批次的真实额度。回滚失败只记日志（额度偏保守
+        方向，无害）。
+        """
+        if not self.redis or amount <= 0:
+            return
+        try:
+            await self.redis.decrby(self._daily_counter_key(), amount)
+        except Exception as e:  # noqa: BLE001 - best effort
+            logger.warning("Failed to roll back daily LLM quota: %s", e)
 
     async def _get_cached_score(
         self,

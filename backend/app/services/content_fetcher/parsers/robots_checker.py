@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 ROBOTS_TXT_CACHE_TTL = 3600  # 1 hour cache per domain
+# A14: _cache 以域名为键只增不减，长跑进程随抓取域名数无界增长。
+# 命中时顺带清理过期项；总量超上限再删最旧的一批。
+ROBOTS_TXT_CACHE_MAX_ENTRIES = 1000
 
 
 class RobotsChecker:
@@ -118,6 +121,9 @@ class RobotsChecker:
 
         now = time.time()
 
+        # A14: 顺带淘汰过期项 + 超容量最旧项，防止 _cache 无界增长
+        self._evict_cache(now)
+
         # Check cache
         cached = self._cache.get(domain)
         if cached is not None:
@@ -156,6 +162,25 @@ class RobotsChecker:
         # Cache (even on failure: empty ruleset means allow all)
         self._cache[domain] = (rp, now)
         return rp
+
+    def _evict_cache(self, now: float) -> None:
+        """淘汰过期项；总量超限时再删最旧的一批（内存有界）。
+
+        _cache 以域名为键只增不减。dict 保持插入序，最旧的条目排最前。
+        """
+        expired = [
+            domain
+            for domain, (_rp, fetch_time) in self._cache.items()
+            if now - fetch_time >= ROBOTS_TXT_CACHE_TTL
+        ]
+        for domain in expired:
+            self._cache.pop(domain, None)
+
+        if len(self._cache) <= ROBOTS_TXT_CACHE_MAX_ENTRIES:
+            return
+        overflow = len(self._cache) - ROBOTS_TXT_CACHE_MAX_ENTRIES
+        for domain in list(self._cache.keys())[:overflow]:
+            self._cache.pop(domain, None)
 
     async def close(self) -> None:
         """Close the shared HTTP client."""

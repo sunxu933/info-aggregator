@@ -209,6 +209,57 @@ class TestBatchStore:
         assert results["failed"] == 1
 
     @pytest.mark.asyncio
+    async def test_batch_store_empty_bulk_result_is_not_a_failure(self) -> None:
+        """A3 回归：bulk 查询成功但结果为空（首次抓取常态）不是失败。
+
+        旧判据 ``existing is None and not existing_map`` 把"bulk 成功但
+        结果为空"误判成"bulk 失败"，每篇文章多打一次 _find_by_url ——
+        全新批次退化成 N+1。
+        """
+        mock_session = AsyncMock(spec=AsyncSession)
+        # bulk 查询成功、库里没有任何已存在文章
+        bulk_result = MagicMock()
+        bulk_result.scalars.return_value.all.return_value = []
+        mock_session.execute = AsyncMock(return_value=bulk_result)
+        mock_session.flush = AsyncMock()
+
+        storage = ArticleStorage(db_session=mock_session)
+
+        with patch.object(
+            storage, "_find_by_url", new_callable=AsyncMock
+        ) as mock_find:
+            articles = [
+                _make_article_data(url=f"https://example.com/new-{i}")
+                for i in range(3)
+            ]
+            results = await storage.batch_store(articles)
+
+        # 没有任何逐条回退查询
+        mock_find.assert_not_awaited()
+        # 整个批次只打了一次 bulk 查询
+        mock_session.execute.assert_awaited_once()
+        assert results["created"] == 3
+        assert results["failed"] == 0
+
+    @pytest.mark.asyncio
+    async def test_batch_store_bulk_failure_falls_back_per_item(self) -> None:
+        """A3：bulk 查询真正失败（_bulk_find_by_urls 返回 None）才逐条回退。"""
+        mock_session = AsyncMock(spec=AsyncSession)
+        mock_session.execute = AsyncMock(side_effect=Exception("bulk query down"))
+        mock_session.flush = AsyncMock()
+
+        storage = ArticleStorage(db_session=mock_session)
+
+        articles = [
+            _make_article_data(url="https://example.com/a"),
+            _make_article_data(url="https://example.com/b"),
+        ]
+        results = await storage.batch_store(articles)
+
+        # bulk 失败 + 每条 _find_by_url 也炸 → 每条计入 failed
+        assert results["failed"] == 2
+
+    @pytest.mark.asyncio
     async def test_batch_store_limits_errors(self) -> None:
         storage = ArticleStorage(db_session=AsyncMock(spec=AsyncSession))
 

@@ -80,6 +80,25 @@ class HashDeduplicator:
         expire = expire or self.HASH_EXPIRE_SECONDS
         await self.redis.set(key, "1", ex=expire)
 
+    async def unmark_url(self, url: str) -> None:
+        """
+        Remove the seen mark for a URL (compensation for failed storage).
+
+        去重阶段会先把 URL 写入 Redis seen 键 (TTL 7 天)；若随后 DB 入库
+        失败，这个 URL 在 TTL 内会被一直判为重复、文章永久丢失。入库失败
+        后调用本方法删掉标记，下一次抓取即可重试该 URL。
+
+        Args:
+            url: URL to unmark
+        """
+        if not self._redis_available:
+            return  # Redis unavailable: nothing to remove
+
+        url_hash = self.generate_url_hash(url)
+        key = f"{self.URL_HASH_PREFIX}{url_hash}"
+
+        await self.redis.delete(key)
+
     async def check_content_duplicate(self, content: str) -> bool:
         """
         Check if content has been seen before.

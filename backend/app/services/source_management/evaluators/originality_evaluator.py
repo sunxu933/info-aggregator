@@ -9,7 +9,7 @@ Evaluates the originality of content from a source based on:
 
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.article import Article
@@ -55,6 +55,9 @@ class OriginalityEvaluator:
 
     # Sample size for analysis
     SAMPLE_SIZE = 50
+
+    # A13: 文本重叠候选查询的单次上限（OR-LIKE 一次取回的行数上限）
+    OVERLAP_CANDIDATE_LIMIT = 2000
 
     def __init__(self, db_session: AsyncSession) -> None:
         """
@@ -109,27 +112,28 @@ class OriginalityEvaluator:
         Returns:
             Ratio of articles with proper canonical setup (0-1)
         """
-        # Get sample of articles from this source
+        # A13: 只取需要的两列（extra_metadata, url），不再加载整实体 ——
+        # 评测跑全量信源时 50 行整实体加载（含 content 大字段）纯属浪费。
         result = await self.session.execute(
-            select(Article)
+            select(Article.extra_metadata, Article.url)
             .where(Article.source_id == source.id)
             .where(Article.content.isnot(None))
             .limit(self.SAMPLE_SIZE)
         )
 
-        articles = result.scalars().all()
+        rows = result.all()
 
-        if not articles:
+        if not rows:
             return 0.5  # Neutral score if no data
 
         # Check metadata for canonical information
         canonical_count = 0
-        for article in articles:
+        for extra_metadata, url in rows:
             # 注意：不能用 article.metadata —— 那是 SQLAlchemy 声明模型的
             # 保留属性（类级 MetaData 对象，恒为真值），.get() 会抛
             # 'MetaData' object has no attribute 'get'。真正的 JSON 列叫
             # extra_metadata（app/models/article.py）。
-            metadata = article.extra_metadata or {}
+            metadata = extra_metadata or {}
 
             # Check if article has canonical URL in metadata
             canonical_url = metadata.get("canonical_url")
@@ -137,12 +141,12 @@ class OriginalityEvaluator:
             if not canonical_url:
                 # No canonical URL might mean original content
                 canonical_count += 1
-            elif article.url and canonical_url in article.url:
+            elif url and canonical_url in url:
                 # Canonical points to self (original content)
                 canonical_count += 1
             # If canonical points elsewhere, it's likely republished
 
-        return canonical_count / len(articles)
+        return canonical_count / len(rows)
 
     async def calculate_text_overlap(self, source: Source) -> float:
         """
@@ -158,49 +162,60 @@ class OriginalityEvaluator:
             Overlap ratio (0-1, where 1 means complete duplication)
         """
         # Get recent articles from this source
+        # A13: 只取需要的列（id, excerpt），不再加载整实体（含 content 大字段）
         result = await self.session.execute(
-            select(Article)
+            select(Article.id, Article.excerpt)
             .where(Article.source_id == source.id)
             .where(Article.content.isnot(None))
             .where(Article.content != "")
             .limit(self.SAMPLE_SIZE)
         )
 
-        articles = result.scalars().all()
+        articles = result.all()
 
         if not articles:
             return 0.0
 
-        # For each article, check for similar content in other sources
-        total_overlap = 0.0
-        checked_count = 0
+        # 收集有效样本（excerpt >= 50 字符才可比对）
+        samples: list[tuple[int, str]] = [
+            (article_id, (excerpt or "")[:100])
+            for article_id, excerpt in articles
+            if excerpt and len(excerpt) >= 50
+        ]
 
-        for article in articles:
-            # Simple similarity check using excerpt
-            if not article.excerpt or len(article.excerpt) < 50:
-                continue
-
-            # Look for articles with similar excerpts from other sources
-            excerpt_sample = article.excerpt[:100]
-
-            similar_result = await self.session.execute(
-                select(func.count(Article.id))
-                .where(Article.id != article.id)
-                .where(Article.source_id != source.id)
-                .where(Article.excerpt.isnot(None))
-                .where(Article.excerpt.contains(excerpt_sample[:50]))
-            )
-
-            similar_count = similar_result.scalar() or 0
-
-            if similar_count > 0:
-                # Found similar content elsewhere
-                total_overlap += 1.0
-
-            checked_count += 1
-
-        if checked_count == 0:
+        if not samples:
             return 0.0
+
+        # A13: 一条 OR(50 个 contains) 查询一次取回候选的 (id, excerpt)，
+        # 替代之前每样本一条 count-LIKE —— 50 次独立 LIKE 各自全表扫描，
+        # 评测全量信源时是数分钟的 IO 灾难。候选行数用
+        # OVERLAP_CANDIDATE_LIMIT 封顶，Python 侧完成计数与判定。
+        # 注：``Article.id != article.id`` 条件被 ``source_id != source.id``
+        # 蕴含（样本都来自本源），无需单列。
+        like_conditions = [
+            Article.excerpt.contains(sample[:50]) for _, sample in samples
+        ]
+
+        candidate_result = await self.session.execute(
+            select(Article.id, Article.excerpt)
+            .where(Article.source_id != source.id)
+            .where(Article.excerpt.isnot(None))
+            .where(or_(*like_conditions))
+            .limit(self.OVERLAP_CANDIDATE_LIMIT)
+        )
+
+        candidates = candidate_result.all()
+
+        # Python 侧判定：候选 excerpt 命中任一样本 → 该样本记一次重叠
+        overlapped_sample_ids: set[int] = set()
+        for _candidate_id, candidate_excerpt in candidates:
+            text = candidate_excerpt or ""
+            for sample_id, sample in samples:
+                if sample[:50] and sample[:50] in text:
+                    overlapped_sample_ids.add(sample_id)
+
+        checked_count = len(samples)
+        total_overlap = len(overlapped_sample_ids)
 
         return total_overlap / checked_count
 

@@ -86,7 +86,7 @@ class APIWorker:
             await self._client.aclose()
             self._client = None
 
-    async def fetch(self, source: Source) -> list[ArticleData]:
+    async def fetch(self, source: Source) -> list[ArticleData] | None:
         """
         Fetch articles from an API source.
 
@@ -94,7 +94,8 @@ class APIWorker:
             source: Source with API configuration
 
         Returns:
-            List of ArticleData objects
+            List of ArticleData objects; None 表示 fetch 过程发生异常
+            （区别于"成功但 0 篇"的空列表，调用方据此记 FAILED 而非 PARTIAL）
         """
         if not source.url:
             self._logger.warning(f"Source {source.id} has no URL")
@@ -142,8 +143,10 @@ class APIWorker:
             return articles
 
         except Exception as e:
+            # A5: 异常必须返回 None（而非 []）。返回 [] 会被上游当成
+            # "页面正常但没新文章"，把失败污染成健康抓取的语义。
             self._logger.error(f"Error fetching API source {source.id}: {e}")
-            return []
+            return None
 
     async def fetch_api_items(
         self,

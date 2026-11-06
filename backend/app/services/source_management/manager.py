@@ -4,10 +4,10 @@ Source manager for CRUD operations on information sources.
 Provides high-level operations for managing sources throughout their lifecycle.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.source import Source
@@ -319,6 +319,18 @@ class SourceManager:
         """
         Get sources that are healthy for crawling.
 
+        A9: 健康过滤在 SQL 层完成，limit 作用于**过滤后**的结果集。
+        旧实现先 limit N 再在 Python 侧 is_healthy() 过滤 —— 头部堆着
+        大量 suspended 源时返回数远小于 limit。
+
+        SQL 条件与 ``Source.is_healthy()``（models/source.py）语义严格
+        对齐：
+        - is_active 必须为真；
+        - status == "active"：consecutive_failures < SUSPEND_FAILURE_THRESHOLD；
+        - status == "suspended"：熔断冷却期已过（last_fetch_at 为空，或
+          now >= last_fetch_at + SUSPEND_COOLDOWN_HOURS）视为可重试；
+        - 其他 status 一律不健康。
+
         Args:
             domain_id: Optional domain filter
             limit: Maximum number of results
@@ -326,17 +338,43 @@ class SourceManager:
         Returns:
             List of healthy Source instances
         """
-        query = select(Source).where(Source.is_active)
+        # sources.last_fetch_at 存 naive UTC（见 app/utils/timeutils.py 的列约定），
+        # 比较基准也用 naive UTC，避免 aware/naive 混比 TypeError。
+        cooldown_cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(
+            hours=Source.SUSPEND_COOLDOWN_HOURS
+        )
+
+        query = select(Source).where(
+            Source.is_active.is_(True),
+            or_(
+                # active：连续失败未达熔断阈值
+                and_(
+                    Source.status == "active",
+                    Source.consecutive_failures < Source.SUSPEND_FAILURE_THRESHOLD,
+                ),
+                # suspended：冷却期已过 → 可重试（与 is_healthy 一致）
+                and_(
+                    Source.status == "suspended",
+                    or_(
+                        Source.last_fetch_at.is_(None),
+                        Source.last_fetch_at <= cooldown_cutoff,
+                    ),
+                ),
+            ),
+        )
 
         if domain_id:
             query = query.where(Source.domain_id == domain_id)
 
+        # limit 在健康过滤之后生效
         query = query.order_by(Source.quality_score.desc()).limit(limit)
 
         result = await self.session.execute(query)
         sources = list(result.scalars().all())
 
-        # Filter by health status
+        # 防御性兜底：SQL 条件应与 is_healthy() 完全等价，这里保留一层
+        # Python 侧校验，防止两处语义将来漂移时放行不健康源。
+        # （正常路径下 SQL 已过滤，此过滤为空操作，不会让返回数低于 limit。）
         return [s for s in sources if s.is_healthy()]
 
     async def record_fetch_attempt(

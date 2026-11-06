@@ -1037,3 +1037,89 @@ class TestDailyLimit:
 
         assert allowed is True
         assert count == -1
+
+    async def test_llm_failure_rolls_back_daily_quota(
+        self,
+        mock_llm_client: AsyncMock,
+        sample_articles: list[dict],
+        sample_domain: dict,
+    ) -> None:
+        """A10 回归：LLM batch_score 异常降级时，已 incr 的日额度必须 decrby 回滚。
+
+        旧实现：批次先拿到额度、LLM 才失败 —— 幽灵计数挤掉后续批次的
+        真实额度（失败不回滚）。
+        """
+        redis_client = AsyncMock()
+        redis_client.get = AsyncMock(return_value=None)
+        redis_client.incrby = AsyncMock(return_value=3)
+        redis_client.decrby = AsyncMock()
+        redis_client.expire = AsyncMock()
+
+        scorer = BatchScorer(mock_llm_client, redis_client=redis_client, daily_limit=200)
+        scorer.llm.batch_score = AsyncMock(side_effect=Exception("LLM unavailable"))
+
+        results = await scorer.batch_score(
+            sample_articles, sample_domain, use_cache=False
+        )
+
+        # 降级为默认分
+        assert len(results) == 3
+        assert all(r["error"] is True for r in results)
+        # 额度按本批文章数回滚
+        redis_client.decrby.assert_awaited_once()
+        rollback_args = redis_client.decrby.await_args
+        assert rollback_args.args[1] == 3
+
+    async def test_llm_failure_rollback_failure_is_ignored(
+        self,
+        mock_llm_client: AsyncMock,
+        sample_articles: list[dict],
+        sample_domain: dict,
+    ) -> None:
+        """A10: 回滚本身失败不能掩盖原始降级路径（尽力而为）。"""
+        redis_client = AsyncMock()
+        redis_client.get = AsyncMock(return_value=None)
+        redis_client.incrby = AsyncMock(return_value=3)
+        redis_client.decrby = AsyncMock(side_effect=RuntimeError("redis down again"))
+        redis_client.expire = AsyncMock()
+
+        scorer = BatchScorer(mock_llm_client, redis_client=redis_client, daily_limit=200)
+        scorer.llm.batch_score = AsyncMock(side_effect=Exception("LLM unavailable"))
+
+        results = await scorer.batch_score(
+            sample_articles, sample_domain, use_cache=False
+        )
+
+        assert len(results) == 3
+        assert all(r["error"] is True for r in results)
+
+    async def test_daily_counter_uses_atomic_script_when_available(
+        self, scorer_with_redis: BatchScorer
+    ) -> None:
+        """A10: 注册了可调用脚本时走 Lua 原子路径（读取-判断-自增不可分割）。"""
+        script = AsyncMock(return_value=[1, 42])
+        scorer_with_redis._daily_limit_script = script
+        scorer_with_redis.redis.incrby = AsyncMock(return_value=999)
+
+        allowed, count = await scorer_with_redis._check_and_increment_daily(10)
+
+        assert allowed is True
+        assert count == 42
+        script.assert_awaited_once()
+        # 脚本成功时不应该再走非原子的 incrby 路径
+        scorer_with_redis.redis.incrby.assert_not_awaited()
+
+    async def test_atomic_script_over_limit_denies_without_extra_rollback(
+        self, scorer_with_redis: BatchScorer
+    ) -> None:
+        """A10: 脚本路径下超限即拒绝（脚本内部已回滚，外部不再 decrby）。"""
+        script = AsyncMock(return_value=[0, 205])
+        scorer_with_redis._daily_limit_script = script
+        scorer_with_redis.redis.decrby = AsyncMock()
+
+        allowed, count = await scorer_with_redis._check_and_increment_daily(10)
+
+        assert allowed is False
+        assert count == 205
+        # 脚本内部已回滚，外部不能再扣一次
+        scorer_with_redis.redis.decrby.assert_not_awaited()

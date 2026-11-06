@@ -1411,3 +1411,38 @@ class TestRSSWorkerCoverageGaps:
         result = worker._parse_entry_date(entry)
         # Both parse attempts fail → returns None
         assert result is None
+
+
+# ---------------------------------------------------------------------------
+# A14: _last_fetch_times 容量上限
+# ---------------------------------------------------------------------------
+
+
+class TestLastFetchTimesBounded:
+    """A14: _last_fetch_times 只增不减 → 加容量上限（超限删最旧）。"""
+
+    def test_remember_fetch_info_evicts_oldest_when_full(self) -> None:
+        worker = RSSWorker()
+        worker.MAX_TRACKED_FEED_KEYS = 3
+
+        worker._remember_fetch_info("a:etag", "1")
+        worker._remember_fetch_info("b:etag", "2")
+        worker._remember_fetch_info("c:etag", "3")
+        # 已满，再写入新键应淘汰最旧的 a
+        worker._remember_fetch_info("d:etag", "4")
+
+        assert len(worker._last_fetch_times) == 3
+        assert "a:etag" not in worker._last_fetch_times
+        assert worker._last_fetch_times["d:etag"] == "4"
+
+    def test_remember_fetch_info_overwrites_existing_without_eviction(self) -> None:
+        worker = RSSWorker()
+        worker.MAX_TRACKED_FEED_KEYS = 2
+
+        worker._remember_fetch_info("a:etag", "1")
+        worker._remember_fetch_info("b:etag", "2")
+        # 覆盖已有键不应触发淘汰
+        worker._remember_fetch_info("a:etag", "1-updated")
+
+        assert len(worker._last_fetch_times) == 2
+        assert worker._last_fetch_times["a:etag"] == "1-updated"

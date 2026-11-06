@@ -382,16 +382,44 @@ class TestFetchSource:
         assert "worker_type" in result.metadata
 
     @pytest.mark.asyncio
-    async def test_fetch_source_records_crawl_failure_when_no_articles(self) -> None:
+    async def test_fetch_source_records_crawl_success_when_no_articles(self) -> None:
+        """A4: 页面抓到但 0 新文章（PARTIAL）= 健康抓取，记 True。
+
+        旧实现把 record_crawl_result 放在状态判定前无条件按
+        len(articles) 记 False，consecutive_failures 一路累积把
+        健康源推向 suspended。
+        """
         fetcher = _make_fetcher()
         source = _make_source()
 
         mock_worker = AsyncMock()
         mock_worker.fetch = AsyncMock(return_value=[])
+        mock_worker.robots_checker.can_fetch = AsyncMock(return_value=True)
 
         self._setup_workers(fetcher, mock_worker)
         await fetcher.fetch_source(source)
 
+        source.record_crawl_result.assert_called_once_with(True)
+
+    @pytest.mark.asyncio
+    async def test_fetch_source_failed_when_worker_returns_none(self) -> None:
+        """A5: worker.fetch() 返回 None（内部异常）→ FAILED，而非 PARTIAL。
+
+        None 表示 worker 出了异常（详情在 worker 日志里），区别于
+        "成功但 0 篇"的 []；这个失败还要计入熔断。
+        """
+        fetcher = _make_fetcher()
+        source = _make_source()
+
+        mock_worker = AsyncMock()
+        mock_worker.fetch = AsyncMock(return_value=None)
+
+        self._setup_workers(fetcher, mock_worker)
+        result = await fetcher.fetch_source(source)
+
+        assert result.status == FetchStatus.FAILED
+        assert result.articles == []
+        assert len(result.errors) > 0
         source.record_crawl_result.assert_called_once_with(False)
 
     @pytest.mark.asyncio
@@ -683,6 +711,133 @@ class TestProcessDomain:
 
         assert result["stored_count"] == 0
         assert len(result["errors"]) > 0
+
+    @pytest.mark.asyncio
+    async def test_process_domain_unmarks_dedup_on_storage_exception(self) -> None:
+        """A2 回归：入库抛异常时，去重 seen 标记必须被回滚。
+
+        旧实现：URL 在去重阶段就写入 Redis seen 键 (TTL 7 天)，之后
+        DB 入库失败该 URL 仍被判重复 7 天 —— 文章永久丢失。入库失败
+        必须调用 hash_dedup.unmark_url 做补偿，下次抓取可重试。
+        """
+        mock_session = AsyncMock(spec=AsyncSession)
+
+        mock_domain = MagicMock()
+        mock_domain.name = "Test Domain"
+        domain_result = MagicMock()
+        domain_result.scalar_one_or_none.return_value = mock_domain
+
+        source = _make_source()
+        sources_result = MagicMock()
+        sources_result.scalars.return_value.all.return_value = [source]
+
+        mock_session.execute = AsyncMock(side_effect=[domain_result, sources_result])
+
+        fetcher = _make_fetcher(db_session=mock_session)
+
+        fetch_result = FetchResult(
+            source_id=1,
+            status=FetchStatus.SUCCESS,
+            articles=[SAMPLE_ARTICLE],
+        )
+
+        fetcher.deduplicator.deduplicate_articles = AsyncMock(
+            return_value=[SAMPLE_ARTICLE]
+        )
+        fetcher.storage.store_article = AsyncMock(side_effect=Exception("DB error"))
+        fetcher.deduplicator.hash_dedup.unmark_url = AsyncMock()
+
+        with patch.object(
+            fetcher, "batch_fetch", new_callable=AsyncMock,
+            return_value=[fetch_result],
+        ):
+            result = await fetcher.process_domain(domain_id=1, process_and_deduplicate=True)
+
+        fetcher.deduplicator.hash_dedup.unmark_url.assert_awaited_once_with(
+            SAMPLE_ARTICLE.url
+        )
+        assert result["stored_count"] == 0
+
+    @pytest.mark.asyncio
+    async def test_process_domain_unmarks_dedup_when_store_returns_none(self) -> None:
+        """A2: store_article 把异常吞成 None（返回 None = 失败）也要回滚标记。"""
+        mock_session = AsyncMock(spec=AsyncSession)
+
+        mock_domain = MagicMock()
+        mock_domain.name = "Test Domain"
+        domain_result = MagicMock()
+        domain_result.scalar_one_or_none.return_value = mock_domain
+
+        source = _make_source()
+        sources_result = MagicMock()
+        sources_result.scalars.return_value.all.return_value = [source]
+
+        mock_session.execute = AsyncMock(side_effect=[domain_result, sources_result])
+
+        fetcher = _make_fetcher(db_session=mock_session)
+
+        fetch_result = FetchResult(
+            source_id=1,
+            status=FetchStatus.SUCCESS,
+            articles=[SAMPLE_ARTICLE],
+        )
+
+        fetcher.deduplicator.deduplicate_articles = AsyncMock(
+            return_value=[SAMPLE_ARTICLE]
+        )
+        # store_article 内部 except 会吞异常返回 None
+        fetcher.storage.store_article = AsyncMock(return_value=None)
+        fetcher.deduplicator.hash_dedup.unmark_url = AsyncMock()
+
+        with patch.object(
+            fetcher, "batch_fetch", new_callable=AsyncMock,
+            return_value=[fetch_result],
+        ):
+            result = await fetcher.process_domain(domain_id=1, process_and_deduplicate=True)
+
+        fetcher.deduplicator.hash_dedup.unmark_url.assert_awaited_once_with(
+            SAMPLE_ARTICLE.url
+        )
+        assert result["stored_count"] == 0
+
+    @pytest.mark.asyncio
+    async def test_process_domain_success_keeps_dedup_mark(self) -> None:
+        """入库成功时不应回滚 seen 标记（补偿只针对失败）。"""
+        mock_session = AsyncMock(spec=AsyncSession)
+
+        mock_domain = MagicMock()
+        mock_domain.name = "Test Domain"
+        domain_result = MagicMock()
+        domain_result.scalar_one_or_none.return_value = mock_domain
+
+        source = _make_source()
+        sources_result = MagicMock()
+        sources_result.scalars.return_value.all.return_value = [source]
+
+        mock_session.execute = AsyncMock(side_effect=[domain_result, sources_result])
+
+        fetcher = _make_fetcher(db_session=mock_session)
+
+        fetch_result = FetchResult(
+            source_id=1,
+            status=FetchStatus.SUCCESS,
+            articles=[SAMPLE_ARTICLE],
+        )
+
+        fetcher.deduplicator.deduplicate_articles = AsyncMock(
+            return_value=[SAMPLE_ARTICLE]
+        )
+        fetcher.storage.store_article = AsyncMock(return_value=MagicMock())
+        fetcher.deduplicator.hash_dedup.unmark_url = AsyncMock()
+
+        with patch.object(
+            fetcher, "batch_fetch", new_callable=AsyncMock,
+            return_value=[fetch_result],
+        ):
+            result = await fetcher.process_domain(domain_id=1, process_and_deduplicate=True)
+
+        fetcher.deduplicator.hash_dedup.unmark_url.assert_not_awaited()
+        assert result["stored_count"] == 1
 
     @pytest.mark.asyncio
     async def test_process_domain_limits_errors_in_response(self) -> None:

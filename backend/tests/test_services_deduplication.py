@@ -238,6 +238,34 @@ class TestHashDeduplicator:
         assert call_args[1].get("ex") == 3600
 
     @pytest.mark.asyncio
+    async def test_unmark_url_deletes_seen_key(self, mock_redis):
+        """A2 回归：unmark_url 删除 URL 的 seen 键（入库失败的补偿回滚）。
+
+        mark 与 unmark 必须对同一个 key 操作（同一种 URL 归一化 + 哈希），
+        否则回滚删错键、文章依旧被判重复 7 天。
+        """
+        mock_redis.delete = AsyncMock(return_value=1)
+        dedup = HashDeduplicator(mock_redis)
+
+        await dedup.unmark_url("https://example.com/article")
+
+        mock_redis.delete.assert_called_once()
+        deleted_key = mock_redis.delete.call_args[0][0]
+        expected_key = (
+            f"{HashDeduplicator.URL_HASH_PREFIX}"
+            f"{dedup.generate_url_hash('https://example.com/article')}"
+        )
+        assert deleted_key == expected_key
+
+    @pytest.mark.asyncio
+    async def test_unmark_url_no_redis(self):
+        """Redis 不可用时 unmark_url 直接跳过（与 mark 行为一致）。"""
+        dedup = HashDeduplicator(None)
+
+        # 不应抛异常
+        await dedup.unmark_url("https://example.com/article")
+
+    @pytest.mark.asyncio
     async def test_check_content_duplicate_empty(self, mock_redis):
         """Test content duplicate check with empty content."""
         dedup = HashDeduplicator(mock_redis)

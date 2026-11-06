@@ -182,28 +182,44 @@ class ContentFetcher:
 
             # Fetch articles
             articles = await worker.fetch(source)
-            result.articles = articles
 
-            # Update source metrics
-            source.record_crawl_result(len(articles) > 0)
+            # A5: worker.fetch() 返回 None 表示 worker 内部异常（区别于
+            # "成功但 0 篇" 的 []）。异常详情 worker 已记日志，这里写固定
+            # 文案即可按 source_id 关联到 worker 日志。
+            if articles is None:
+                result.articles = []
+                result.status = FetchStatus.FAILED
+                result.add_error("Worker fetch failed (see worker logs for details)")
+                source.record_crawl_result(False)
+            else:
+                result.articles = articles
 
-            if len(articles) == 0:
-                # 区分两种"空"：
-                #
-                # - **页面根本没抓到**（robots 禁止 / 浏览器不可用 / SSRF 拦截）
-                #   → 这是**失败**，该源要被记失败、连续失败后被隔离；
-                # - **页面抓到了但没有新文章**（去重后为空）→ 这是**正常**的，
-                #   每个源每天都有这种时候。
-                #
-                # 之前一律标 PARTIAL，而 ``fetch_tasks`` 把 PARTIAL 当成功 ——
-                # 于是 robots 禁止的源被记成"抓取成功"，既不计入失败率，
-                # 也永远不会被自动隔离，每小时白抓一次。
-                if await self._is_blocked_by_robots(worker, source):
-                    result.status = FetchStatus.FAILED
-                    result.add_error("Blocked by robots.txt")
+                # A4: record_crawl_result 必须在状态判定**之后**调用。
+                # 之前在判定前无条件按 len(articles) 记 —— 页面抓取成功但
+                # 0 新文章（PARTIAL，每个源每天都有）也被记成失败，
+                # consecutive_failures 一路累积把健康源推向 suspended。
+                if len(articles) == 0:
+                    # 区分两种"空"：
+                    #
+                    # - **页面根本没抓到**（robots 禁止 / 浏览器不可用 / SSRF 拦截）
+                    #   → 这是**失败**，该源要被记失败、连续失败后被隔离；
+                    # - **页面抓到了但没有新文章**（去重后为空）→ 这是**正常**的
+                    #   健康抓取，记成功。
+                    #
+                    # 之前一律标 PARTIAL，而 ``fetch_tasks`` 把 PARTIAL 当成功 ——
+                    # 于是 robots 禁止的源被记成"抓取成功"，既不计入失败率，
+                    # 也永远不会被自动隔离，每小时白抓一次。
+                    if await self._is_blocked_by_robots(worker, source):
+                        result.status = FetchStatus.FAILED
+                        result.add_error("Blocked by robots.txt")
+                        source.record_crawl_result(False)
+                    else:
+                        result.status = FetchStatus.PARTIAL
+                        result.add_error("No articles fetched")
+                        # 页面抓到了、只是没有新文章 = 健康抓取
+                        source.record_crawl_result(True)
                 else:
-                    result.status = FetchStatus.PARTIAL
-                    result.add_error("No articles fetched")
+                    source.record_crawl_result(True)
 
         except Exception as e:
             self._logger.error(f"Error fetching source {source.id}: {e}")
@@ -256,6 +272,18 @@ class ContentFetcher:
                 fetch_results.append(result)
 
         return fetch_results
+
+    async def _unmark_dedup_url(self, url: str) -> None:
+        """入库失败时回滚该 URL 的去重 seen 标记（补偿，尽力而为）。
+
+        引用链: ContentFetcher.deduplicator (CrossSourceDeduplicator)
+        → .hash_dedup (HashDeduplicator) → .unmark_url()。
+        补偿本身失败不能掩盖原始入库错误，只记日志。
+        """
+        try:
+            await self.deduplicator.hash_dedup.unmark_url(url)
+        except Exception as e:
+            self._logger.warning(f"Failed to unmark dedup seen-key for {url}: {e}")
 
     async def process_domain(
         self,
@@ -321,11 +349,19 @@ class ContentFetcher:
             stored_count = 0
             for article_data in unique_articles:
                 try:
-                    await self.storage.store_article(article_data)
-                    stored_count += 1
+                    stored = await self.storage.store_article(article_data)
+                    if stored is None:
+                        # store_article 把异常吞成 None（返回 None = 入库失败）：
+                        # 必须回滚去重阶段写入的 Redis seen 标记，否则该 URL
+                        # 在 7 天 TTL 内一直被判重复，文章永久丢失。
+                        await self._unmark_dedup_url(article_data.url)
+                    else:
+                        stored_count += 1
                 except Exception as e:
                     self._logger.error(f"Error storing article: {e}")
                     total_errors.append(str(e))
+                    # 入库抛异常同样回滚 seen 标记（补偿）
+                    await self._unmark_dedup_url(article_data.url)
 
             return {
                 "domain_id": domain_id,

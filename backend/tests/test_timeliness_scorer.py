@@ -6,7 +6,7 @@ never reachable from the production entry points (``app/main.py`` and
 ``app/tasks/celery_app.py``), so they never influenced a stored score.
 """
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import numpy as np
 import pytest
@@ -413,6 +413,58 @@ class TestTimelinessScorerEdgeCases:
         # Clamped to 0 age -> exp(0) = 1.0
         assert score == 1.0
 
+    @pytest.mark.asyncio
+    async def test_aware_published_normalized_to_utc(self) -> None:
+        """A12 回归：aware published_at 先转 UTC 再抹 tz，不产生时区偏移。
+
+        东八区 2024-01-04 08:00(+08:00) == UTC 2024-01-04 00:00，
+        相对 naive UTC 参考 2024-01-05 00:00 的真实年龄是 1 天。
+        若实现错误地直接 ``replace(tzinfo=None)``（不先 astimezone），
+        published 会被当成 08:00 → 年龄 -8h → clamp 成 1.0。
+        """
+        from app.services.scoring.stage1 import TimelinessScorer
+
+        scorer = TimelinessScorer()
+        cst = timezone(timedelta(hours=8))
+        published = datetime(2024, 1, 4, 8, 0, 0, tzinfo=cst)
+        reference = datetime(2024, 1, 5, 0, 0, 0)  # naive UTC
+
+        score = await scorer.calculate_timeliness(
+            published, "news", reference_time=reference
+        )
+
+        expected = math.exp(-math.log(2) * 1 / 5)  # 1 天，news 半衰期 5 天
+        assert abs(score - expected) < 1e-6
+
+    @pytest.mark.asyncio
+    async def test_aware_reference_and_naive_published_mix(self) -> None:
+        """A12: aware 参考时间与 naive 发布时间混算不再 TypeError。"""
+        from app.services.scoring.stage1 import TimelinessScorer
+
+        scorer = TimelinessScorer()
+        published = datetime(2024, 1, 1)                      # naive UTC
+        reference = datetime(2024, 1, 4, tzinfo=UTC)          # aware UTC（3 天后）
+
+        score = await scorer.calculate_timeliness(
+            published, "news", reference_time=reference
+        )
+
+        expected = math.exp(-math.log(2) * 3 / 5)
+        assert abs(score - expected) < 1e-6
+
+    @pytest.mark.asyncio
+    async def test_calculate_age_percentile_with_aware_datetime(self) -> None:
+        """A12: calculate_age_percentile 对 aware 输入同样归一，不再 TypeError。"""
+        from app.services.scoring.stage1 import TimelinessScorer
+
+        scorer = TimelinessScorer()
+        published = datetime.now(UTC) - timedelta(days=5)
+
+        percentile = scorer.calculate_age_percentile(published, "news")
+
+        # news 半衰期 5 天 → ~1.0
+        assert 0.5 < percentile < 1.5
+
 
 
 
@@ -722,9 +774,16 @@ class TestTimelinessScorer:
         assert scorer.get_half_life("unknown") is None
 
     def test_calculate_age_percentile(self):
-        """Test calculating age percentile."""
+        """Test calculating age percentile.
+
+        A12: calculate_age_percentile 内部用 naive UTC 作参考时间，
+        测试锚点也从本地 naive datetime.now() 换成 utcnow_naive()，
+        非 UTC 机器上不再有 8 小时偏移。
+        """
+        from app.utils.timeutils import utcnow_naive
+
         scorer = TimelinessScorer()
-        now = datetime.now()
+        now = utcnow_naive()
 
         # At exactly half-life
         half_life_date = now - timedelta(days=TimelinessScorer.NEWS_HALF_LIFE)

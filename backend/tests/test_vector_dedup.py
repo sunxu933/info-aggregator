@@ -216,7 +216,7 @@ class TestBatchEncode:
 
     @pytest.mark.asyncio
     async def test_batch_encode_success(self, deduplicator, mock_embedding_service):
-        """Test successful batch encoding."""
+        """Test successful batch encoding: rows aligned with input indices."""
         mock_embedding_service.batch_encode.return_value = np.array([
             [1.0, 0.0, 0.0],
             [0.0, 1.0, 0.0],
@@ -224,7 +224,12 @@ class TestBatchEncode:
 
         result = await deduplicator.batch_encode(["text1", "text2"])
 
-        assert result.shape == (2, 3)
+        # A1 修复后返回与输入下标对齐的 list，非空位置是向量
+        assert isinstance(result, list)
+        assert len(result) == 2
+        assert result[0] is not None and result[1] is not None
+        assert np.allclose(result[0], [1.0, 0.0, 0.0])
+        assert np.allclose(result[1], [0.0, 1.0, 0.0])
 
     @pytest.mark.asyncio
     async def test_batch_encode_empty_list(self, deduplicator, mock_embedding_service):
@@ -233,15 +238,63 @@ class TestBatchEncode:
 
         await deduplicator.batch_encode(["", "  ", "text"])
 
-        # Should filter out empty/whitespace content
+        # Should filter out empty/whitespace content (no empty request to API)
         mock_embedding_service.batch_encode.assert_called_once_with(["text"])
 
     @pytest.mark.asyncio
+    async def test_batch_encode_placeholder_keeps_index_alignment(self, deduplicator, mock_embedding_service):
+        """空内容占位 None，非空内容的向量与原始下标严格对齐。
+
+        回归测试（A1）：旧实现把空内容过滤后才发请求，返回的向量序列
+        与文章下标错位 —— pairwise 用文章下标取 embedding 时错配相似度、
+        越界 IndexError 被吞成空结果，向量去重层整层失效。
+        """
+        mock_embedding_service.batch_encode.return_value = np.array([
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ])
+
+        result = await deduplicator.batch_encode(["text1", "", "text2"])
+
+        assert len(result) == 3
+        assert np.allclose(result[0], [1.0, 0.0, 0.0])   # text1 的向量
+        assert result[1] is None                          # 空内容占位
+        assert np.allclose(result[2], [0.0, 1.0, 0.0])   # text2 的向量
+
+    @pytest.mark.asyncio
+    async def test_find_duplicates_with_empty_content_article(self, deduplicator, mock_embedding_service):
+        """含一篇空内容文章时，其余文章的去重判定仍正确（A1 回归）。
+
+        旧实现：["A", "B", ""] 被过滤成 2 个向量，pairwise 用 3 个文章
+        下标取 embeddings[2] → IndexError → except 吞成 [] → 整层 no-op。
+        新实现：空内容占位 None 并跳过比较，A/B 正常判重。
+        """
+        articles = [
+            ArticleData(title="AI advances in 2024", url="https://a.com/1"),
+            ArticleData(title="AI advances in 2024", url="https://b.com/1"),
+            ArticleData(title="", url="https://c.com/1"),  # 空内容文章
+        ]
+
+        mock_embedding_service.batch_encode.return_value = np.array([
+            [1.0, 0.0, 0.0],
+            [0.99, 0.01, 0.0],
+        ])
+
+        duplicates = await deduplicator.find_duplicates(articles)
+
+        assert len(duplicates) == 1
+        assert duplicates[0][0].url == "https://a.com/1"
+        assert duplicates[0][1].url == "https://b.com/1"
+
+    @pytest.mark.asyncio
     async def test_batch_encode_all_empty(self, deduplicator, mock_embedding_service):
-        """Test batch encoding with all empty content returns empty array."""
+        """Test batch encoding with all empty content returns all-None placeholders."""
         result = await deduplicator.batch_encode(["", "  "])
 
-        assert len(result) == 0
+        assert len(result) == 2
+        assert all(entry is None for entry in result)
+        # 不应给 API 发空请求
+        mock_embedding_service.batch_encode.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_batch_encode_no_service(self, deduplicator_no_service):
@@ -264,27 +317,27 @@ class TestBatchEncode:
 
     @pytest.mark.asyncio
     async def test_batch_encode_error_fallback(self, deduplicator, mock_embedding_service):
-        """A failed embedding call yields an empty result, not zero vectors.
+        """A failed embedding call yields all-None placeholders, not zero vectors.
 
         Zero vectors made every cosine similarity 0.0, so the vector layer
         silently degraded into a no-op while still claiming to have run.
-        An empty array makes every caller treat the layer as unavailable.
+        None placeholders make every caller treat the layer as unavailable.
         """
         mock_embedding_service.batch_encode.side_effect = Exception("API error")
 
         result = await deduplicator.batch_encode(["text1", "text2"])
 
-        assert result.shape == (0,)
-        assert len(result) == 0
+        assert len(result) == 2
+        assert all(entry is None for entry in result)
 
     @pytest.mark.asyncio
     async def test_batch_encode_list_to_array(self, deduplicator, mock_embedding_service):
-        """Test batch encoding converts list result to numpy array."""
+        """Test batch encoding converts list result rows to numpy arrays."""
         mock_embedding_service.batch_encode.return_value = [[1.0, 0.0], [0.0, 1.0]]
 
         result = await deduplicator.batch_encode(["text1", "text2"])
 
-        assert isinstance(result, np.ndarray)
+        assert all(isinstance(entry, np.ndarray) for entry in result)
 
 
 class TestFindDuplicates:
@@ -901,7 +954,7 @@ class TestEdgeCases:
     async def test_batch_encode_single_batch_path(
         self, deduplicator, mock_embedding_service
     ):
-        """Test batch_encode returns embeddings directly for single batch (line 202)."""
+        """Test batch_encode returns aligned rows for a single batch."""
         mock_embedding_service.batch_encode.return_value = np.array([
             [1.0, 0.0, 0.0],
             [0.0, 1.0, 0.0],
@@ -909,28 +962,29 @@ class TestEdgeCases:
 
         result = await deduplicator.batch_encode(["text1", "text2"])
 
-        # Single batch path: returns all_embeddings[0] directly
-        assert isinstance(result, np.ndarray)
-        assert result.shape == (2, 3)
+        assert isinstance(result, list)
+        assert len(result) == 2
+        assert np.allclose(result[0], [1.0, 0.0, 0.0])
 
     @pytest.mark.asyncio
     async def test_batch_encode_multiple_batches_vstack(
         self, deduplicator, mock_embedding_service
     ):
-        """Test batch_encode vstacks results from multiple batches (line 200)."""
+        """Test batch_encode splits into chunks and aligns rows by request index."""
         texts = [f"text{i}" for i in range(250)]
 
-        # Each call returns 100 rows of 384-dim vectors
+        # Each call returns 100 rows of 384-dim vectors regardless of the
+        # requested chunk size; the new implementation only consumes rows
+        # that can be aligned to requested slots.
         mock_embedding_service.batch_encode.return_value = np.random.rand(100, 384)
 
         with patch.object(deduplicator, "MAX_BATCH_SIZE", 100):
             result = await deduplicator.batch_encode(texts)
 
-        # 3 batches x 100 rows = 300 rows total... but only 250 inputs.
-        # The mock returns 100 each time regardless, so vstack yields 300.
         assert mock_embedding_service.batch_encode.call_count == 3
-        assert result.shape[0] == 300
-        assert result.shape[1] == 384
+        # 250 个输入槽位全部回填（mock 每批返回 100 行，够填每个批次）
+        assert len(result) == 250
+        assert all(entry is not None for entry in result)
 
     @pytest.mark.asyncio
     async def test_find_duplicate_groups_isolated_articles(

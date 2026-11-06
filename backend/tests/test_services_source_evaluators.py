@@ -1112,8 +1112,9 @@ class TestOriginalityEvaluator:
             status="active",
         )
 
+        # A13: 查询改为只取 (extra_metadata, url) 两列，返回 Row 元组
         mock_result = Mock()
-        mock_result.scalars.return_value.all.return_value = []
+        mock_result.all.return_value = []
 
         with patch.object(evaluator.session, "execute", return_value=mock_result):
             ratio = await evaluator.check_canonical_ratio(source)
@@ -1131,14 +1132,14 @@ class TestOriginalityEvaluator:
             status="active",
         )
 
-        # Mock articles with self-referencing canonical URLs
-        mock_articles = [
-            Mock(url="https://original.com/article1", extra_metadata={"canonical_url": "https://original.com/article1"}),
-            Mock(url="https://original.com/article2", extra_metadata={"canonical_url": "https://original.com/article2"}),
+        # A13: 行为 (extra_metadata, url) 元组
+        mock_rows = [
+            ({"canonical_url": "https://original.com/article1"}, "https://original.com/article1"),
+            ({"canonical_url": "https://original.com/article2"}, "https://original.com/article2"),
         ]
 
         mock_result = Mock()
-        mock_result.scalars.return_value.all.return_value = mock_articles
+        mock_result.all.return_value = mock_rows
 
         with patch.object(evaluator.session, "execute", return_value=mock_result):
             ratio = await evaluator.check_canonical_ratio(source)
@@ -1156,21 +1157,24 @@ class TestOriginalityEvaluator:
             status="active",
         )
 
-        # Mock articles with external canonical URLs
-        mock_articles = [
-            Mock(url="https://republisher.com/article1", extra_metadata={"canonical_url": "https://original.com/article1"}),
-            Mock(url="https://republisher.com/article2", extra_metadata={"canonical_url": "https://original.com/article2"}),
+        # Mock rows with external canonical URLs (A13: (extra_metadata, url) 元组)
+        mock_rows = [
+            ({"canonical_url": "https://original.com/article1"}, "https://republisher.com/article1"),
+            ({"canonical_url": "https://original.com/article2"}, "https://republisher.com/article2"),
         ]
 
         mock_result = Mock()
-        mock_result.scalars.return_value.all.return_value = mock_articles
+        mock_result.all.return_value = mock_rows
 
         with patch.object(evaluator.session, "execute", return_value=mock_result):
             ratio = await evaluator.check_canonical_ratio(source)
             assert ratio == 0.0  # No self-referencing canonicals
 
     async def test_calculate_text_overlap_no_overlap(self, db_session) -> None:
-        """Test text overlap calculation with no duplicates."""
+        """Test text overlap calculation with no duplicates.
+
+        A13: 样本 excerpt 均短于 50 字符 → 无候选查询直接返回 0。
+        """
         evaluator = OriginalityEvaluator(db_session)
 
         source = Source(
@@ -1181,20 +1185,16 @@ class TestOriginalityEvaluator:
             status="active",
         )
 
-        # Mock unique articles
-        mock_articles = [
-            Mock(excerpt="This is a completely unique article about tech.", content="Unique content here."),
-            Mock(excerpt="Another unique piece with different topics.", content="More unique stuff."),
+        # A13: 行为 (id, excerpt) 元组；excerpt < 50 字符 → 不可比对
+        mock_rows = [
+            (1, "This is a completely unique article about tech."),
+            (2, "Another unique piece with different topics."),
         ]
 
         mock_result = Mock()
-        mock_result.scalars.return_value.all.return_value = mock_articles
+        mock_result.all.return_value = mock_rows
 
-        # For the inner similar_count query, return 0
-        mock_similar_result = Mock()
-        mock_similar_result.scalar.return_value = 0
-
-        with patch.object(evaluator.session, "execute", side_effect=[mock_result, mock_similar_result, mock_similar_result]):
+        with patch.object(evaluator.session, "execute", return_value=mock_result):
             overlap = await evaluator.calculate_text_overlap(source)
             assert overlap == 0.0
 
@@ -1398,13 +1398,14 @@ class TestOriginalityEvaluator:
         )
 
         # Articles with no canonical_url in metadata -> treated as original
-        mock_articles = [
-            Mock(url="https://nocanon.com/a1", extra_metadata={}),
-            Mock(url="https://nocanon.com/a2", extra_metadata=None),
+        # (A13: (extra_metadata, url) 元组行)
+        mock_rows = [
+            ({}, "https://nocanon.com/a1"),
+            (None, "https://nocanon.com/a2"),
         ]
 
         mock_result = Mock()
-        mock_result.scalars.return_value.all.return_value = mock_articles
+        mock_result.all.return_value = mock_rows
 
         with patch.object(evaluator.session, "execute", return_value=mock_result):
             ratio = await evaluator.check_canonical_ratio(source)
@@ -1424,7 +1425,7 @@ class TestOriginalityEvaluator:
         )
 
         mock_result = Mock()
-        mock_result.scalars.return_value.all.return_value = []
+        mock_result.all.return_value = []
 
         with patch.object(evaluator.session, "execute", return_value=mock_result):
             overlap = await evaluator.calculate_text_overlap(source)
@@ -1443,20 +1444,24 @@ class TestOriginalityEvaluator:
         )
 
         # Excerpts below 50-char threshold -> checked_count stays 0
-        mock_articles = [
-            Mock(excerpt="short"),
-            Mock(excerpt="tiny"),
+        # (A13: (id, excerpt) 元组行)
+        mock_rows = [
+            (1, "short"),
+            (2, "tiny"),
         ]
 
         mock_result = Mock()
-        mock_result.scalars.return_value.all.return_value = mock_articles
+        mock_result.all.return_value = mock_rows
 
         with patch.object(evaluator.session, "execute", return_value=mock_result):
             overlap = await evaluator.calculate_text_overlap(source)
             assert overlap == 0.0
 
     async def test_calculate_text_overlap_with_duplicates(self, db_session) -> None:
-        """Test text overlap detects duplicate content in other sources."""
+        """Test text overlap detects duplicate content in other sources.
+
+        A13: 重叠检测改为单条 OR-LIKE 候选查询 + Python 侧计数。
+        """
         evaluator = OriginalityEvaluator(db_session)
 
         source = Source(
@@ -1471,22 +1476,60 @@ class TestOriginalityEvaluator:
             "This is a sufficiently long excerpt that exceeds the fifty character "
             "threshold required for the similarity check to proceed."
         )
-        mock_articles = [Mock(excerpt=long_excerpt)]
-
+        # 本源样本行 (id, excerpt)
         mock_articles_result = Mock()
-        mock_articles_result.scalars.return_value.all.return_value = mock_articles
+        mock_articles_result.all.return_value = [(1, long_excerpt)]
 
-        # For each article, one similar_count query runs and returns > 0
-        mock_similar_result = Mock()
-        mock_similar_result.scalar.return_value = 3
+        # 候选查询一次返回命中的外部文章行
+        mock_candidates_result = Mock()
+        mock_candidates_result.all.return_value = [(999, long_excerpt)]
 
         with patch.object(
             evaluator.session,
             "execute",
-            side_effect=[mock_articles_result, mock_similar_result],
+            side_effect=[mock_articles_result, mock_candidates_result],
         ):
             overlap = await evaluator.calculate_text_overlap(source)
             assert overlap == 1.0  # 1 overlapping article / 1 checked
+
+    async def test_calculate_text_overlap_single_candidate_query(self, db_session) -> None:
+        """A13 回归：多条样本只发**一条**候选查询（替代 50 次独立 LIKE）。
+
+        旧实现每条样本一次 count-LIKE 全表扫描 —— 50 条样本 = 50 次
+        全表扫描。新实现 OR(50 contains) 一次取回候选，Python 侧计数。
+        """
+        evaluator = OriginalityEvaluator(db_session)
+
+        source = Source(
+            id=1,
+            name="Multi Sample",
+            url="https://multi.com",
+            source_type="blog",
+            status="active",
+        )
+
+        sample_a = "A" * 80
+        sample_b = "B" * 80
+
+        # 本源两条样本
+        mock_articles_result = Mock()
+        mock_articles_result.all.return_value = [(1, sample_a), (2, sample_b)]
+
+        # 候选查询：外部文章命中样本 A
+        mock_candidates_result = Mock()
+        mock_candidates_result.all.return_value = [(999, sample_a)]
+
+        with patch.object(
+            evaluator.session,
+            "execute",
+            side_effect=[mock_articles_result, mock_candidates_result],
+        ) as mock_execute:
+            overlap = await evaluator.calculate_text_overlap(source)
+
+        # 两条样本也只有一次候选查询
+        assert mock_execute.await_count == 2  # 样本查询 + 候选查询
+        # 只有样本 A 命中 → 1/2
+        assert overlap == pytest.approx(0.5)
 
     async def test_detect_aggregate_keywords_no_articles(self, db_session) -> None:
         """Test aggregate keyword detection with no articles."""

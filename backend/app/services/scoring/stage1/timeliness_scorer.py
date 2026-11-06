@@ -6,11 +6,25 @@ Different decay rates for different content types (news vs reports).
 """
 
 import math
-from datetime import datetime
+from datetime import UTC, datetime
 
 from app.utils.logger import get_logger
+from app.utils.timeutils import utcnow_naive
 
 logger = get_logger(__name__)
+
+
+def _to_naive_utc(dt: datetime) -> datetime:
+    """把任意 datetime 归一成 naive UTC（本模块内部统一比较口径）。
+
+    A12: aware 输入必须**先 astimezone(UTC) 再抹 tzinfo** —— 直接
+    ``replace(tzinfo=None)`` 会把本地时区（东八区 +08:00）的墙上时间
+    当成 UTC，文章年龄凭空偏 8 小时。naive 输入按项目约定视为 UTC
+    原样返回（DB 的 published_at 列存 naive UTC）。
+    """
+    if dt.tzinfo is not None:
+        return dt.astimezone(UTC).replace(tzinfo=None)
+    return dt
 
 
 class TimelinessScorer:
@@ -73,11 +87,19 @@ class TimelinessScorer:
             logger.warning("No published_at date, returning default timeliness")
             return 0.5
 
-        # 使用参考时间或当前时间
-        ref_time = reference_time or datetime.now()
+        # 使用参考时间或当前时间；A12: 默认参考时间用 naive UTC
+        # （之前是本地 naive datetime.now()，非 UTC 机器上所有文章年龄
+        # 系统性偏移），并把 published_at / reference_time 统一归一成
+        # naive UTC，aware 与 naive 混算会直接 TypeError。
+        ref_time = (
+            _to_naive_utc(reference_time)
+            if reference_time is not None
+            else utcnow_naive()
+        )
+        published = _to_naive_utc(published_at)
 
         # 计算文章年龄(天)
-        age = ref_time - published_at
+        age = ref_time - published
         age_days = max(0, age.total_seconds() / 86400)  # 转换为天数
 
         # 获取对应类型的半衰期
@@ -106,6 +128,8 @@ class TimelinessScorer:
         published_at = article.get("published_at")
         if isinstance(published_at, str):
             try:
+                # ISO 'Z' 结尾会解析出 aware datetime；
+                # calculate_timeliness 内部会统一归一成 naive UTC
                 published_at = datetime.fromisoformat(published_at.replace('Z', '+00:00'))
             except ValueError:
                 logger.warning(f"Invalid published_at format: {published_at}")
@@ -225,7 +249,8 @@ class TimelinessScorer:
         if published_at is None:
             return 0.0
 
-        age_days = (datetime.now() - published_at).total_seconds() / 86400
+        # A12: 与 calculate_timeliness 同口径 —— naive UTC 比较
+        age_days = (utcnow_naive() - _to_naive_utc(published_at)).total_seconds() / 86400
         half_life = self._half_lives.get(article_type, self.NEWS_HALF_LIFE)
 
         return age_days / half_life if half_life > 0 else 0.0

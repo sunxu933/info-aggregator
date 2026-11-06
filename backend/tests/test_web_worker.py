@@ -191,6 +191,7 @@ class TestWebWorkerFetch:
 
     @pytest.mark.asyncio
     async def test_fetch_handles_exception(self) -> None:
+        """A5: fetch 异常返回 None（区别于"成功但 0 篇"的 []）。"""
         worker = WebWorker(article_parser=MagicMock())
 
         with patch.object(
@@ -202,7 +203,7 @@ class TestWebWorkerFetch:
             source = _make_source()
             articles = await worker.fetch(source)
 
-        assert articles == []
+        assert articles is None
 
 
 # ---------------------------------------------------------------------------
@@ -1187,7 +1188,11 @@ class TestFetchPagePlaywright:
 
     @pytest.mark.asyncio
     async def test_fetch_page_handles_playwright_error(self) -> None:
-        """Test fetch_page returns None on Playwright error."""
+        """Test fetch_page returns None on Playwright error.
+
+        A6 回归：异常路径 page 也必须被关闭（close 已移入 finally），
+        否则反爬站高频报错时 Playwright page 泄漏、浏览器进程持续膨胀。
+        """
         worker = WebWorker(article_parser=MagicMock())
 
         mock_page = AsyncMock()
@@ -1202,6 +1207,8 @@ class TestFetchPagePlaywright:
         result = await worker.fetch_page("https://www.example.com/timeout-page")
 
         assert result is None
+        # 异常路径也必须调用 close()
+        mock_page.close.assert_called_once()
 
 
 class TestProcessArticleLinkPlaywright:
@@ -2001,3 +2008,48 @@ class TestExtractLinksFromHtmlPhase3A:
         """
         links = worker._extract_links_from_html(html, "https://www.example.com")
         assert len(links) == 1
+
+
+# ---------------------------------------------------------------------------
+# A14: robots_checker._cache 淘汰
+# ---------------------------------------------------------------------------
+
+
+class TestRobotsCheckerCacheBounded:
+    """A14: robots_checker._cache 无淘汰 → 过期顺带清理 + 超限删最旧。"""
+
+    def test_evict_removes_expired_entries(self) -> None:
+        from app.services.content_fetcher.parsers.robots_checker import (
+            ROBOTS_TXT_CACHE_TTL,
+            RobotsChecker,
+        )
+
+        checker = RobotsChecker()
+        now = 100000.0
+        # 一条过期、一条新鲜
+        checker._cache["stale.com"] = (MagicMock(), now - ROBOTS_TXT_CACHE_TTL - 1)
+        checker._cache["fresh.com"] = (MagicMock(), now - 1)
+
+        checker._evict_cache(now)
+
+        assert "stale.com" not in checker._cache
+        assert "fresh.com" in checker._cache
+
+    def test_evict_drops_oldest_when_over_capacity(self) -> None:
+        from app.services.content_fetcher.parsers.robots_checker import (
+            ROBOTS_TXT_CACHE_MAX_ENTRIES,
+            RobotsChecker,
+        )
+
+        checker = RobotsChecker()
+        now = 100000.0
+        for i in range(ROBOTS_TXT_CACHE_MAX_ENTRIES + 5):
+            checker._cache[f"domain{i}.com"] = (MagicMock(), now - 1)
+
+        checker._evict_cache(now)
+
+        assert len(checker._cache) == ROBOTS_TXT_CACHE_MAX_ENTRIES
+        # dict 保持插入序：最旧的 domain0..4 被淘汰
+        assert "domain0.com" not in checker._cache
+        assert "domain4.com" not in checker._cache
+        assert "domain5.com" in checker._cache

@@ -287,7 +287,9 @@ class QualityValidator:
             factors["subscriber_tier"] = self._get_subscriber_tier(subscriber_count)
 
         # Check directory authority
-        directory = metadata.get("directory", "").lower()
+        # A7: 键存在但值为 None 时 .get(k, "") 返回 None，.lower() 会炸；
+        # 统一用 `(get(k) or "")` 兜底。
+        directory = (metadata.get("directory") or "").lower()
         if directory in ("feedly", "podcastindex"):
             score += 0.1
             reasons.append("reputable_directory")
@@ -327,20 +329,22 @@ class QualityValidator:
             reasons.append("has_author")
 
         # Check for categories (indicates curation)
-        categories = metadata.get("categories", [])
+        # A7: 键存在但值为 None 时 .get(k, 默认值) 返回 None 而非默认值，
+        # len(None)/.lower() 会炸；统一用 `(get(k) or 默认值)` 兜底。
+        categories = metadata.get("categories") or []
         if categories and len(categories) > 0:
             score += 0.1
             reasons.append("has_categories")
             factors["category_count"] = len(categories)
 
         # Check for description (indicates effort)
-        description = metadata.get("description", "")
+        description = metadata.get("description") or ""
         if len(description) > 100:
             score += 0.1
             reasons.append("detailed_description")
 
         # Check for generator (custom vs generic)
-        generator = metadata.get("generator", "")
+        generator = metadata.get("generator") or ""
         if generator and "wordpress" not in generator.lower():
             score += 0.05
             reasons.append("custom_generator")
@@ -369,7 +373,8 @@ class QualityValidator:
         reasons: list[str] = []
 
         # Check update frequency
-        update_freq = metadata.get("update_frequency", "").lower()
+        # A7: 同上 —— 键存在但值为 None 时不能拿 None 调 .lower()。
+        update_freq = (metadata.get("update_frequency") or "").lower()
         if "daily" in update_freq or "hourly" in update_freq:
             score += 0.2
             reasons.append("high_frequency")
@@ -384,7 +389,7 @@ class QualityValidator:
             reasons.append("high_velocity")
 
         # Check for language (English has broader reach)
-        language = metadata.get("language", "").lower()
+        language = (metadata.get("language") or "").lower()
         if language.startswith("en"):
             score += 0.05
             reasons.append("english_content")

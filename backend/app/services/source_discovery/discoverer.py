@@ -710,9 +710,11 @@ class SourceDiscoverer:
         # Build delete query
         conditions = [
             SourceDiscovery.created_at < cutoff,
-            SourceDiscovery.is_promoted.is_not(True),
         ]
 
+        # A8: 只有 keep_promoted=True 才排除已晋升的候选。之前
+        # is_promoted.is_not(True) 被无条件加入，keep_promoted=False
+        # （连已晋升的一起清）的语义永远无法实现。
         if keep_promoted:
             conditions.append(SourceDiscovery.is_promoted.is_not(True))
 

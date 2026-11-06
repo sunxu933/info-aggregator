@@ -62,6 +62,9 @@ class RSSWorker:
     MAX_CONTENT_LENGTH: int = 10 * 1024 * 1024  # 10MB
     MAX_RETRIES: int = 3
     RETRY_DELAY: float = 1.0
+    # A14: _last_fetch_times 只增不减会随源数量无界增长（每源 2 键：
+    # etag/modified），给个容量上限，超限删最旧（dict 保持插入序）
+    MAX_TRACKED_FEED_KEYS: int = 2000
 
     # Feedparser customization
     feedparser.USER_AGENT = DEFAULT_USER_AGENT
@@ -114,7 +117,7 @@ class RSSWorker:
             self._client = None
         self._last_fetch_times.clear()
 
-    async def fetch(self, source: Source) -> list[ArticleData]:
+    async def fetch(self, source: Source) -> list[ArticleData] | None:
         """
         Compatibility entry point matching WebWorker.fetch / APIWorker.fetch.
 
@@ -125,8 +128,9 @@ class RSSWorker:
             source: Source with RSS URL configured
 
         Returns:
-            Extracted articles; empty list on configuration / fetch /
-            processing error (errors are logged at WARNING level).
+            Extracted articles; fetch/processing 失败时返回 None（区别于
+            "成功但 0 篇"的空列表，调用方据此记 FAILED 而非 PARTIAL，
+            错误详情已按 WARNING 记入日志）。
         """
         # SSRF guard: reject feeds that resolve to non-public addresses.
         if source.rss_url:
@@ -135,11 +139,12 @@ class RSSWorker:
         articles, update, error = await self.process_feed(source)
 
         if error is not None:
+            # A5: 抓取失败返回 None（而非 []），别把失败污染成"正常空抓"。
             self._logger.warning(
                 f"RSS fetch error for source {source.id} ({source.rss_url}): "
                 f"[{error.error_type}] {error.message}"
             )
-            return []
+            return None
 
         if update is not None:
             self._logger.debug(
@@ -492,12 +497,15 @@ class RSSWorker:
             articles = self.extract_articles(parsed, source, since=since)
 
             # Cache update info for next request
+            # (A14: 经 _remember_fetch_info 写入，容量有界)
             if parsed.get("etag"):
-                self._last_fetch_times[f"{source.rss_url}:etag"] = parsed["etag"]
+                self._remember_fetch_info(
+                    f"{source.rss_url}:etag", parsed["etag"]
+                )
             if parsed.get("last_modified"):
-                self._last_fetch_times[f"{source.rss_url}:modified"] = parsed[
-                    "last_modified"
-                ]
+                self._remember_fetch_info(
+                    f"{source.rss_url}:modified", parsed["last_modified"]
+                )
 
             # Create update info
             update = FeedUpdate(
@@ -522,6 +530,20 @@ class RSSWorker:
             return [], None, error
 
     # Helper methods
+
+    def _remember_fetch_info(self, key: str, value) -> None:
+        """把 ETag/Last-Modified 写入 _last_fetch_times（容量有界）。
+
+        A14: 这个 dict 之前只增不减，长跑进程随源数量无界增长。
+        超限删最旧（dict 保持插入序），保证内存有上界。
+        """
+        if (
+            key not in self._last_fetch_times
+            and len(self._last_fetch_times) >= self.MAX_TRACKED_FEED_KEYS
+        ):
+            oldest = next(iter(self._last_fetch_times))
+            self._last_fetch_times.pop(oldest, None)
+        self._last_fetch_times[key] = value
 
     def _extract_feed_title(self, feed_info: dict) -> str:
         """Extract feed title."""

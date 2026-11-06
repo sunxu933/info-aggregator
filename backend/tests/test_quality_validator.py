@@ -111,6 +111,31 @@ class TestAssessFromMetadata:
         assert 0.0 <= score.impact_score <= 1.0
         assert 0.0 <= score.confidence <= 1.0
 
+    def test_none_metadata_values_do_not_crash(self) -> None:
+        """A7 回归：键存在但值为 None 时不能拿 None 调字符串方法。
+
+        旧实现 ``metadata.get(k, "")`` 在键**存在**但值为 None 时返回
+        None —— len(None) / .lower() 直接 AttributeError。字符串类元数据
+        统一按 ``(get(k) or "")`` 兜底。
+        """
+        validator = QualityValidator()
+        metadata = {
+            "description": None,
+            "generator": None,
+            "update_frequency": None,
+            "language": None,
+            "directory": None,
+            "categories": None,
+        }
+
+        # 修复前这里会抛 AttributeError；修复后应返回有效评分
+        score = validator.assess_from_metadata(metadata)
+
+        assert isinstance(score, QualityScore)
+        assert 0.0 <= score.overall_score <= 1.0
+        assert 0.0 <= score.originality_score <= 1.0
+        assert 0.0 <= score.impact_score <= 1.0
+
     def test_with_trusted_tld_url(self) -> None:
         """Test assessment with trusted TLD (.edu)."""
         validator = QualityValidator()
