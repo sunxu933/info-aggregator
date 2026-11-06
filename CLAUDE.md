@@ -1114,7 +1114,7 @@ error_message(见 2026-11-04 那条)、评分降级留下 error_message ——
 | 项 | 状态 |
 |---|---|
 | Redis | ✅ Windows 原生 **Memurai 4.1.8** 服务(`D:\Memurai`),`127.0.0.1:6379`(**旧的 6380 是失效的 netsh portproxy,已删除**) |
-| PostgreSQL | ✅ Windows 原生 16,`localhost:5433`,Alembic head **`f1a2b3c4d5e6`**(2026-11-06 更正) |
+| PostgreSQL | ✅ Windows 原生 16,`localhost:5433`,Alembic head **`a1b2c3d4e5f7`**(2026-11-06 热点窗口索引迁移) |
 | Backend / Celery / Frontend | ✅ 一键启动后全部在线,PID 写入 `logs/*.pid` |
 | 测试 | **3741 用例全绿**(5m31s),`ruff check app/ tests/` 全绿,`tsc --noEmit` 全绿,契约断言 13 条全过 |
 | 常驻内存 | 4 个真实进程 Private 合计 **3.07GB → 1.62GB(空闲)/2.12GB(稳态)**(重依赖懒加载后;稳态更高是因为 fetch worker 真的在用 sklearn/trafilatura) |
