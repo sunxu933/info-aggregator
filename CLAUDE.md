@@ -219,7 +219,7 @@ npm run test:e2e
 # 后端(在 info-aggregator/backend/ 下)
 black app/ tests/
 ruff check app/ tests/
-mypy app/           # strict 配置;当前仍有约 371 个历史遗留报错
+mypy app/           # strict 配置;2026-11-06 已全清 (358->0, 144 文件 0 error)
 
 # 前端(在 info-aggregator/frontend/ 下)
 npm run lint        # 没有 format 脚本
@@ -1711,7 +1711,10 @@ Bing 主路径 0.8-0.9s/查询、8-10 条/查询;强制熔断 Bing 后搜狗回�
 - `run_search` 的 commit 在整个域的搜索结束后一次性发生:中途被杀 = 该域整轮搜索白跑(域 20 首跑就因后台任务被外部取消丢了全部候选)。分域 commit 粒度仍是遗留问题。
 - 结尾的 `asyncpg AsyncEngine.dispose ... attached to a different loop` traceback 是脚本退出时的连接清理噪音,无害(每域日志都有,可忽略)。
 
-- `mypy app/` 仍有约 370 个历史报错(strict 配置),多为缺返回类型注解。
+- ~~`mypy app/` 仍有约 370 个历史报错~~ **2026-11-06 已全清**(358->0);
+  顺手修复类型审查暴露的 4 处真 bug(monitor_tasks suppress TypeError /
+  fetch_tasks apparent_encoding AttributeError / gather 漏 CancelledError ×3 /
+  keyword_suggester 报错文案 NameError)。
 - ~~**相关性算法里硬编码了 8 组 PropTech 语义词**,但对**所有领域**生效~~ **已修(S5, 2026-10-28)**:
   语义分组搬进 `domains.semantic_config`(JSONB,迁移 `e3f4a5b6c7d8`),结构为
   `{"tech_groups": {...}, "news_groups": {...}, "off_topic_groups": {...}}`;
