@@ -241,7 +241,10 @@ async def _get_freshness(conn: asyncpg.Connection) -> dict[str, datetime | int |
           -- 抓取尝试都会更新它（``record_crawl_result`` 里无条件设置）。
           (SELECT max(last_fetch_at) FROM sources)                AS last_fetch,
           (SELECT max(updated_at)   FROM articles WHERE "p2_raw_score" IS NOT NULL) AS last_score,
-          (SELECT count(*)          FROM articles WHERE created_at::date = (now() AT TIME ZONE 'UTC')::date) AS today_count,
+          -- 今日文章数: created_at 是 timestamptz, 直接 ::date 会按**会话时区**
+          -- 取日历日, 而右侧按 UTC 取日 —— 会话时区非 UTC 时"今日"边界错位
+          -- 最长 24h。两侧统一先 AT TIME ZONE 'UTC' 再取日期。
+          (SELECT count(*)          FROM articles WHERE (created_at AT TIME ZONE 'UTC')::date = (now() AT TIME ZONE 'UTC')::date) AS today_count,
           (SELECT count(*)          FROM articles)                     AS total
         """
     )

@@ -27,6 +27,9 @@ from sqlalchemy import (
     String,
     Text,
 )
+from sqlalchemy import (
+    text as sa_text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, BigIntegerIDMixin, TimestampMixin
@@ -382,6 +385,13 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
         Index("ix_articles_source_published", "source_id", "published_at"),
         Index("ix_articles_score_date", "score_date"),
         Index("ix_articles_domain_score_date", "domain_id", "score_date"),
+        # 列表端点普遍过滤 is_top20; 部分索引只覆盖极小的 TRUE 子集
+        # (postgresql_where 在其他方言如 SQLite 的 create_all 中被安全忽略)
+        Index(
+            "ix_articles_top20",
+            "is_top20",
+            postgresql_where=sa_text("is_top20 IS TRUE"),
+        ),
     )
 
     def __repr__(self) -> str:

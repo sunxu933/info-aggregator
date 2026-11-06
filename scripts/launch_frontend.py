@@ -50,6 +50,24 @@ if not dist_dir:
 env["NEXT_DIST_DIR"] = dist_dir
 BUILD_MARKER = FRONTEND_DIR / dist_dir / "BUILD_ID"
 
+# 产物新陈检查 (诊断 C1): launcher 只看 BUILD_ID 存在就优先服务 .next-prod,
+# 哪怕它是几个月前的旧构建 —— 源码已改而产物未重建时, 静默服务陈旧前端。
+# 这里只告警不拦截 (重建是显式动作, 拦截会让 watchdog 在构建期间反复拉起)。
+if dist_dir == ".next-prod" and BUILD_MARKER.exists():
+    build_mtime = BUILD_MARKER.stat().st_mtime
+    newest_src = build_mtime
+    for sub in ("app", "components", "lib"):
+        d = FRONTEND_DIR / sub
+        if d.exists():
+            newest_src = max(newest_src, max((f.stat().st_mtime for f in d.rglob("*") if f.is_file()), default=newest_src))
+    if newest_src > build_mtime + 60:  # 60s 容忍构建期间源码不再变动
+        age_min = (newest_src - build_mtime) / 60
+        print(
+            f"WARNING: .next-prod build is older than newest frontend source "
+            f"by ~{age_min:.0f} min -- run `NEXT_DIST_DIR=.next-prod npm run build` "
+            f"or the served UI silently lags the code."
+        )
+
 mode = os.environ.get("FRONTEND_MODE", "production").strip().lower()
 if mode == "production" and not BUILD_MARKER.exists():
     print(

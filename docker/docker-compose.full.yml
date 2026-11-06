@@ -44,7 +44,7 @@ services:
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
       SCORING_PROVIDER: ${SCORING_PROVIDER:-deepseek}
       SCORING_API_KEY: ${SCORING_API_KEY}
-      SECRET_KEY: ${SECRET_KEY:-info-aggregator-dev-secret-key-change-in-production}
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set - JWT signed with a public default key can be forged for any user incl. admin}
     ports:
       - "8000:8000"
     depends_on:
@@ -55,16 +55,45 @@ services:
     volumes:
       - ../backend:/app
 
-  celery_worker:
+  # 队列路由对齐 Windows 原生拓扑 (scripts/launch_worker.py): beat 把
+  # fetch/discovery/scoring 任务路由到专属队列 (celery_app.py task_routes),
+  # 单一默认 worker 只消费 celery 队列会让调度的采集/发现任务永远无人消费
+  # —— 栈"看起来健康"但零产出 (诊断 O9)。
+  celery_worker_fetch:
     build:
       context: ../backend
       dockerfile: Dockerfile
-    command: celery -A app.tasks.celery_app worker --loglevel=info
+    command: celery -A app.tasks.celery_app:celery_app worker --loglevel=info --queues=fetch,scoring,celery,default --hostname=fetch@%h --concurrency=4
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/info_aggregator
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
+      CELERY_WORKER: "1"
+      APP_ENV: development
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-jina}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
+      SCORING_PROVIDER: ${SCORING_PROVIDER:-deepseek}
+      SCORING_API_KEY: ${SCORING_API_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ../backend:/app
+
+  celery_worker_discovery:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    command: celery -A app.tasks.celery_app:celery_app worker --loglevel=info --queues=discovery --hostname=discovery@%h --concurrency=2
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/info_aggregator
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      CELERY_WORKER: "1"
       APP_ENV: development
       EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-jina}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}

@@ -135,6 +135,8 @@ class ScoringFeedback(Base, IntegerIDMixin, TimestampMixin):
         Index("ix_scoring_feedback_article_id", "article_id"),
         Index("ix_scoring_feedback_user_id", "user_id"),
         Index("ix_scoring_feedback_phase", "phase"),
+        # quality/analytics 的 7 天窗口过滤
+        Index("ix_scoring_feedback_created_at", "created_at"),
         # One feedback row per user per article; repeated submissions update
         # the existing row instead of stacking duplicates.
         UniqueConstraint(

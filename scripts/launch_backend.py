@@ -57,9 +57,22 @@ with launch_lock() as locked:
         raise SystemExit(0)
 
     with open(LOG_FILE, "ab") as logf:
+        # 绑定地址可配: 本机实测环境建议 API_HOST=127.0.0.1(不暴露局域网),
+        # 需要局域网访问(手机/其他机器)时再显式设 0.0.0.0 —— 与登录页测试
+        # 账密叠加时, 0.0.0.0 等于把管理员入口挂在局域网上 (诊断 P1-A2)。
+        # .env 是后端应用自己加载的, launcher 的 OS 环境里没有 —— 这里直接
+        # 读 backend/.env 里的 API_HOST, OS 环境变量优先。
+        api_host = env.get("API_HOST", "").strip()
+        if not api_host:
+            dot_env = BACKEND_DIR / ".env"
+            if dot_env.exists():
+                for line in dot_env.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if line.strip().startswith("API_HOST="):
+                        api_host = line.split("=", 1)[1].strip().strip('"').strip("'")
+                        break
         proc = subprocess.Popen(
             [PYTHON_EXE, "-m", "uvicorn", "app.main:app",
-             "--host", "0.0.0.0", "--port", "8000"],
+             "--host", api_host or "0.0.0.0", "--port", "8000"],
             cwd=str(BACKEND_DIR), env=env,
             stdout=logf, stderr=logf, stdin=subprocess.DEVNULL,
             creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,

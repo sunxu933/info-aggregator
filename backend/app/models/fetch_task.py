@@ -133,6 +133,8 @@ class FetchTask(Base, IntegerIDMixin, TimestampMixin):
         Index("ix_fetch_tasks_status_priority", "status", "priority"),
         Index("ix_fetch_tasks_scheduled_at", "scheduled_at"),
         Index("ix_fetch_tasks_source_status", "source_id", "status"),
+        # admin 仪表盘/监控的 1h/24h 窗口与卡死任务扫描全部按 created_at 过滤
+        Index("ix_fetch_tasks_created_at", "created_at"),
     )
 
     def __repr__(self) -> str:

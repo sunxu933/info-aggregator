@@ -226,6 +226,8 @@ class Source(Base, IntegerIDMixin, TimestampMixin):
         Index("ix_sources_quality_score", "quality_score"),
         Index("ix_sources_is_active_status", "is_active", "status"),
         Index("ix_sources_url", "url"),
+        # 调度器冷却过滤与陈旧源扫描按 last_fetch_at 过滤/排序
+        Index("ix_sources_last_fetch_at", "last_fetch_at"),
     )
 
     def __repr__(self) -> str:

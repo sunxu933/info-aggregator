@@ -37,7 +37,8 @@ echo ============================================================
 goto :eof
 
 :check_port
-netstat -ano | findstr ":%~1" | findstr "LISTENING" >nul
+REM /C + trailing space: ":3000" would also match a listener on :30001
+netstat -ano | findstr /C:":%~1 " | findstr "LISTENING" >nul
 if %errorlevel%==0 (
     echo [OK]   %~2
 ) else (
