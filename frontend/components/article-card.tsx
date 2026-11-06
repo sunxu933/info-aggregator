@@ -20,6 +20,8 @@ interface ArticleCardProps {
      * 这时展示成"收录于…"而不是冒充发布时间。
      */
     published_at_estimated?: boolean
+    /** 平台收录时间 — 与发布时间差值大说明是补收的旧文 */
+    fetched_at?: string
     /** 原文标题（有中文译文时同时给出，方便对照） */
     title_original?: string
     /** true 表示标题/摘要是中文译文 */
@@ -52,17 +54,55 @@ function formatTime(value?: string): string | null {
   return formatDistanceToNow(d, { addSuffix: true, locale: zhCN })
 }
 
+/** 绝对时间（hover 提示用），如 "2026/11/03 14:22"。 */
+function formatAbsolute(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return (
+    `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())}` +
+    ` ${p(d.getHours())}:${p(d.getMinutes())}`
+  )
+}
+
+/**
+ * 新鲜度档位（按发布时间；源站没给日期时按收录时间）：
+ * ≤24h 绿 / ≤3 天 蓝 / ≤7 天 黄 / 更久 灰 —— 一眼扫出"这条还新不新鲜"。
+ */
+function freshnessClasses(d: Date): string {
+  const ageH = (Date.now() - d.getTime()) / 3600000
+  if (!Number.isFinite(ageH)) return ''
+  if (ageH <= 24) {
+    return 'bg-green-100 text-green-800 dark:bg-green-950/60 dark:text-green-300'
+  }
+  if (ageH <= 72) {
+    return 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+  }
+  if (ageH <= 168) {
+    return 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+  }
+  return 'bg-muted text-muted-foreground'
+}
+
 export function ArticleCard({ article, showRank = false, actions }: ArticleCardProps) {
   const score = article.final_score ?? article.final_rank_score
   const summary = article.content_summary || article.excerpt
-  const time = formatTime(article.published_at)
-  // 源站没给发布日期时，后端回退成"收录时间"并打 estimated 标记 ——
-  // 这时必须说清楚是收录时间，否则一篇 2024 年的旧文会显示成"今天"。
-  const timeLabel = article.published_at_estimated
-    ? time
-      ? `收录于 ${time}`
-      : null
-    : time
+
+  // ---- 时间口径 ----
+  // 发布时间（真实）优先；源站没给日期（estimated）时回退收录时间并如实
+  // 标注"收录于"。收录与发布相差 >24h 时额外补一个次级"收录于"徽章，
+  // 提示这是补收的旧文 —— 新鲜度要看发布时间，而不是收录时间。
+  const pubDate = article.published_at ? new Date(article.published_at) : null
+  const pubValid = pubDate !== null && !Number.isNaN(pubDate.getTime())
+  const isEstimated = article.published_at_estimated === true
+  const fetchedDate = article.fetched_at ? new Date(article.fetched_at) : null
+  const fetchedValid =
+    fetchedDate !== null && !Number.isNaN(fetchedDate.getTime())
+  const primary = pubValid && !isEstimated ? pubDate : fetchedValid ? fetchedDate : null
+  const rel = (d: Date) => formatDistanceToNow(d, { addSuffix: true, locale: zhCN })
+  const collectedLate =
+    pubValid &&
+    !isEstimated &&
+    fetchedValid &&
+    fetchedDate!.getTime() - pubDate!.getTime() > 24 * 3600 * 1000
 
   return (
     <Card className="hover:shadow-md transition-shadow">
@@ -104,16 +144,39 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
                 </span>
               )}
 
-              {timeLabel && (
+              {primary && (
                 <span
-                  className="text-muted-foreground"
+                  className={cn(
+                    'inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium',
+                    freshnessClasses(primary),
+                  )}
                   title={
-                    article.published_at_estimated
-                      ? '源站未标注发布日期，此处为平台收录时间'
-                      : undefined
+                    pubValid && !isEstimated
+                      ? [
+                          `发布: ${formatAbsolute(primary)}`,
+                          fetchedValid ? `收录: ${formatAbsolute(fetchedDate!)}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join('\n')
+                      : [
+                          '源站未标注发布日期，此为平台收录时间',
+                          fetchedValid ? `收录: ${formatAbsolute(fetchedDate!)}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join('\n')
                   }
                 >
-                  {timeLabel}
+                  {pubValid && !isEstimated ? '发布 ' : '收录于 '}
+                  {rel(primary)}
+                </span>
+              )}
+
+              {collectedLate && fetchedDate && (
+                <span
+                  className="text-muted-foreground"
+                  title={`收录: ${formatAbsolute(fetchedDate)}`}
+                >
+                  收录于 {formatTime(article.fetched_at)}
                 </span>
               )}
 

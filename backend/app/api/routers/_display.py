@@ -38,14 +38,23 @@ def display_published_at(article: Any) -> tuple[str | None, bool]:
 
 
 def time_fields(article: Any) -> dict[str, Any]:
-    """给列表接口用的 dict 片段：``{"published_at": ..., "published_at_estimated": ...}``。
+    """给列表接口用的 dict 片段：发布/收录时间三件套。
+
+    ``published_at``/``published_at_estimated`` 语义见 :func:`display_published_at`；
+    ``fetched_at`` 单独给出，前端用它展示"收录于"徽章并计算与发布时间的差值
+    （差值大说明是补收的旧文，新鲜度要看发布时间而不是收录时间）。
 
     列表推导式里解包两个返回值很别扭，用这个直接展开即可::
 
-        {**_time_fields(article), "id": article.id, ...}
+        {**time_fields(article), "id": article.id, ...}
     """
     ts, estimated = display_published_at(article)
-    return {"published_at": ts, "published_at_estimated": estimated}
+    fetched = getattr(article, "fetched_at", None)
+    return {
+        "published_at": ts,
+        "published_at_estimated": estimated,
+        "fetched_at": fetched.isoformat() if fetched is not None else None,
+    }
 
 
 def display_title(article: Any) -> str:
