@@ -6,6 +6,7 @@ and edge cases like expired tokens and invalid inputs.
 """
 
 from datetime import timedelta
+from typing import TYPE_CHECKING
 
 import pytest
 from jose import jwt
@@ -17,6 +18,9 @@ from app.core.security import (
     verify_password,
     verify_token,
 )
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 
 @pytest.mark.unit
@@ -210,3 +214,52 @@ class TestVerifyPassword:
         hashed = get_password_hash("CaseSensitive")
         assert verify_password("casesensitive", hashed) is False
         assert verify_password("CaseSensitive", hashed) is True
+
+
+@pytest.mark.unit
+class TestAdminApiKeyHeaderOnly:
+    """共享 API key 只接受 X-API-Key 请求头，查询串分支已删除。
+
+    URL 里的共享密钥会进访问日志/代理日志/浏览器历史，所以
+    ``api_key=...`` 查询参数必须被拒绝，密钥只能走请求头。
+    """
+
+    @staticmethod
+    def _probe_app() -> "FastAPI":
+        from fastapi import Depends, FastAPI
+
+        from app.core.auth import require_admin
+
+        probe_app = FastAPI()
+
+        @probe_app.get("/probe")
+        async def probe(_admin: str = Depends(require_admin)) -> dict:
+            return {"ok": True}
+
+        return probe_app
+
+    @pytest.mark.asyncio
+    async def test_header_api_key_is_accepted(self) -> None:
+        """X-API-Key 请求头仍然可用（服务间调用不受影响）。"""
+        from httpx import ASGITransport, AsyncClient
+
+        async with AsyncClient(
+            transport=ASGITransport(app=self._probe_app()), base_url="http://test"
+        ) as ac:
+            resp = await ac.get(
+                "/probe", headers={"X-API-Key": settings.api_key}
+            )
+        assert resp.status_code == 200, resp.text
+
+    @pytest.mark.asyncio
+    async def test_query_param_api_key_is_rejected(self) -> None:
+        """``?api_key=...`` 不再被接受——查询串会泄露进各类日志。"""
+        from httpx import ASGITransport, AsyncClient
+
+        async with AsyncClient(
+            transport=ASGITransport(app=self._probe_app()), base_url="http://test"
+        ) as ac:
+            resp = await ac.get("/probe", params={"api_key": settings.api_key})
+        assert resp.status_code == 401, resp.text
+        # 错误提示里也不应再引导调用方使用查询串
+        assert "query" not in resp.json()["detail"].lower()

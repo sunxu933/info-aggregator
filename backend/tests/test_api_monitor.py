@@ -196,6 +196,51 @@ async def test_ack_unknown_alert_404(client: AsyncClient, db_session: AsyncSessi
     assert resp.status_code in (401, 403, 404)
 
 
+@pytest.mark.asyncio
+async def test_internal_endpoints_require_admin(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """普通注册用户访问 /monitor/metrics|history|alerts|ack 必须 403。
+
+    权限收紧回归：快照 metrics 与告警是平台全局的内部运维数据，不是租户
+    私有数据，任何注册用户都不得读取。conftest 的 client 默认注入的是
+    admin 用户，这里临时把 get_current_user 覆盖成普通用户验证 403。
+    """
+    from app.core.auth import get_current_user
+    from app.main import app as fastapi_app
+    from app.models.user import User
+
+    plain = User(
+        username="plain-monitor-user",
+        email="plain-monitor@example.com",
+        password_hash="x",  # auth is bypassed; never used
+        role="user",
+    )
+    db_session.add(plain)
+    await db_session.flush()
+
+    async def _override_current_user() -> User:
+        return plain
+
+    previous = fastapi_app.dependency_overrides.get(get_current_user)
+    fastapi_app.dependency_overrides[get_current_user] = _override_current_user
+    try:
+        for path in (
+            "/api/v1/monitor/metrics",
+            "/api/v1/monitor/history",
+            "/api/v1/monitor/alerts",
+        ):
+            resp = await client.get(path)
+            assert resp.status_code == 403, f"{path} -> {resp.status_code}"
+        resp = await client.post("/api/v1/monitor/alerts/1/ack")
+        assert resp.status_code == 403
+    finally:
+        if previous is not None:
+            fastapi_app.dependency_overrides[get_current_user] = previous
+        else:
+            fastapi_app.dependency_overrides.pop(get_current_user, None)
+
+
 # ---------------------------------------------------------------------------
 # Store layer: snapshot persistence + alert de-dup
 # ---------------------------------------------------------------------------

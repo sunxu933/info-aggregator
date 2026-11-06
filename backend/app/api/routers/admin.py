@@ -8,11 +8,12 @@ Provides administrative endpoints:
 - Configuration management
 """
 
+import logging
 from datetime import UTC
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import require_api_key
@@ -26,6 +27,8 @@ from app.tasks.discovery_tasks import discover_sources_task
 from app.tasks.fetch_tasks import batch_fetch_task, fetch_source_task
 from app.tasks.scoring_tasks import generate_top20_task, score_stage1_task
 from app.utils.timeutils import utcnow_naive
+
+logger = logging.getLogger(__name__)
 
 # Aliases matching the names used in this router's endpoint bodies
 discover_sources_for_domain = discover_sources_task
@@ -155,50 +158,48 @@ async def get_domains_stats(
     )
     domains = result.scalars().all()
 
+    # 全局分组聚合代替循环内逐域查询（原来每域 4 条 SQL，域多时 N+1 放大）。
+    # 两条 group-by 查询各自按 domain_id 聚合一次，Python 侧拼装回域清单。
+    source_counts = {
+        row.domain_id: row.source_count
+        for row in (
+            await db.execute(
+                select(
+                    Source.domain_id.label("domain_id"),
+                    func.count(Source.id).label("source_count"),
+                ).group_by(Source.domain_id)
+            )
+        ).all()
+    }
+    article_stats = {
+        row.domain_id: row
+        for row in (
+            await db.execute(
+                select(
+                    Article.domain_id.label("domain_id"),
+                    func.count(Article.id).label("article_count"),
+                    # SUM(CASE WHEN is_top20 THEN 1 ELSE 0 END) 等价于按域数 Top20。
+                    func.sum(case((Article.is_top20, 1), else_=0)).label("top20_count"),
+                    # AVG 天然忽略 NULL，与原 WHERE final_rank_score IS NOT NULL 等价。
+                    func.avg(Article.final_rank_score).label("avg_quality"),
+                ).group_by(Article.domain_id)
+            )
+        ).all()
+    }
+
     domain_stats = []
     for domain in domains:
-        # Source count
-        source_result = await db.execute(
-            select(func.count(Source.id))
-            .where(Source.domain_id == domain.id)
-        )
-        source_count = source_result.scalar() or 0
-
-        # Article count
-        article_result = await db.execute(
-            select(func.count(Article.id))
-            .where(Article.domain_id == domain.id)
-        )
-        article_count = article_result.scalar() or 0
-
-        # Top20 count
-        top20_result = await db.execute(
-            select(func.count(Article.id))
-            .where(
-                Article.domain_id == domain.id,
-                Article.is_top20
-            )
-        )
-        top20_count = top20_result.scalar() or 0
-
-        # Average quality
-        avg_quality_result = await db.execute(
-            select(func.avg(Article.final_rank_score))
-            .where(
-                Article.domain_id == domain.id,
-                Article.final_rank_score.is_not(None)
-            )
-        )
-        avg_quality = avg_quality_result.scalar() or 0.0
+        stats = article_stats.get(domain.id)
+        avg_quality = stats.avg_quality if stats is not None else None
 
         domain_stats.append({
             "domain_id": domain.id,
             "name": domain.name,
             "is_active": domain.is_active(),
-            "sources": source_count,
-            "articles": article_count,
-            "top20_articles": top20_count,
-            "average_quality": round(float(avg_quality), 3),
+            "sources": source_counts.get(domain.id, 0),
+            "articles": stats.article_count if stats is not None else 0,
+            "top20_articles": int(stats.top20_count or 0) if stats is not None else 0,
+            "average_quality": round(float(avg_quality), 3) if avg_quality is not None else 0.0,
             "created_at": domain.created_at.isoformat() if domain.created_at else None,
         })
 
@@ -227,46 +228,56 @@ async def get_system_health(
     health_status = "healthy"
     issues = []
 
-    # Check database connectivity
+    # 所有依赖 DB 的查询放进同一个 try：连接真挂掉时任何一条都会失败，
+    # 统一接住并返回降级响应，而不是让端点 500。
     try:
+        # Check database connectivity
         await db.execute(select(func.count()).select_from(Domain))
-    except Exception as e:
-        health_status = "critical"
-        issues.append(f"Database connectivity issue: {str(e)}")
 
-    # Check for active domains
-    active_domains_result = await db.execute(
-        select(func.count(Domain.id))
-        .where(Domain.status == "active")
-    )
-    active_domains = active_domains_result.scalar() or 0
+        # Check for active domains
+        active_domains_result = await db.execute(
+            select(func.count(Domain.id))
+            .where(Domain.status == "active")
+        )
+        active_domains = active_domains_result.scalar() or 0
+
+        # Check for stuck tasks
+        stuck_tasks_result = await db.execute(
+            select(func.count(FetchTask.id))
+            .where(FetchTask.status == "running")
+        )
+        running_tasks = stuck_tasks_result.scalar() or 0
+
+        # Check for failed tasks
+        from datetime import datetime, timedelta
+
+        recent_failed_result = await db.execute(
+            select(func.count(FetchTask.id))
+            .where(
+                FetchTask.status == "failed",
+                FetchTask.created_at >= datetime.now(UTC) - timedelta(hours=1)
+            )
+        )
+        recent_failed = recent_failed_result.scalar() or 0
+    except Exception:
+        # 异常细节（可能带连接串/驱动内部信息）只进日志；响应只给状态标记，
+        # 计数保持 int 类型（DB 不可用时无法度量，置 0）。
+        logger.exception("Admin health check: database is unreachable")
+        return {
+            "status": "critical",
+            "issues": ["Database connectivity issue"],
+            "active_domains": 0,
+            "running_tasks": 0,
+            "recent_failures": 0,
+        }
 
     if active_domains == 0:
         health_status = "warning"
         issues.append("No active domains configured")
 
-    # Check for stuck tasks
-    stuck_tasks_result = await db.execute(
-        select(func.count(FetchTask.id))
-        .where(FetchTask.status == "running")
-    )
-    running_tasks = stuck_tasks_result.scalar() or 0
-
     if running_tasks > 50:
         health_status = "warning"
         issues.append(f"High number of running tasks: {running_tasks}")
-
-    # Check for failed tasks
-    from datetime import datetime, timedelta
-
-    recent_failed_result = await db.execute(
-        select(func.count(FetchTask.id))
-        .where(
-            FetchTask.status == "failed",
-            FetchTask.created_at >= datetime.now(UTC) - timedelta(hours=1)
-        )
-    )
-    recent_failed = recent_failed_result.scalar() or 0
 
     if recent_failed > 10:
         health_status = "warning"

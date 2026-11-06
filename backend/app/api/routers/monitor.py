@@ -1,8 +1,9 @@
 """Monitoring API router.
 
 Read-only endpoints that expose platform health snapshots and alerts for the
-monitoring dashboard. Write operations (acknowledge/resolve alerts) require
-authentication.
+monitoring dashboard. Snapshots/alerts are platform-global internal
+operational data, so every endpoint except the public ``/status`` summary
+requires an administrator.
 """
 from datetime import UTC, datetime, timedelta
 
@@ -16,6 +17,23 @@ from app.models.monitoring import MonitoringAlert, MonitoringSnapshot
 from app.models.user import User
 
 router = APIRouter(prefix="/monitor", tags=["monitor"])
+
+
+async def require_admin_user(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """要求管理员身份。
+
+    /metrics、/history、/alerts 暴露的是平台内部运维指标与告警（队列深度、
+    LLM 延迟等，平台全局而非租户私有），任何注册用户都不得读取；ack 同理。
+    与 ack 原有的内联 role 检查同一方案：get_current_user + role 校验 403。
+    """
+    if current_user.role != "admin":
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="Administrator role required.",
+        )
+    return current_user
 
 
 @router.get("/status")
@@ -57,9 +75,12 @@ async def get_monitor_status(session: AsyncSession = Depends(get_db)):
 @router.get("/metrics")
 async def get_monitor_metrics(
     session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin_user),
 ):
-    """Return the latest snapshot including the full internal metrics blob."""
+    """Return the latest snapshot including the full internal metrics blob.
+
+    Requires an administrator -- the metrics blob is internal operational data.
+    """
     snap = await session.scalar(
         select(MonitoringSnapshot).order_by(desc(MonitoringSnapshot.checked_at)).limit(1)
     )
@@ -81,9 +102,12 @@ async def get_monitor_history(
     metric: str | None = Query(None, description="Filter to a single metric key"),
     hours: int = Query(24, ge=1, le=168, description="Lookback window in hours"),
     session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin_user),
 ):
-    """Return historical snapshots for trend charts (default last 24h)."""
+    """Return historical snapshots for trend charts (default last 24h).
+
+    Requires an administrator (internal operational data).
+    """
     cutoff = datetime.now(UTC) - timedelta(hours=hours)
     rows = await session.scalars(
         select(MonitoringSnapshot)
@@ -109,9 +133,12 @@ async def get_alerts(
     status_filter: str | None = Query(None, alias="status", description="active|acknowledged|resolved"),
     limit: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin_user),
 ):
-    """Return alert records, optionally filtered by status."""
+    """Return alert records, optionally filtered by status.
+
+    Requires an administrator (alerts are platform-global internal data).
+    """
     q = select(MonitoringAlert).order_by(desc(MonitoringAlert.last_seen_at)).limit(limit)
     if status_filter:
         q = q.where(MonitoringAlert.status == status_filter)
@@ -123,18 +150,13 @@ async def get_alerts(
 async def acknowledge_alert(
     alert_id: int,
     session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin_user),
 ):
     """Acknowledge (silence) an active alert. Requires an administrator.
 
     Monitoring alerts are platform-global (they are not owned by a tenant),
     so any logged-in user must not be able to silence them.
     """
-    if current_user.role != "admin":
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            detail="Administrator role required to acknowledge alerts.",
-        )
     alert = await session.get(MonitoringAlert, alert_id)
     if alert is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Alert not found")

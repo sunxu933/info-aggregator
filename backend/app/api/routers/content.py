@@ -46,6 +46,20 @@ router = APIRouter(
 )
 
 
+def _escape_like(value: str) -> str:
+    """转义 ILIKE/LIKE 通配符（``\\``、``%``、``_``）。
+
+    用户输入直接拼 ``%{q}%`` 时，``%``/``_`` 会被当成通配符（``%`` 匹配
+    任意串、``_`` 匹配单字符），搜索语义失真；配合 ``ilike(..., escape="\\")``
+    使用。
+    """
+    return (
+        value.replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+
+
 @router.get("/items")
 async def list_items(
     domain_id: int | None = Query(None, description="Filter by domain ID"),
@@ -404,12 +418,12 @@ async def search_content(
         )
         .where(
             or_(
-                Article.title.ilike(f"%{q}%"),
-                Article.excerpt.ilike(f"%{q}%"),
-                Article.content.ilike(f"%{q}%"),
+                Article.title.ilike(f"%{_escape_like(q)}%", escape="\\"),
+                Article.excerpt.ilike(f"%{_escape_like(q)}%", escape="\\"),
+                Article.content.ilike(f"%{_escape_like(q)}%", escape="\\"),
                 # 中文译文也要能搜到 —— 内容流显示的是译文
-                Article.title_zh.ilike(f"%{q}%"),
-                Article.excerpt_zh.ilike(f"%{q}%"),
+                Article.title_zh.ilike(f"%{_escape_like(q)}%", escape="\\"),
+                Article.excerpt_zh.ilike(f"%{_escape_like(q)}%", escape="\\"),
             ),
             Article.is_duplicate.is_not(True),
             Article.hidden_by_feedback.is_not(True),
@@ -526,28 +540,30 @@ async def get_content_stats(
     )
     language_dist = dict(lang_result.all())
 
-    # Daily publication trend (last 7 days)
-    from datetime import timedelta
-
-    daily_stats = []
-    for i in range(7):
-        day_start = utcnow_naive() - timedelta(days=i+1)
-        day_end = utcnow_naive() - timedelta(days=i)
-
-        day_result = await db.execute(
-            select(func.count())
-            .select_from(Article)
-            .where(
-                and_(
-                    *base_conditions,
-                    Article.published_at >= day_start,
-                    Article.published_at < day_end
-                )
+    # Daily publication trend (last 7 days).
+    # published_at 是 naive UTC 列：func.date(published_at) 直接按 UTC 日历日
+    # 分组，一条查询代替原来逐日窗口的 7 条串行 count，语义不变。
+    trend_rows = (
+        await db.execute(
+            select(
+                func.date(Article.published_at).label("day"),
+                func.count().label("cnt"),
             )
+            .select_from(Article)
+            .where(and_(*base_conditions))
+            .group_by(func.date(Article.published_at))
         )
+    ).all()
+    day_counts = {str(day): cnt for day, cnt in trend_rows}
+
+    now = utcnow_naive()
+    daily_stats = []
+    # 与原实现一致的升序：从 7 天前到 1 天前（今天不算，缺日补 0）。
+    for i in range(7, 0, -1):
+        day_label = (now - timedelta(days=i)).strftime("%Y-%m-%d")
         daily_stats.append({
-            "date": day_start.strftime("%Y-%m-%d"),
-            "count": day_result.scalar() or 0
+            "date": day_label,
+            "count": day_counts.get(day_label, 0),
         })
 
     return {
@@ -558,5 +574,5 @@ async def get_content_stats(
         "average_score": round(float(avg_score), 3),
         "top20_count": top20_count,
         "language_distribution": language_dist,
-        "daily_publication_trend": list(reversed(daily_stats)),
+        "daily_publication_trend": daily_stats,
     }

@@ -192,6 +192,37 @@ class TestCreateDomain:
         )
         assert response.status_code == 422
 
+    async def test_create_name_race_integrity_error_returns_409(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """并发创建同名域踩唯一约束: commit 抛 IntegrityError → 409 而非 500。
+
+        预检查询与插入之间存在竞态窗口，domains.name 唯一约束兜底；竞态
+        分支的 409 文案必须与预检分支一致。
+        """
+        from sqlalchemy.exc import IntegrityError
+
+        original_commit = db_session.commit
+
+        async def conflicting_commit() -> None:
+            raise IntegrityError(
+                "INSERT INTO domains ...",
+                {},
+                Exception("UNIQUE constraint failed: domains.name"),
+            )
+
+        db_session.commit = conflicting_commit  # type: ignore[method-assign]
+        try:
+            response = await client.post(
+                "/api/v1/domains/",
+                json={"name": "RaceDomain", "description": "race"},
+            )
+        finally:
+            db_session.commit = original_commit  # type: ignore[method-assign]
+
+        assert response.status_code == 409
+        assert "already exists" in response.json()["detail"]
+
 
 # ---------------------------------------------------------------------------
 # GET /domains/{domain_id}
@@ -300,6 +331,39 @@ class TestUpdateDomain:
             json={"name": "SameName", "description": "Updated desc"},
         )
         assert response.status_code == 200
+
+    async def test_update_name_race_integrity_error_returns_409(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """并发改名踩唯一约束: commit 抛 IntegrityError → 409 而非 500。
+
+        预检已排除"与自身同名"，该分支覆盖与其他域撞名的竞态窗口。
+        """
+        from sqlalchemy.exc import IntegrityError
+
+        domain = _seed_domain(db_session, "RaceOriginal")
+        db_session.add(domain)
+        await db_session.commit()
+
+        original_commit = db_session.commit
+
+        async def conflicting_commit() -> None:
+            raise IntegrityError(
+                "UPDATE domains SET name ...",
+                {},
+                Exception("UNIQUE constraint failed: domains.name"),
+            )
+
+        db_session.commit = conflicting_commit  # type: ignore[method-assign]
+        try:
+            response = await client.put(
+                f"/api/v1/domains/{domain.id}", json={"name": "RaceRenamed"}
+            )
+        finally:
+            db_session.commit = original_commit  # type: ignore[method-assign]
+
+        assert response.status_code == 409
+        assert "already exists" in response.json()["detail"]
 
 
 # ---------------------------------------------------------------------------

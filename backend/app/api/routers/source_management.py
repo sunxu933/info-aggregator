@@ -190,6 +190,22 @@ async def health_check(
     health_reports = []
     now = utcnow_naive()
 
+    # 一条 group by 聚合取回全部源的近 30 天文章数，代替循环内每源一条 count。
+    recent_cutoff = now - timedelta(days=30)
+    recent_counts = {
+        row.source_id: row.cnt
+        for row in (
+            await db.execute(
+                select(
+                    Article.source_id.label("source_id"),
+                    func.count(Article.id).label("cnt"),
+                )
+                .where(Article.published_at >= recent_cutoff)
+                .group_by(Article.source_id)
+            )
+        ).all()
+    }
+
     for source in sources:
         # Determine health status
         health_status = "healthy"
@@ -212,15 +228,8 @@ async def health_check(
             health_status = "never_fetched"
             issues.append("Never been fetched")
 
-        # Get recent article count
-        recent_result = await db.execute(
-            select(func.count(Article.id))
-            .where(
-                Article.source_id == source.id,
-                Article.published_at >= utcnow_naive() - timedelta(days=30)
-            )
-        )
-        recent_articles = recent_result.scalar() or 0
+        # 近 30 天文章数：取自上方的一次性聚合结果
+        recent_articles = recent_counts.get(source.id, 0)
 
         health_reports.append({
             "source_id": source.id,
@@ -391,20 +400,30 @@ async def cleanup_inactive_sources(
     )
     sources = result.scalars().all()
 
+    # 一条 group by 聚合取回各源在阈值窗口内的文章数，代替循环内逐源 count。
+    recent_counts = {
+        row.source_id: row.cnt
+        for row in (
+            await db.execute(
+                select(
+                    Article.source_id.label("source_id"),
+                    func.count(Article.id).label("cnt"),
+                )
+                .where(Article.published_at >= threshold_date)
+                .group_by(Article.source_id)
+            )
+        ).all()
+    }
+
     sources_to_cleanup = []
+    cleanup_candidates: list[Source] = []
     for source in sources:
         # Check if source has any articles in recent period
-        recent_result = await db.execute(
-            select(func.count(Article.id))
-            .where(
-                Article.source_id == source.id,
-                Article.published_at >= threshold_date
-            )
-        )
-        recent_count = recent_result.scalar() or 0
+        recent_count = recent_counts.get(source.id, 0)
 
         # Only cleanup if no recent articles and many consecutive failures
         if recent_count == 0 and (source.consecutive_failures or 0) >= 10:
+            cleanup_candidates.append(source)
             sources_to_cleanup.append({
                 "id": source.id,
                 "name": source.name,
@@ -414,19 +433,11 @@ async def cleanup_inactive_sources(
             })
 
     if not dry_run:
-        # Actually deactivate the sources
-        source_ids = [s["id"] for s in sources_to_cleanup]
-        await db.execute(
-            select(Source).where(Source.id.in_(source_ids))
-        )
-        for source_id in source_ids:
-            source_result = await db.execute(
-                select(Source).where(Source.id == source_id)
-            )
-            source = source_result.scalar_one_or_none()
-            if source:
-                source.is_active = False
-                source.status = "inactive_cleanup"
+        # 直接用第一次 select 取回的 ORM 对象停用（同一 session 内受管）。
+        # 原实现先执行一条结果被丢弃的 IN 查询、再逐 id 重查同一批源，纯浪费。
+        for source in cleanup_candidates:
+            source.is_active = False
+            source.status = "inactive_cleanup"
 
         await db.commit()
 

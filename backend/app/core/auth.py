@@ -33,19 +33,18 @@ def _unauthorized(detail: str) -> HTTPException:
 
 async def verify_api_key(request: Request) -> str:
     """
-    Verify the shared API key from request header or query parameter.
+    Verify the shared API key from the ``X-API-Key`` request header.
 
-    Requires an ``X-API-Key`` header (or ``api_key`` query parameter) matching
-    ``settings.api_key``. There is deliberately **no** development-mode bypass:
-    a bypass here leaves every admin endpoint open on any machine that happens
-    to run with ``APP_ENV=development``.
+    Query-string support was removed deliberately: a shared secret in the URL
+    leaks into access logs, proxy logs and browser history. There is
+    deliberately **no** development-mode bypass either: a bypass here leaves
+    every admin endpoint open on any machine that happens to run with
+    ``APP_ENV=development``.
     """
-    api_key = request.headers.get("X-API-Key") or request.query_params.get("api_key")
+    api_key = request.headers.get("X-API-Key")
 
     if not api_key:
-        raise _unauthorized(
-            "API key required. Pass via X-API-Key header or api_key query param."
-        )
+        raise _unauthorized("API key required. Pass via the X-API-Key header.")
 
     if not secrets.compare_digest(api_key, settings.api_key):
         raise _unauthorized("Invalid API key.")
@@ -65,7 +64,8 @@ async def require_admin(
     * a JWT belonging to a user whose role is ``admin`` — this is what the web
       console uses, so the shared API key never has to be shipped in the
       browser bundle; or
-    * the shared API key (``X-API-Key`` header / ``api_key`` query param),
+    * the shared API key (``X-API-Key`` request header only — the query-string
+      branch was removed because URLs leak into access/proxy logs),
       for service-to-service calls.
 
     The admin JWT is checked first so a stale or wrong key header cannot
@@ -84,7 +84,7 @@ async def require_admin(
                     detail="Administrator role required.",
                 )
 
-    api_key = request.headers.get("X-API-Key") or request.query_params.get("api_key")
+    api_key = request.headers.get("X-API-Key")
     if api_key:
         if not secrets.compare_digest(api_key, settings.api_key):
             raise _unauthorized("Invalid API key.")

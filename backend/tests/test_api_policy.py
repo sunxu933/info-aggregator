@@ -267,6 +267,136 @@ class TestPolicyDocuments:
         assert data["total"] == 1
         assert data["items"][0]["title"] == "我的关于印发管理办法的通知"
 
+    @pytest.mark.asyncio
+    async def test_vocabulary_merges_only_own_domains(
+        self, client: AsyncClient, db_session: AsyncSession, policy_domain: Domain
+    ) -> None:
+        """domain_id=None 时只合并本人域的词表（B2 回归）。
+
+        旧行为合并**所有租户**活跃域的 semantic_config：另一租户在自己域里
+        配的标题排除词表（title_exclude_groups）会静默删掉我的文章。收紧后
+        词表合并只取当前用户的域，别人域里的排除词对本人的文章无效。
+        """
+        from app.models.user import User
+
+        other = User(
+            username="vocab-other-owner",
+            email="vocab-other@example.com",
+            password_hash="x",
+            role="user",
+        )
+        db_session.add(other)
+        await db_session.flush()
+
+        other_domain = Domain(
+            name="别人家的政策域",
+            description="跨租户词表隔离测试",
+            keywords={},
+            status="active",
+            semantic_config={"title_exclude_groups": {"禁词": ["管理办法"]}},
+            user_id=other.id,
+        )
+        db_session.add(other_domain)
+        await db_session.flush()
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        await _seed_policy(
+            db_session,
+            policy_domain,
+            title="关于印发管理办法的通知",
+            url="p12",
+            published_at=now,
+        )
+        await db_session.commit()
+
+        resp = await client.get("/api/v1/policy/documents")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["total"] == 1
+        assert data["items"][0]["title"] == "关于印发管理办法的通知"
+
+    @pytest.mark.asyncio
+    async def test_foreign_domain_id_returns_404(
+        self, client: AsyncClient, db_session: AsyncSession, policy_domain: Domain
+    ) -> None:
+        """domain_id 指到别人的域 → 404（B2 回归，不泄露他人域存在性）。"""
+        from app.models.user import User
+
+        other = User(
+            username="domain-other-owner",
+            email="domain-other@example.com",
+            password_hash="x",
+            role="user",
+        )
+        db_session.add(other)
+        await db_session.flush()
+
+        other_domain = Domain(
+            name="邻居家的房产域",
+            description="别人的域",
+            keywords={},
+            status="active",
+            user_id=other.id,
+        )
+        db_session.add(other_domain)
+        await db_session.flush()
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        await _seed_policy(
+            db_session,
+            policy_domain,
+            title="关于印发管理办法的通知",
+            url="p13",
+            published_at=now,
+        )
+        await db_session.commit()
+
+        resp = await client.get(
+            "/api/v1/policy/documents", params={"domain_id": other_domain.id}
+        )
+        assert resp.status_code == 404
+
+        # 本人自己的域照常可用
+        resp = await client.get(
+            "/api/v1/policy/documents", params={"domain_id": policy_domain.id}
+        )
+        assert resp.status_code == 200
+        assert resp.json()["total"] == 1
+
+    @pytest.mark.asyncio
+    async def test_search_escapes_like_wildcards(
+        self, client: AsyncClient, db_session: AsyncSession, policy_domain: Domain
+    ) -> None:
+        """q 里的 ``%`` 按字面匹配，不被当成通配符（B10 回归）。
+
+        未转义时 ``q="%"`` 拼出 ``%%%``，命中所有候选；转义后只命中标题里
+        真的包含 ``%`` 的那一篇。
+        """
+        now = datetime.now(UTC).replace(tzinfo=None)
+        await _seed_policy(
+            db_session,
+            policy_domain,
+            title="季度增长5%关于印发管理办法的通知",
+            url="w1",
+            published_at=now,
+        )
+        await _seed_policy(
+            db_session,
+            policy_domain,
+            title="普通关于印发条例的通知",
+            url="w2",
+            published_at=now,
+        )
+        await db_session.commit()
+
+        resp = await client.get(
+            "/api/v1/policy/documents", params={"q": "%"}
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["total"] == 1
+        assert data["items"][0]["title"] == "季度增长5%关于印发管理办法的通知"
+
 
 @pytest.mark.unit
 class TestPolicyFacets:

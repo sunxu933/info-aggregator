@@ -42,6 +42,20 @@ from ._display import (
 router = APIRouter(prefix="/articles", tags=["articles"])
 
 
+def _escape_like(value: str) -> str:
+    """转义 ILIKE/LIKE 通配符（``\\``、``%``、``_``）。
+
+    用户输入直接拼 ``%{q}%`` 时，``%``/``_`` 会被当成通配符（``%`` 匹配
+    任意串、``_`` 匹配单字符），搜索语义失真；配合 ``ilike(..., escape="\\")``
+    使用。
+    """
+    return (
+        value.replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+
+
 def _article_to_response_dict(article) -> dict:
     """
     Convert ORM Article to dict including computed source_name field.
@@ -247,8 +261,6 @@ async def get_global_top20(
 
     # Build base conditions
     base_conditions = [
-        # The Top20 set the scoring task produced (not a fresh recomputation).
-        Article.is_top20.is_(True),
         Article.final_rank_score.is_not(None),
         Article.hidden_by_feedback.is_not(True),
         not_deleted_articles(),
@@ -258,11 +270,17 @@ async def get_global_top20(
     if domain_id is not None:
         base_conditions.append(Article.domain_id == domain_id)
 
-    # Get top 20 articles
+    # Get top 20 articles — 条目查询额外要求 is_top20（榜单是打分任务产出的
+    # Top20 集合，不是分数前 20 的重新计算）。
     query = (
         select(Article)
         .options(selectinload(Article.source))
-        .where(and_(*base_conditions))
+        .where(
+            and_(
+                *base_conditions,
+                Article.is_top20.is_(True),
+            )
+        )
         .order_by(func.coalesce(Article.daily_rank, 9999).asc(), desc(Article.final_rank_score))
         .limit(20)
     )
@@ -273,6 +291,9 @@ async def get_global_top20(
 
     # Get total count — must use the same user scope as the item query,
     # otherwise the count discloses another tenant's article volume.
+    # total_articles 口径与单域版 (GET /articles/top20/{domain_id}) 一致：
+    # 统计参与排名的文章总量，**不含** is_top20 条件 —— 否则全局版的 total
+    # 恒等于榜单条目数 (≤20)，与单域版口径矛盾。
     count_result = await session.execute(
         select(func.count())
         .select_from(Article)
@@ -507,7 +528,7 @@ async def search_articles(
         Paginated search results
     """
     # Build search conditions
-    search_pattern = f"%{q}%"
+    search_pattern = f"%{_escape_like(q)}%"
     conditions = [
         Article.is_duplicate.is_not(True),
         Article.hidden_by_feedback.is_not(True),
@@ -519,11 +540,11 @@ async def search_articles(
     # "芯片设计" must find the article whose English title is
     # "How AI Will Change Chip Design".
     search_filter = (
-        Article.title.ilike(search_pattern)
-        | Article.excerpt.ilike(search_pattern)
-        | Article.content.ilike(search_pattern)
-        | Article.title_zh.ilike(search_pattern)
-        | Article.excerpt_zh.ilike(search_pattern)
+        Article.title.ilike(search_pattern, escape="\\")
+        | Article.excerpt.ilike(search_pattern, escape="\\")
+        | Article.content.ilike(search_pattern, escape="\\")
+        | Article.title_zh.ilike(search_pattern, escape="\\")
+        | Article.excerpt_zh.ilike(search_pattern, escape="\\")
     )
     conditions.append(search_filter)
 

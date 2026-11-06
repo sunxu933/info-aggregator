@@ -10,6 +10,7 @@ from datetime import UTC, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import and_, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -148,7 +149,16 @@ async def create_domain(
 
     new_domain = Domain(**domain.model_dump(), user_id=current_user.id)
     session.add(new_domain)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # 并发创建踩 domains.name 唯一约束: 预检查询与插入之间可能有别人
+        # 抢先注册同名域。回滚后返回与预检一致的 409 文案，而不是 500。
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Domain with name '{domain.name}' already exists",
+        ) from exc
     await session.refresh(new_domain)
 
     return DomainResponse.model_validate(new_domain)
@@ -189,12 +199,14 @@ async def suggest_domain_keywords(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         )
-    except RuntimeError as exc:
-        # LLM 上游错误（API Key 缺失、网络异常、响应无法解析等）
-        logger.error("AI 关键词生成失败: %s", exc)
+    except RuntimeError:
+        # LLM 上游错误（API Key 缺失、网络异常、响应无法解析等）。
+        # 完整异常（含堆栈）只进日志 —— 上游错误细节可能带出 API 端点、
+        # SDK 内部路径等信息，不能放进对客户端的响应。
+        logger.exception("AI 关键词生成失败")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"AI 关键词生成失败：{exc}",
+            detail="关键词生成失败，请稍后重试",
         )
 
     return KeywordSuggestionResponse(
@@ -261,7 +273,16 @@ async def update_domain(
     for field, value in update_data.items():
         setattr(db_domain, field, value)
 
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # 并发改名踩唯一约束: 预检已排除"与自身同名"，这里是与其他域撞名
+        # 的竞态分支，回滚后返回与预检一致的 409 文案。
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Domain with name '{domain.name}' already exists",
+        ) from exc
     await session.refresh(db_domain)
 
     return DomainResponse.model_validate(db_domain)

@@ -425,6 +425,44 @@ class TestCreateSource:
         assert response.status_code == 409
         assert "already exists" in response.json()["detail"]
 
+    async def test_create_source_url_race_integrity_error_returns_409(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """并发登记同一 URL 踩唯一约束: commit 抛 IntegrityError → 409 而非 500。
+
+        预检查询与插入之间存在竞态窗口；竞态分支的 409 文案与预检分支一致。
+        """
+        from sqlalchemy.exc import IntegrityError
+
+        domain = Domain(name="URL Race", description="Test domain")
+        db_session.add(domain)
+        await db_session.commit()
+
+        original_commit = db_session.commit
+
+        async def conflicting_commit() -> None:
+            raise IntegrityError(
+                "INSERT INTO sources ...",
+                {},
+                Exception("UNIQUE constraint failed: sources.url"),
+            )
+
+        db_session.commit = conflicting_commit  # type: ignore[method-assign]
+        try:
+            response = await client.post(
+                "/api/v1/sources",
+                json={
+                    "domain_id": domain.id,
+                    "name": "Race Source",
+                    "url": "https://race.example.com",
+                },
+            )
+        finally:
+            db_session.commit = original_commit  # type: ignore[method-assign]
+
+        assert response.status_code == 409
+        assert "already exists" in response.json()["detail"]
+
     async def test_create_source_minimal_fields(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
@@ -604,6 +642,48 @@ class TestUpdateSource:
         update_data = {"url": "https://source1.example.com"}
         response = await client.put(f"/api/v1/sources/{source2.id}", json=update_data)
         assert response.status_code == 409
+
+    async def test_update_source_url_race_integrity_error_returns_409(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """并发改 URL 踩唯一约束: commit 抛 IntegrityError → 409 而非 500。
+
+        预检已排除"与自身相同"，该分支覆盖与其他源撞 URL 的竞态窗口。
+        """
+        from sqlalchemy.exc import IntegrityError
+
+        domain = Domain(name="URL Update Race", description="Test domain")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = Source(
+            domain_id=domain.id,
+            name="Race Update Source",
+            url="https://race-update.example.com",
+        )
+        db_session.add(source)
+        await db_session.commit()
+
+        original_commit = db_session.commit
+
+        async def conflicting_commit() -> None:
+            raise IntegrityError(
+                "UPDATE sources SET url ...",
+                {},
+                Exception("UNIQUE constraint failed: sources.url"),
+            )
+
+        db_session.commit = conflicting_commit  # type: ignore[method-assign]
+        try:
+            response = await client.put(
+                f"/api/v1/sources/{source.id}",
+                json={"url": "https://race-update-new.example.com"},
+            )
+        finally:
+            db_session.commit = original_commit  # type: ignore[method-assign]
+
+        assert response.status_code == 409
+        assert "already exists" in response.json()["detail"]
 
     async def test_update_source_not_found(self, client: AsyncClient) -> None:
         """Test updating non-existent source."""

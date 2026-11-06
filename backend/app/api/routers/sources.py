@@ -10,6 +10,7 @@ from datetime import UTC, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
@@ -159,7 +160,16 @@ async def create_source(
 
     new_source = Source(**source.model_dump(), user_id=current_user.id)
     session.add(new_source)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # 并发创建踩 URL 唯一约束: 预检查询与插入之间可能有别人抢先登记
+        # 同一 URL。回滚后返回与预检一致的 409 文案，而不是 500。
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Source with URL '{source.url}' already exists",
+        ) from exc
     await session.refresh(new_source)
 
     return SourceResponse.model_validate(new_source)
@@ -221,7 +231,16 @@ async def update_source(
     for field, value in update_data.items():
         setattr(db_source, field, value)
 
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # 并发改 URL 踩唯一约束: 预检已排除"与自身相同"，这里是与其他源
+        # 撞 URL 的竞态分支，回滚后返回与预检一致的 409 文案。
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Source with URL '{source.url}' already exists",
+        ) from exc
     await session.refresh(db_source)
 
     return SourceResponse.model_validate(db_source)
