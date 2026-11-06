@@ -80,8 +80,10 @@ async def get_domain_or_404(
 async def list_domains(
     skip: int = Query(0, ge=0, description="Number of items to skip"),
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
+    # alias="status": 前端发的是 ?status=active —— 旧参数名 status_filter
+    # 从未匹配到查询串, 过滤形同虚设 (与当年 date/score_date 漂移同款问题)
     status_filter: str | None = Query(
-        None, description="Filter by status"
+        None, alias="status", description="Filter by status"
     ),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),

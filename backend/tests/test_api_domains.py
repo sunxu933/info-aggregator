@@ -114,7 +114,7 @@ class TestListDomains:
         db_session.add(inactive)
         await db_session.commit()
 
-        response = await client.get("/api/v1/domains/?status_filter=active")
+        response = await client.get("/api/v1/domains/?status=active")
         assert response.status_code == 200
 
         data = response.json()
@@ -863,7 +863,7 @@ class TestListDomainsEmptyStatusFilter:
         db_session.add(domain)
         await db_session.commit()
 
-        response = await client.get("/api/v1/domains/?status_filter=archived")
+        response = await client.get("/api/v1/domains/?status=archived")
         assert response.status_code == 200
 
         data = response.json()
@@ -986,7 +986,7 @@ class TestListDomainsPaginationCalc:
         db_session.add(_seed_domain(db_session, "FilterC", "active"))
         await db_session.commit()
 
-        response = await client.get("/api/v1/domains/?status_filter=active")
+        response = await client.get("/api/v1/domains/?status=active")
         assert response.status_code == 200
         data = response.json()
         assert data["total"] == 2
