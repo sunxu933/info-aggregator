@@ -263,7 +263,25 @@ async def get_global_top20(
     # Set date filter (optional): the scoring day, not the fetch time.
     date_condition: ColumnElement[bool]
     if score_date:
-        date_condition = Article.score_date == score_date
+        # 与生成端对齐: Top20 入选窗口是滚动 7 天(scoring_tasks.
+        # TOP20_ROLLING_WINDOW_DAYS)。这里若严格 ==当天, 榜单会只剩"今天
+        # 首评"的少数文章 —— 生成 20 篇、页面只见 6 篇的口径错位即此。
+        # FastAPI 已把查询串解析为 date 对象; 容错字符串形式
+        if isinstance(score_date, str):
+            try:
+                target_day = date.fromisoformat(score_date)
+            except ValueError:
+                target_day = None
+        else:
+            target_day = score_date
+        if target_day is not None:
+            from app.tasks.scoring_tasks import TOP20_ROLLING_WINDOW_DAYS
+
+            date_condition = Article.score_date >= target_day - timedelta(
+                days=TOP20_ROLLING_WINDOW_DAYS
+            )
+        else:
+            date_condition = Article.score_date == score_date
     else:
         # 空日期条件：运行时仍是字面量 True（cast 恒等），SQLAlchemy 会把
         # True 编译为恒真条件，与原行为一致；cast 仅为让 and_() 的类型通过。
@@ -364,7 +382,25 @@ async def get_top20(
     # Set date filter (optional): the scoring day, not the fetch time.
     date_condition: ColumnElement[bool]
     if score_date:
-        date_condition = Article.score_date == score_date
+        # 与生成端对齐: Top20 入选窗口是滚动 7 天(scoring_tasks.
+        # TOP20_ROLLING_WINDOW_DAYS)。这里若严格 ==当天, 榜单会只剩"今天
+        # 首评"的少数文章 —— 生成 20 篇、页面只见 6 篇的口径错位即此。
+        # FastAPI 已把查询串解析为 date 对象; 容错字符串形式
+        if isinstance(score_date, str):
+            try:
+                target_day = date.fromisoformat(score_date)
+            except ValueError:
+                target_day = None
+        else:
+            target_day = score_date
+        if target_day is not None:
+            from app.tasks.scoring_tasks import TOP20_ROLLING_WINDOW_DAYS
+
+            date_condition = Article.score_date >= target_day - timedelta(
+                days=TOP20_ROLLING_WINDOW_DAYS
+            )
+        else:
+            date_condition = Article.score_date == score_date
     else:
         # No date filter - the current Top20 set of the domain.
         # 运行时仍是字面量 True（cast 恒等），SQLAlchemy 照旧编译为恒真条件。

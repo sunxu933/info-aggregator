@@ -11,7 +11,8 @@ import { useToast } from '@/components/ui/use-toast'
 import apiClient from '@/lib/api'
 
 interface Top20ListProps {
-  domainId: number
+  /** null = 全部领域（走全局 /articles/top20） */
+  domainId: number | null
   date?: string
 }
 
@@ -20,8 +21,7 @@ export function Top20List({ domainId, date }: Top20ListProps) {
   const queryClient = useQueryClient()
   const { data: top20, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['top20', domainId, date],
-    queryFn: () => apiClient.articles.getTop20(domainId, date),
-    enabled: !!domainId
+    queryFn: () => apiClient.articles.getTop20(domainId ?? undefined, date),
   })
 
   if (isLoading) {
@@ -100,7 +100,7 @@ function Top20Item({
 }: {
   article: any
   index: number
-  domainId: number
+  domainId: number | null
   date?: string
   queryClient: QueryClient
   toast: (opts: any) => void

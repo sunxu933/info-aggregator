@@ -33,7 +33,9 @@ function DailyTop20Inner() {
     queryFn: () => apiClient.domains.list({ limit: 50, status: 'active' }),
   })
 
-  const domainId = domainIdParam ? parseInt(domainIdParam) : domains?.items?.[0]?.id ?? null
+  // null = 全部领域。默认即全部 —— 此前无参数时强制回落到第一个域,
+  // 导致「全部领域」按钮点了像没点(URL 变了、列表还是第一域)。
+  const domainId = domainIdParam ? parseInt(domainIdParam) : null
   const currentDomain = domains?.items?.find((d: any) => d.id === domainId)
 
   function navigate(domainIdValue: number | null, dateValue: string) {
@@ -83,7 +85,7 @@ function DailyTop20Inner() {
         </Card>
       )}
 
-      {domainId != null && <Top20List domainId={domainId} date={date} />}
+      <Top20List domainId={domainId} date={date} />
     </div>
   )
 }

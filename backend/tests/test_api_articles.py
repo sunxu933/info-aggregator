@@ -2660,9 +2660,12 @@ class TestGetTop20FullEndpoint:
         assert response.status_code == 200
         data = response.json()
 
-        # Only today's article should appear
-        assert len(data["items"]) == 1
-        assert data["items"][0]["title"] == "Today Article"
+        # 2026-11-06 滚动窗口语义: 榜单入选窗口是 score_date >= 查询日-7 天,
+        # 与生成端 (TOP20_ROLLING_WINDOW_DAYS) 对齐 —— 昨天首评的文章仍在
+        # 今天榜内; 8 天前首评的才出局。
+        assert len(data["items"]) == 2
+        titles = {item["title"] for item in data["items"]}
+        assert titles == {"Today Article", "Yesterday Article"}
 
     @pytest.mark.asyncio
     async def test_top20_null_score_rounds_to_zero(

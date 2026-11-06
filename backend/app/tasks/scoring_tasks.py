@@ -1202,18 +1202,14 @@ def aggregate_scores_task(
                 "domains_processed": 0,
             }
     try:
-        result = asyncio.run(_aggregate_scores_async(domain_id, date))
-        # Auto-trigger Top20 generation after scoring completes so the daily
-        # ranking stays current regardless of when articles were fetched.
-        if result.get("success"):
-            try:
-                top20_result = asyncio.run(_generate_top20_async(domain_id, date))
-                logger.info(
-                    f"Auto-generated Top20 after aggregation for domain {domain_id}: "
-                    f"{top20_result.get('top20_count', 0)} articles"
-                )
-            except Exception as e:
-                logger.warning(f"Top20 auto-generation failed for domain {domain_id}: {e}")
+        # 与 all-domains/fast-track 同配方: 聚合(含 stage1-only + 时效重算)
+        # 与滚动窗口重排一体完成, 保证榜单紧跟抓取进度。
+        result = asyncio.run(_refresh_top20_for_domain(domain_id, date))
+        logger.info(
+            f"Aggregated+ranked domain {domain_id}: "
+            f"{result.get('aggregated', 0)} articles, "
+            f"{result.get('top20_count', 0)} in Top20"
+        )
         return result
     except Exception as e:
         logger.error(f"Error in aggregate_scores_task for domain {domain_id}: {e}", exc_info=True)
@@ -1248,7 +1244,12 @@ async def _aggregate_scores_all_domains(date: str | None) -> dict[str, Any]:
     per_domain = []
     for did, name in domain_meta:
         try:
-            r = await _aggregate_scores_async(did, date)
+            # 统一走 refresh 配方 (与 fast-track 相同): include_stage1_only=True
+            # 让没跑过 LLM 阶段二的文章也参与聚合(p2 兜底 0.5), 否则常规路径
+            # 只认 stage2_completed, 而 LLM 日配额有限 —— 各域 Top20 长期只有
+            # 个位数(实测 2026-11-06: 全库当天 Top20 总共 4 篇); 聚合后立即
+            # 用滚动窗口重排, 而不是等 01:00 的 generate 再清光旗标重选。
+            r = await _refresh_top20_for_domain(did, date)
             per_domain.append({"domain_id": did, "domain_name": name, **r})
         except Exception as e:
             logger.error(
@@ -1824,7 +1825,10 @@ def generate_top20_task(
                 "domains_processed": 0,
             }
     try:
-        return asyncio.run(_generate_top20_async(domain_id, date))
+        # 滚动窗口: score_date 记首次评分日, 严格取当天会让榜单隔天空掉
+        return asyncio.run(
+            _generate_top20_async(domain_id, date, rolling_days=TOP20_ROLLING_WINDOW_DAYS)
+        )
     except Exception as e:
         logger.error(f"Error in generate_top20_task for domain {domain_id}: {e}", exc_info=True)
         return {
@@ -1858,7 +1862,7 @@ async def _generate_top20_all_domains(date: str | None) -> dict[str, Any]:
     per_domain = []
     for did, name in domain_meta:
         try:
-            r = await _generate_top20_async(did, date)
+            r = await _generate_top20_async(did, date, rolling_days=TOP20_ROLLING_WINDOW_DAYS)
             per_domain.append({"domain_id": did, "domain_name": name, **r})
         except Exception as e:
             logger.error(
