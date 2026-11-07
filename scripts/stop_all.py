@@ -63,7 +63,8 @@ def get_listener_pid(port: int) -> str | None:
     result = subprocess.run(
         "netstat -ano", capture_output=True, text=True, shell=True
     )
-    for line in result.stdout.splitlines():
+    # stdout 在被安全策略拦截等异常路径下可能为 None
+    for line in (result.stdout or "").splitlines():
         if "LISTENING" in line and f":{port} " in line:
             m = re.search(r"(\d+)\s*$", line.strip())
             if m:
@@ -75,7 +76,9 @@ def kill_tree(pid: str) -> None:
     r = subprocess.run(
         f"taskkill /F /T /PID {pid}", shell=True, capture_output=True, text=True
     )
-    print(f"    taskkill -> {r.stdout.strip() or r.stderr.strip() or 'ok'}")
+    # text=True 下 stdout/stderr 理论上是 str, 但某些超时/异常路径可能为 None
+    out = (r.stdout or "").strip() or (r.stderr or "").strip() or "ok"
+    print(f"    taskkill -> {out}")
 
 
 # 杀前身份校验的标记: 命令行含任一标记才认定是本项目进程。
