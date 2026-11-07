@@ -150,7 +150,6 @@ export default function Home() {
           <Top20Sidebar domainId={domainId} />
           <TrendingSidebar domainId={domainId} />
           <InterestRecs />
-          <InterestRecs />
         </aside>
       </div>
     </div>
