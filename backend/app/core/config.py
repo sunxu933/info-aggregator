@@ -96,6 +96,13 @@ class Settings(BaseSettings):
             "Enable ONLY for trusted corporate-proxy networks."
         ),
     )
+    # 精确主机白名单: 自建转换服务(如本机 RSSHub/wewe-rss)用。逗号分隔的
+    # 主机名/IP, 命中者跳过私网检查但仍校验 scheme 与封禁清单 —— 比整体
+    # 打开 outbound_allow_private 的暴露面小得多。
+    outbound_allow_hosts: str = Field(
+        default="",
+        description="Comma-separated hosts allowed to be private/loopback",
+    )
 
     # OpenAI
     openai_embedding_model: str = Field(

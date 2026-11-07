@@ -263,3 +263,26 @@ class TestAdminApiKeyHeaderOnly:
         assert resp.status_code == 401, resp.text
         # 错误提示里也不应再引导调用方使用查询串
         assert "query" not in resp.json()["detail"].lower()
+
+class TestOutboundAllowHosts:
+    """SSRF 白名单: 自建可信服务按主机精确放行 (2026-11-07 知乎 RSSHub 接入)。"""
+
+    def test_allowlisted_loopback_passes(self, monkeypatch):
+        import app.core.ssrf as ssrf
+
+        monkeypatch.setattr(ssrf.settings, "outbound_allow_hosts", "127.0.0.1")
+        assert ssrf.validate_outbound_url_sync("http://127.0.0.1:1200/feed") is True
+
+    def test_non_allowlisted_private_still_blocked(self, monkeypatch):
+        import app.core.ssrf as ssrf
+
+        monkeypatch.setattr(ssrf.settings, "outbound_allow_hosts", "127.0.0.1")
+        with pytest.raises(ssrf.SSRFError):
+            ssrf.validate_outbound_url_sync("http://10.0.0.5/x")
+
+    def test_scheme_check_still_applies_to_allowlisted(self, monkeypatch):
+        import app.core.ssrf as ssrf
+
+        monkeypatch.setattr(ssrf.settings, "outbound_allow_hosts", "127.0.0.1")
+        with pytest.raises(ssrf.SSRFError):
+            ssrf.validate_outbound_url_sync("ftp://127.0.0.1/x")

@@ -109,6 +109,13 @@ def validate_outbound_url_sync(
     if host in blocked:
         raise SSRFError(f"host '{host}' is blocked")
 
+    # 精确主机白名单: 自建可信服务(本机 RSSHub 等)显式放行 —— 跳过私网
+    # IP 检查, 但 scheme/凭证/封禁清单仍然生效。
+    allow_hosts_raw = (settings.outbound_allow_hosts or "").strip()
+    allow_hosts = {h.strip().lower() for h in allow_hosts_raw.split(",") if h.strip()}
+    if host in allow_hosts:
+        return True
+
     try:
         ips = [ipaddress.ip_address(host)]
     except ValueError:
