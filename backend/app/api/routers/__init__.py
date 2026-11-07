@@ -14,6 +14,7 @@ from app.api.routers import (
     content,
     domains,
     feedback,
+    interests,
     monitor,
     policy,
     quality,
@@ -31,6 +32,7 @@ api_router.include_router(sources.router, tags=["sources"])
 api_router.include_router(articles.router, tags=["articles"])
 api_router.include_router(tasks.router, tags=["tasks"])
 api_router.include_router(feedback.router, tags=["feedback"])
+api_router.include_router(interests.router, tags=["interests"])
 api_router.include_router(analytics.router, tags=["analytics"])
 api_router.include_router(quality.router)
 api_router.include_router(admin.router, tags=["admin"])

@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { trackInterest } from '@/lib/track'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ArticleCard } from '@/components/article-card'
@@ -38,6 +39,8 @@ export default function SearchPage() {
   function submit() {
     if (input.trim().length >= 2) {
       setQuery(input.trim())
+      // 无感埋点: 搜索关键词反映近期关注点
+      trackInterest('search', { detail: { query: input.trim() }, dedupeKey: `search:${input.trim()}` })
     }
   }
 

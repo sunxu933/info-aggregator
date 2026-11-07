@@ -156,6 +156,16 @@ export const apiClient = {
     ackAlert: (id: number) => api.post(`/monitor/alerts/${id}/ack`).then(r => r.data),
   },
 
+  interests: {
+    recommendations: () => api.get('/interests/recommendations').then(r => r.data),
+    accept: (data: {
+      name: string
+      description?: string
+      keywords?: Record<string, number>
+      auto_discover?: boolean
+    }) => api.post('/interests/accept', data).then(r => r.data),
+  },
+
   auth: {
     login: (data: { username: string; password: string }) =>
       api.post('/auth/login', data).then(r => r.data),

@@ -7,6 +7,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { ContentFeed } from '@/components/content-feed'
 import { DomainFilter } from '@/components/domain-filter'
+import { InterestRecs } from '@/components/interest-recs'
 import apiClient from '@/lib/api'
 import { TrendingUp } from 'lucide-react'
 
@@ -148,6 +149,8 @@ export default function Home() {
         <aside className="w-full shrink-0 space-y-4 md:w-80">
           <Top20Sidebar domainId={domainId} />
           <TrendingSidebar domainId={domainId} />
+          <InterestRecs />
+          <InterestRecs />
         </aside>
       </div>
     </div>

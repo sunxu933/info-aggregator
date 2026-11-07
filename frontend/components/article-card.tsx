@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { QualityBadge } from './quality-badge'
 import { cn } from '@/lib/utils'
+import { trackInterest } from '@/lib/track'
 
 interface ArticleCardProps {
   article: {
@@ -240,7 +241,15 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
             )}
 
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <Button asChild variant="outline" size="sm">
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const id = article.article_id ?? article.id
+                  if (id != null) trackInterest('article_click', { articleId: Number(id) })
+                }}
+              >
                 <a href={article.url} target="_blank" rel="noopener noreferrer">
                   阅读原文
                   <ExternalLink className="ml-1 h-3.5 w-3.5" />

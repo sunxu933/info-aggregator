@@ -1,0 +1,139 @@
+'use client'
+
+import * as React from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Sparkles } from 'lucide-react'
+
+import { Card, CardContent } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { useToast } from '@/components/ui/use-toast'
+import apiClient from '@/lib/api'
+import { trackInterest } from '@/lib/track'
+
+interface Suggestion {
+  name: string
+  description: string
+  keywords: Record<string, number>
+  rationale: string
+}
+
+/**
+ * "猜你想关注" — 基于无感行为画像(点击/搜索/反馈)的 LLM 新领域推荐。
+ * 用户点"一键创建"后, 后端自动完成建域 + 信源发现 + 进入采集评分流水线。
+ */
+export function InterestRecs() {
+  const queryClient = useQueryClient()
+  const { toast } = useToast()
+  const [localDismissed, setLocalDismissed] = React.useState<string[]>([])
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['interest-recs'],
+    queryFn: () => apiClient.interests.recommendations(),
+    staleTime: 30 * 60 * 1000,
+    retry: false,
+  })
+
+  const suggestions: Suggestion[] = React.useMemo(() => {
+    const raw: Suggestion[] = data?.suggestions ?? []
+    return raw.filter((s) => !localDismissed.includes(s.name))
+  }, [data, localDismissed])
+
+  const [accepting, setAccepting] = React.useState<string | null>(null)
+
+  async function handleAccept(s: Suggestion) {
+    setAccepting(s.name)
+    try {
+      const res = await apiClient.interests.accept({
+        name: s.name,
+        description: s.description,
+        keywords: s.keywords,
+      })
+      toast({
+        title: `已创建领域「${res.domain_name}」`,
+        description: res.message,
+        duration: 6000,
+      })
+      trackInterest('rec_accepted', {
+        detail: { name: s.name },
+        dedupeKey: `rec:${s.name}`,
+      })
+      setLocalDismissed((prev) => [...prev, s.name])
+      // 新域进入领域列表
+      void queryClient.invalidateQueries({ queryKey: ['home-domains'] })
+      void queryClient.invalidateQueries({ queryKey: ['domains-daily'] })
+    } catch (err: any) {
+      toast({
+        title: '创建失败',
+        description: err?.response?.data?.detail || err?.message || '请稍后重试',
+        variant: 'destructive',
+      })
+    } finally {
+      setAccepting(null)
+    }
+  }
+
+  function handleDismiss(s: Suggestion) {
+    trackInterest('rec_dismissed', {
+      detail: { name: s.name },
+      dedupeKey: `rec-dismissed:${s.name}`,
+    })
+    setLocalDismissed((prev) => [...prev, s.name])
+  }
+
+  if (isLoading) return null
+  if (!suggestions.length) return null
+
+  return (
+    <Card>
+      <CardContent className="p-5">
+        <div className="mb-3 flex items-center gap-1.5">
+          <Sparkles className="h-4 w-4 text-primary" />
+          <h3 className="font-semibold">猜你想关注</h3>
+          <Badge variant="outline" className="ml-auto text-[10px]">
+            基于你的浏览行为
+          </Badge>
+        </div>
+        <div className="space-y-3">
+          {suggestions.map((s) => (
+            <div
+              key={s.name}
+              className="rounded-md border border-dashed p-3 text-sm"
+            >
+              <div className="font-medium">{s.name}</div>
+              {s.description && (
+                <p className="mt-1 text-xs text-muted-foreground">{s.description}</p>
+              )}
+              {s.rationale && (
+                <p className="mt-1 text-xs text-muted-foreground/80">
+                  依据: {s.rationale}
+                </p>
+              )}
+              <div className="mt-2 flex gap-2">
+                <Button
+                  size="sm"
+                  className="h-7 text-xs"
+                  disabled={accepting === s.name}
+                  onClick={() => void handleAccept(s)}
+                >
+                  {accepting === s.name ? '创建中...' : '一键创建'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs text-muted-foreground"
+                  onClick={() => handleDismiss(s)}
+                >
+                  不感兴趣
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+        <p className="mt-3 text-[10px] text-muted-foreground/70">
+          创建后系统自动发现并验证信源, 文章将在采集评分后陆续出现。
+        </p>
+      </CardContent>
+    </Card>
+  )
+}

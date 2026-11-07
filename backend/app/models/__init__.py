@@ -18,6 +18,7 @@ from app.models.source import Source
 from app.models.source_discovery import SourceDiscovery
 from app.models.source_link import SourceLink
 from app.models.user import User
+from app.models.user_interest_signal import UserInterestSignal
 
 __all__ = [
     # Base classes
@@ -39,4 +40,5 @@ __all__ = [
     "DomainFeedbackAggregation",
     "MonitoringSnapshot",
     "MonitoringAlert",
+    "UserInterestSignal",
 ]
