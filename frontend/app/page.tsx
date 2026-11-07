@@ -123,7 +123,8 @@ export default function Home() {
 
   const { data: domains } = useQuery({
     queryKey: ['home-domains'],
-    queryFn: () => apiClient.domains.list({ limit: 50 }),
+    // status=active: 归档域不出现在领域 chips (设置页保留全量)
+    queryFn: () => apiClient.domains.list({ limit: 50, status: 'active' }),
   })
 
   return (

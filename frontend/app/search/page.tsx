@@ -17,7 +17,8 @@ export default function SearchPage() {
 
   const { data: domains } = useQuery({
     queryKey: ['search-domains'],
-    queryFn: () => apiClient.domains.list({ limit: 50 }),
+    // status=active: 归档域不出现在领域 chips (设置页保留全量)
+    queryFn: () => apiClient.domains.list({ limit: 50, status: 'active' }),
   })
 
   const enabled = query.trim().length >= 2
