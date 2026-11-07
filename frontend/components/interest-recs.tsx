@@ -82,7 +82,11 @@ export function InterestRecs() {
   }
 
   if (isLoading) return null
-  if (!suggestions.length) return null
+
+  const signalCount = data?.signal_count ?? 0
+  // 有行为信号就一直展示卡片: 有推荐给推荐, 没推荐给原因 —— 让功能
+  // "看得见"而不是空推荐时凭空消失 (用户会误以为坏了)。信号为零才隐藏。
+  if (signalCount === 0) return null
 
   return (
     <Card>
@@ -94,6 +98,12 @@ export function InterestRecs() {
             基于你的浏览行为
           </Badge>
         </div>
+        {!suggestions.length && (
+          <p className="mb-2 text-xs text-muted-foreground">
+            {data?.reason || '暂无新领域推荐 — 你的关注方向已有对应领域覆盖'}
+            （已记录 {signalCount} 条行为信号，继续浏览会更新画像）
+          </p>
+        )}
         <div className="space-y-3">
           {suggestions.map((s) => (
             <div
@@ -130,9 +140,11 @@ export function InterestRecs() {
             </div>
           ))}
         </div>
-        <p className="mt-3 text-[10px] text-muted-foreground/70">
-          创建后系统自动发现并验证信源, 文章将在采集评分后陆续出现。
-        </p>
+        {suggestions.length > 0 && (
+          <p className="mt-3 text-[10px] text-muted-foreground/70">
+            创建后系统自动发现并验证信源, 文章将在采集评分后陆续出现。
+          </p>
+        )}
       </CardContent>
     </Card>
   )
