@@ -69,23 +69,6 @@ export const api = {
       }
     })
   },
-  favorites: {
-    list: (skip = 0) => request<PageResult<Article>>({
-      path: '/me/favorites',
-      query: { skip, limit: PAGE_SIZE }
-    }),
-    status: (articleId: number) => request<{ article_id: number; favorited: boolean; favorited_at?: string | null }>({
-      path: `/me/favorites/${articleId}`
-    }),
-    add: (articleId: number) => request<{ article_id: number; favorited: true; favorited_at: string }>({
-      path: `/me/favorites/${articleId}`,
-      method: 'PUT'
-    }),
-    remove: (articleId: number) => request<{ article_id: number; favorited: false }>({
-      path: `/me/favorites/${articleId}`,
-      method: 'DELETE'
-    })
-  },
   interests: {
     recommendations: () => request<InterestRecommendations>({ path: '/interests/recommendations' }),
     accept: (suggestion: InterestSuggestion) => request<{ success: boolean; domain_id: number; message: string }>({

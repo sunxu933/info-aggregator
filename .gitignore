@@ -50,6 +50,10 @@ ENV/
 # (starlette opens it with the platform default encoding and a UTF-8 .env
 # with non-ASCII comments crashes the app on Chinese Windows).
 !backend/ratelimit.env
+# miniprogram/.env holds only the TARO_APP_* build-time constants (API base URL).
+# Taro inlines them into the client bundle, so they carry no secrets, and the
+# bundle crashes with "process is not defined" when the file is missing.
+!miniprogram/.env
 
 # Database
 *.db

@@ -4,6 +4,7 @@ import Taro, { useRouter, useShareAppMessage } from '@tarojs/taro'
 import StateView from '../../components/StateView'
 import { api } from '../../services/api'
 import { ensureSession, redirectToLogin } from '../../services/auth'
+import { isFavorited, toggleFavorite as toggleLocalFavorite } from '../../services/favorites'
 import { errorMessage } from '../../services/request'
 import type { Article } from '../../types/api'
 import { articleParagraphs, estimatedReadingMinutes, getArticleScore } from '../../utils/article'
@@ -52,15 +53,13 @@ export default function ArticlePage() {
     setError(null)
     try {
       await ensureSession()
-      const [detail, favorite] = await Promise.all([
-        api.content.detail(articleId),
-        api.favorites.status(articleId)
-      ])
+      const detail = await api.content.detail(articleId)
       setArticle(detail)
-      setFavorited(favorite.favorited)
+      setFavorited(isFavorited(articleId))
       Taro.setNavigationBarTitle({ title: detail.domain?.name || '文章详情' })
       void api.interests.trackArticle(articleId).catch(() => undefined)
     } catch (cause) {
+      console.error('[article] load failed:', cause instanceof Error ? cause.stack : JSON.stringify(cause))
       if (!Taro.getStorageSync('info-aggregator.access-token')) redirectToLogin()
       else setError(errorMessage(cause))
     } finally {
@@ -85,17 +84,13 @@ export default function ArticlePage() {
     if (!article || favoriteLoading) return
     setFavoriteLoading(true)
     try {
-      if (favorited) {
-        await api.favorites.remove(articleId)
-        setFavorited(false)
-        Taro.showToast({ title: '已取消收藏', icon: 'none' })
-      } else {
-        await api.favorites.add(articleId)
-        setFavorited(true)
-        Taro.showToast({ title: '已收藏', icon: 'success' })
-      }
-    } catch (cause) {
-      Taro.showToast({ title: errorMessage(cause), icon: 'none' })
+      const result = toggleLocalFavorite({
+        id: articleId,
+        title: article.title,
+        domainName: article.domain?.name ?? null
+      })
+      setFavorited(result.favorited)
+      Taro.showToast({ title: result.favorited ? '已收藏' : '已取消收藏', icon: result.favorited ? 'success' : 'none' })
     } finally {
       setFavoriteLoading(false)
     }

@@ -2,4 +2,6 @@
 # Taro 构建产物与工具缓存
 .swc/
 dist/
-miniprogram/
+
+# 微信开发者工具生成的本地私有配置（含个人编译条件/界面状态）
+project.private.config.json
