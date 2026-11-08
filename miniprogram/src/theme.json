@@ -1,0 +1,20 @@
+{
+  "light": {
+    "navBgColor": "#F6F8FC",
+    "navTxtStyle": "black",
+    "bgColor": "#F6F8FC",
+    "tabBgColor": "#FFFFFF",
+    "tabColor": "#64748B",
+    "tabSelectedColor": "#2563EB",
+    "tabBorderStyle": "white"
+  },
+  "dark": {
+    "navBgColor": "#0F172A",
+    "navTxtStyle": "white",
+    "bgColor": "#0F172A",
+    "tabBgColor": "#111C30",
+    "tabColor": "#94A3B8",
+    "tabSelectedColor": "#7DA2FF",
+    "tabBorderStyle": "black"
+  }
+}

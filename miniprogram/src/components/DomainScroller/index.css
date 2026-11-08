@@ -1,0 +1,30 @@
+.domain-scroller {
+  width: calc(100% + 48rpx);
+  margin-left: -24rpx;
+  white-space: nowrap;
+}
+
+.domain-track {
+  display: inline-flex;
+  gap: 14rpx;
+  padding: 4rpx 24rpx 12rpx;
+}
+
+.domain-chip {
+  display: inline-flex;
+  min-height: 62rpx;
+  align-items: center;
+  padding: 0 25rpx;
+  border: 1rpx solid var(--border);
+  border-radius: 31rpx;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 24rpx;
+}
+
+.domain-chip-active {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+  font-weight: 600;
+}

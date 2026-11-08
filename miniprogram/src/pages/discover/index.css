@@ -1,0 +1,151 @@
+.discover-panel {
+  margin-top: 28rpx;
+}
+
+.discover-search {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  padding: 12rpx;
+}
+
+.discover-search-input {
+  min-width: 0;
+  height: 76rpx;
+  flex: 1;
+  padding: 0 18rpx;
+  color: var(--text);
+  font-size: 27rpx;
+}
+
+.discover-domain-filter {
+  margin: 22rpx -24rpx 0;
+}
+
+.discover-results {
+  margin-top: 30rpx;
+}
+
+.discover-domain-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18rpx;
+}
+
+.discover-domain-card {
+  display: flex;
+  min-height: 210rpx;
+  flex-direction: column;
+  padding: 25rpx;
+}
+
+.discover-domain-name {
+  color: var(--text);
+  font-size: 29rpx;
+  font-weight: 650;
+}
+
+.discover-domain-description {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 10rpx;
+  color: var(--muted);
+  font-size: 22rpx;
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.discover-domain-action {
+  margin-top: auto;
+  padding-top: 16rpx;
+  color: var(--primary);
+  font-size: 22rpx;
+}
+
+.discover-policy-filters {
+  padding: 22rpx;
+}
+
+.discover-filter-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10rpx;
+}
+
+.discover-filter-picker, .discover-authority-picker {
+  overflow: hidden;
+  padding: 16rpx 12rpx;
+  border: 1rpx solid var(--border);
+  border-radius: 13rpx;
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: 22rpx;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discover-authority-picker {
+  margin-top: 12rpx;
+  text-align: left;
+  padding-right: 20rpx;
+  padding-left: 20rpx;
+}
+
+.discover-policy-keyword {
+  display: flex;
+  gap: 12rpx;
+  margin-top: 14rpx;
+}
+
+.discover-policy-keyword .input {
+  min-width: 0;
+  flex: 1;
+}
+
+.discover-reset {
+  width: 100%;
+  margin-top: 14rpx;
+}
+
+.discover-recommendation {
+  padding: 30rpx;
+}
+
+.discover-recommendation-name, .discover-recommendation-description, .discover-recommendation-reason {
+  display: block;
+}
+
+.discover-recommendation-name {
+  color: var(--text);
+  font-size: 33rpx;
+  font-weight: 650;
+}
+
+.discover-recommendation-description {
+  margin-top: 12rpx;
+  color: var(--text-secondary);
+  font-size: 26rpx;
+}
+
+.discover-recommendation-reason {
+  margin-top: 14rpx;
+  color: var(--muted);
+  font-size: 23rpx;
+}
+
+.discover-keywords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10rpx;
+  margin: 22rpx 0;
+}
+
+.discover-keywords text {
+  padding: 5rpx 13rpx;
+  border-radius: 9rpx;
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: 21rpx;
+}

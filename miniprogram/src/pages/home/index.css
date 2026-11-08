@@ -1,0 +1,30 @@
+.home-top20-toggle {
+  flex: 0 0 auto;
+  margin-left: 20rpx;
+}
+
+.home-top20-active {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.home-list-heading {
+  display: flex;
+  min-height: 64rpx;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 12rpx 4rpx 18rpx;
+}
+
+.home-cache {
+  color: var(--muted);
+  font-size: 20rpx;
+}
+
+.home-list-end {
+  padding: 34rpx 20rpx 12rpx;
+  color: var(--muted);
+  font-size: 23rpx;
+  text-align: center;
+}

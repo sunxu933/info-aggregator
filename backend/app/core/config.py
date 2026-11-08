@@ -261,6 +261,10 @@ class Settings(BaseSettings):
         description="Articles translated per run",
     )
 
+    # 微信小程序（mp 端登录）
+    wechat_appid: str = Field(default="", description="WeChat mini-program appid")
+    wechat_secret: str = Field(default="", description="WeChat mini-program secret")
+
     # Logging
     log_level: str = Field(default="INFO", description="Log level")
 
@@ -268,6 +272,10 @@ class Settings(BaseSettings):
     scoring_daily_limit: int = Field(
         default=200,
         description="Max LLM scoring calls per UTC day (set 0 to disable)",
+    )
+    scoring_daily_limit_per_user: int = Field(
+        default=0,
+        description="Optional per-user LLM scoring limit per UTC day; 0 = disabled",
     )
     scoring_alert_threshold: float = Field(
         default=0.8,

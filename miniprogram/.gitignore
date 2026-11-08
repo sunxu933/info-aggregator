@@ -1,0 +1,5 @@
+
+# Taro 构建产物与工具缓存
+.swc/
+dist/
+miniprogram/

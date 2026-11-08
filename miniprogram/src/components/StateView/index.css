@@ -1,0 +1,77 @@
+.state-view {
+  display: flex;
+  min-height: 360rpx;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48rpx 40rpx;
+  text-align: center;
+}
+
+.state-icon, .state-symbol {
+  display: flex;
+  width: 72rpx;
+  height: 72rpx;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 24rpx;
+  border-radius: 50%;
+  background: var(--surface-soft);
+  color: var(--primary);
+  font-size: 38rpx;
+  font-weight: 500;
+}
+
+.state-icon {
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.state-title {
+  color: var(--text);
+  font-size: 30rpx;
+  font-weight: 650;
+}
+
+.state-description {
+  max-width: 560rpx;
+  margin-top: 14rpx;
+  color: var(--muted);
+  font-size: 24rpx;
+  line-height: 1.65;
+}
+
+.state-action {
+  margin-top: 28rpx;
+}
+
+.state-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 20rpx;
+}
+
+.skeleton-card {
+  padding: 30rpx;
+  border: 1rpx solid var(--border);
+  border-radius: 24rpx;
+  background: var(--surface);
+}
+
+.skeleton-line {
+  height: 22rpx;
+  margin-top: 20rpx;
+  border-radius: 11rpx;
+  background: var(--surface-soft);
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.skeleton-line-title { width: 88%; height: 32rpx; margin-top: 0; }
+.skeleton-line-meta { width: 46%; height: 18rpx; }
+.skeleton-line-short { width: 68%; }
+
+@keyframes skeleton-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}

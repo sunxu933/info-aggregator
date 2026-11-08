@@ -45,6 +45,12 @@ class User(Base, UUIDMixin, TimestampMixin):
         nullable=False,
         default="user",
     )
+    # 微信小程序 openid（静默登录注册）。可空：Web 注册用户没有此字段。
+    openid: Mapped[str | None] = mapped_column(
+        String(64),
+        unique=True,
+        nullable=True,
+    )
 
     def __repr__(self) -> str:
         return f"<User(id={self.id}, username='{self.username}', email='{self.email}', role='{self.role}')>"

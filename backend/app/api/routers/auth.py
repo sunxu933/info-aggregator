@@ -160,3 +160,20 @@ async def logout(
 async def get_me(current_user: User = Depends(get_current_user)) -> User:
     """Return the profile of the currently authenticated user."""
     return current_user
+
+@router.post("/wechat")
+@limiter.limit("20/minute")
+async def wechat_login(
+    request: Request,
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """
+    微信小程序静默登录（小程序端专用，无 cookie 语义）。
+
+    code -> openid -> 查/建用户 -> 签发平台 JWT。实现复用
+    app/api/routers/mp.py 的 wx_login（同一套 openid 建号/查重逻辑）。
+    """
+    from app.api.routers.mp import wx_login_alias
+
+    return await wx_login_alias(request, payload, db)

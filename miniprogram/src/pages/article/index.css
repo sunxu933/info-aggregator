@@ -1,0 +1,137 @@
+.article-detail-header {
+  padding: 18rpx 8rpx 30rpx;
+}
+
+.article-detail-title {
+  display: block;
+  color: var(--text);
+  font-size: 43rpx;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.article-detail-original {
+  display: block;
+  margin-top: 16rpx;
+  color: var(--muted);
+  font-size: 24rpx;
+  line-height: 1.6;
+}
+
+.article-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8rpx 20rpx;
+  margin-top: 24rpx;
+  color: var(--muted);
+  font-size: 23rpx;
+}
+
+.article-detail-actions {
+  display: flex;
+  gap: 14rpx;
+  margin-top: 24rpx;
+}
+
+.article-policy-panel, .article-feedback, .article-score-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+  margin-bottom: 22rpx;
+  padding: 26rpx;
+  color: var(--text-secondary);
+  font-size: 24rpx;
+}
+
+.article-panel-title {
+  margin-bottom: 8rpx;
+  color: var(--text);
+  font-size: 29rpx;
+  font-weight: 650;
+}
+
+.article-feedback-label {
+  margin-top: 10rpx;
+  color: var(--text-secondary);
+  font-size: 23rpx;
+}
+
+.article-rating-row {
+  display: flex;
+  gap: 12rpx;
+}
+
+.article-rating-row .button {
+  flex: 1;
+}
+
+.article-rating-active {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.article-feedback-notes {
+  width: 100%;
+  min-height: 150rpx;
+  margin: 10rpx 0;
+  padding: 18rpx;
+  border: 1rpx solid var(--border);
+  border-radius: 14rpx;
+  background: var(--surface-soft);
+  color: var(--text);
+  font-size: 25rpx;
+}
+
+.article-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14rpx;
+}
+
+.article-metric {
+  padding: 18rpx 10rpx;
+  border-radius: 14rpx;
+  background: var(--surface-soft);
+  text-align: center;
+}
+
+.article-metric-label, .article-metric-value {
+  display: block;
+}
+
+.article-metric-label {
+  color: var(--muted);
+  font-size: 20rpx;
+}
+
+.article-metric-value {
+  margin-top: 5rpx;
+  color: var(--primary);
+  font-size: 30rpx;
+  font-weight: 650;
+}
+
+.article-content {
+  padding: 34rpx 30rpx;
+}
+
+.article-paragraph {
+  display: block;
+  margin-bottom: 28rpx;
+  color: var(--text);
+  font-size: 30rpx;
+  line-height: 1.95;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.article-source-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 20rpx;
+  margin-top: 38rpx;
+  padding-top: 28rpx;
+  border-top: 1rpx solid var(--border);
+  color: var(--muted);
+  font-size: 22rpx;
+}

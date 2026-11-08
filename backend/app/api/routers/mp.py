@@ -1,0 +1,259 @@
+"""微信小程序 mp 端轻量接口。
+
+为 Taro 小程序提供精简响应（去重字段、截断正文）：
+- POST /mp/wx-login   微信静默登录（code -> openid -> JWT）
+- GET  /mp/feed       内容流（领域/分页）
+- GET  /mp/top20      每日榜单
+- GET  /mp/article/{id} 文章详情（含正文）
+"""
+
+import logging
+import secrets
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import ColumnElement, and_, desc, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.auth import get_current_user
+from app.core.authz import user_source_ids
+from app.core.config import settings
+from app.core.rate_limit import limiter
+from app.core.security import create_access_token
+from app.db.session import get_db
+from app.models.article import Article
+from app.models.domain import Domain
+from app.models.user import User
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/mp", tags=["mini-program"])
+
+WX_LOGIN_URL = "https://api.weixin.qq.com/sns/jscode2session"
+CODE2SESSION_TIMEOUT = 10.0
+
+
+class WxLoginPayload(BaseModel):
+    code: str = Field(..., min_length=1, max_length=128)
+
+
+async def _code2session(code: str) -> dict[str, Any]:
+    """小程序 code 换 openid。未配置 appid 时走开发降级（稳定伪 openid）。"""
+    if not settings.wechat_appid or not settings.wechat_secret:
+        logger.warning("WECHAT_APPID 未配置, wx-login 走开发降级 openid")
+        return {"openid": f"dev_{code}", "session_key": None}
+    async with httpx.AsyncClient(timeout=CODE2SESSION_TIMEOUT) as client:
+        resp = await client.get(
+            WX_LOGIN_URL,
+            params={
+                "appid": settings.wechat_appid,
+                "secret": settings.wechat_secret,
+                "js_code": code,
+                "grant_type": "authorization_code",
+            },
+        )
+        resp.raise_for_status()
+    data: dict[str, Any] = resp.json()
+    if data.get("errcode") not in (None, 0):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"微信登录失败: {data.get('errmsg', 'unknown')}",
+        )
+    return data
+
+
+@router.post("/wx-login", deprecated=True, include_in_schema=False)
+@limiter.limit("20/minute")
+async def wx_login_alias(
+    request: Request,
+    payload: WxLoginPayload,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    微信静默登录：code -> openid -> 查/建用户 -> 签发平台 JWT。
+
+    首次登录自动创建用户（username=wx_<openid前12位>_<随机>，role=user），
+    与 Web 注册用户共享同一套权限与数据隔离。openid 唯一索引防并发重复建号，
+    IntegrityError 时回读既有用户。
+    """
+    from typing import cast
+
+    openid = cast(str, (await _code2session(payload.code))["openid"])
+
+    user = (
+        await db.execute(select(User).where(User.openid == openid))
+    ).scalar_one_or_none()
+    if user is None:
+        user = User(
+            username=f"wx_{openid[:12]}_{secrets.token_hex(4)}",
+            email=f"wx_{openid[:16]}@mp.local",
+            password_hash=secrets.token_hex(24),  # 不可逆向登录，仅 openid 通道
+            role="user",
+            openid=openid,
+        )
+        db.add(user)
+        try:
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            user = (
+                await db.execute(select(User).where(User.openid == openid))
+            ).scalar_one_or_none()
+            if user is None:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="用户创建失败",
+                )
+        else:
+            await db.refresh(user)
+
+    access_token = create_access_token(subject=str(user.id))
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {"id": str(user.id), "username": user.username, "role": user.role},
+    }
+
+
+def _fresh_tier(ref: datetime) -> str:
+    """新鲜度档位（前端着色用）: fresh/fresh3/fresh7/old。"""
+    age_h = (datetime.now(UTC).replace(tzinfo=None) - ref).total_seconds() / 3600
+    if age_h <= 24:
+        return "fresh"
+    if age_h <= 72:
+        return "fresh3"
+    if age_h <= 168:
+        return "fresh7"
+    return "old"
+
+
+@router.get("/feed")
+async def mp_feed(
+    domain_id: int | None = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=50),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """内容流轻量响应。与 Web /content/items 同一隔离口径，字段裁剪。"""
+    base: list[ColumnElement[bool]] = [
+        Article.source_id.in_(user_source_ids(current_user.id)),
+        Article.hidden_by_feedback.is_not(True),
+        Article.is_duplicate.is_not(True),
+        Article.is_deleted.is_not(True),
+        Article.final_rank_score.is_not(None),
+    ]
+    if domain_id:
+        base.append(Article.domain_id == domain_id)
+
+    total = (
+        await db.execute(select(func.count(Article.id)).where(and_(*base)))
+    ).scalar() or 0
+
+    rows = (await db.execute(
+        select(
+            Article.id,
+            Article.title,
+            Article.excerpt,
+            Article.published_at,
+            Article.fetched_at,
+            Article.final_rank_score,
+            Article.is_top20,
+            Article.domain_id,
+            Domain.name.label("domain_name"),
+        )
+        .join(Domain, Domain.id == Article.domain_id)
+        .where(and_(*base))
+        .order_by(desc(Article.final_rank_score))
+        .offset(skip)
+        .limit(limit)
+    )).fetchall()
+
+    items = [{
+        "id": r.id,
+        "title": r.title,
+        "excerpt": (r.excerpt or "")[:200],
+        "published_at": r.published_at.isoformat() if r.published_at else None,
+        "fetched_at": r.fetched_at.isoformat() if r.fetched_at else None,
+        "score": r.final_rank_score,
+        "is_top20": r.is_top20,
+        "domain_id": r.domain_id,
+        "domain_name": r.domain_name,
+        "fresh_tier": _fresh_tier(r.published_at or r.fetched_at),
+    } for r in rows]
+    return {"total": total, "skip": skip, "limit": limit, "items": items}
+
+
+@router.get("/top20")
+async def mp_top20(
+    domain_id: int | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """当前 Top20 榜单轻量响应。"""
+    base: list[ColumnElement[bool]] = [
+        Article.is_top20.is_(True),
+        Article.hidden_by_feedback.is_not(True),
+        Article.is_duplicate.is_not(True),
+        Article.final_rank_score.is_not(None),
+        Article.source_id.in_(user_source_ids(current_user.id)),
+    ]
+    if domain_id:
+        base.append(Article.domain_id == domain_id)
+    rows = (await db.execute(
+        select(
+            Article.id, Article.title, Article.published_at,
+            Article.fetched_at, Article.final_rank_score, Article.domain_id,
+            Domain.name.label("domain_name"),
+        )
+        .join(Domain, Domain.id == Article.domain_id)
+        .where(and_(*base))
+        .order_by(desc(Article.final_rank_score))
+        .limit(20)
+    )).fetchall()
+    items = [{
+        "id": r.id,
+        "title": r.title,
+        "published_at": r.published_at.isoformat() if r.published_at else None,
+        "score": r.final_rank_score,
+        "domain_id": r.domain_id,
+        "domain_name": r.domain_name,
+        "fresh_tier": _fresh_tier(r.published_at or r.fetched_at),
+    } for r in rows]
+    return {"items": items, "count": len(items)}
+
+
+@router.get("/article/{article_id}")
+async def mp_article(
+    article_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """文章详情（含正文与评分维度）。"""
+    row = (await db.execute(
+        select(Article).where(
+            Article.id == article_id,
+            Article.source_id.in_(user_source_ids(current_user.id)),
+            Article.is_deleted.is_not(True),
+        )
+    )).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="文章不存在")
+    return {
+        "id": row.id,
+        "title": row.title,
+        "content": (row.content or "")[:20000],
+        "excerpt": row.excerpt,
+        "url": row.url,
+        "published_at": row.published_at.isoformat() if row.published_at else None,
+        "fetched_at": row.fetched_at.isoformat() if row.fetched_at else None,
+        "score": row.final_rank_score,
+        "p1_timeliness_score": row.p1_timeliness_score,
+        "p1_relevance_score": row.p1_relevance_score,
+        "p1_importance_score": row.p1_importance_score,
+        "p2_depth_score": row.p2_depth_score,
+        "domain_id": row.domain_id,
+    }

@@ -1,0 +1,42 @@
+.top20-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20rpx;
+  margin: 12rpx 0 24rpx;
+  padding: 22rpx 24rpx;
+}
+
+.top20-toolbar-label, .top20-toolbar-note {
+  display: block;
+}
+
+.top20-toolbar-label {
+  color: var(--text);
+  font-size: 25rpx;
+  font-weight: 600;
+}
+
+.top20-toolbar-note {
+  margin-top: 4rpx;
+  color: var(--muted);
+  font-size: 20rpx;
+}
+
+.top20-date {
+  padding: 12rpx 16rpx;
+  border-radius: 12rpx;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 24rpx;
+  font-weight: 600;
+}
+
+.top20-summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 16rpx;
+  margin: 0 4rpx 20rpx;
+  color: var(--muted);
+  font-size: 21rpx;
+}
