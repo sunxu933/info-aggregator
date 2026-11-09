@@ -10,11 +10,15 @@ url = os.environ.get("DATABASE_URL", "")
 if url.startswith("postgresql+asyncpg://"):
     url = url.replace("postgresql+asyncpg://", "postgresql://", 1)
 
+kwargs = {"connect_timeout": 8}
+if os.environ.get("DATABASE_SSL", "").lower() in ("1", "true", "yes"):
+    kwargs["sslmode"] = "require"
+
 deadline = time.time() + 120
 last_err = None
 while time.time() < deadline:
     try:
-        with psycopg.connect(url, connect_timeout=8) as conn:
+        with psycopg.connect(url, **kwargs) as conn:
             conn.autocommit = True
             with conn.cursor() as cur:
                 cur.execute("CREATE EXTENSION IF NOT EXISTS vector")

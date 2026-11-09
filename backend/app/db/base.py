@@ -43,6 +43,9 @@ if settings.database_url.startswith("postgresql"):
             ),
         }
     }
+    if settings.database_ssl:
+        # asyncpg 方言不翻译 URL 的 sslmode; SSL 经由此开关下发 (Neon 等托管 PG)
+        _engine_kwargs["connect_args"]["ssl"] = True
 
 engine = create_async_engine(settings.database_url, **_engine_kwargs)
 

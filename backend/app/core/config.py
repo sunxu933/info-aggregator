@@ -48,6 +48,9 @@ class Settings(BaseSettings):
         description="Database connection URL",
     )
     database_echo: bool = Field(default=False, description="Echo SQL queries")
+    # 托管 PG (Neon 等) 强制 SSL 时置 true: asyncpg 走 ssl=True 而非 URL sslmode
+    # (本仓库 SQLAlchemy 版本的 asyncpg 方言不翻译 URL 中的 sslmode 参数)
+    database_ssl: bool = Field(default=False, description="Require SSL for database connections")
 
     # Redis
     redis_url: str = Field(

@@ -59,10 +59,17 @@ async def run_async_migrations() -> None:
     configuration = config.get_section(config.config_ini_section)
     configuration["sqlalchemy.url"] = config.get_main_option("sqlalchemy.url")
 
+    # 托管 PG 强制 SSL (DATABASE_SSL=true): asyncpg 方言不翻译 URL sslmode,
+    # SSL 必须经 connect_args 下发, 与 app.db.base 的引擎保持同一口径
+    from app.core.config import settings  # noqa: E402
+
+    connect_args = {"ssl": True} if settings.database_ssl else {}
+
     connectable = async_engine_from_config(
         configuration,
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=connect_args,
     )
 
     async with connectable.connect() as connection:
