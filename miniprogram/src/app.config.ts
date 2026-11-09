@@ -33,6 +33,7 @@ export default defineAppConfig({
   },
   darkmode: true,
   themeLocation: 'theme.json',
+  lazyCodeLoading: 'requiredComponents',
   networkTimeout: {
     request: 20000
   }

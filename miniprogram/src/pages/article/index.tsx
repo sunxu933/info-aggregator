@@ -59,7 +59,9 @@ export default function ArticlePage() {
       Taro.setNavigationBarTitle({ title: detail.domain?.name || '文章详情' })
       void api.interests.trackArticle(articleId).catch(() => undefined)
     } catch (cause) {
-      console.error('[article] load failed:', cause instanceof Error ? cause.stack : JSON.stringify(cause))
+      if (process.env.NODE_ENV !== 'production') {
+        console.error('[article] load failed:', cause instanceof Error ? cause.stack : JSON.stringify(cause))
+      }
       if (!Taro.getStorageSync('info-aggregator.access-token')) redirectToLogin()
       else setError(errorMessage(cause))
     } finally {

@@ -41,8 +41,17 @@ class WxLoginPayload(BaseModel):
 
 
 async def _code2session(code: str) -> dict[str, Any]:
-    """小程序 code 换 openid。未配置 appid 时走开发降级（稳定伪 openid）。"""
+    """小程序 code 换 openid。未配置 appid 时走开发降级（稳定伪 openid）。
+
+    生产环境（app_env=production）未配置 WECHAT_APPID 时直接拒绝登录：
+    开发降级会把任意 code 映射到主账号，绝不允许在生产开放。
+    """
     if not settings.wechat_appid or not settings.wechat_secret:
+        if settings.app_env == "production":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="微信登录未配置（缺少 WECHAT_APPID/WECHAT_SECRET）",
+            )
         logger.warning("WECHAT_APPID 未配置, wx-login 走开发降级 openid")
         return {"openid": f"dev_{code}", "session_key": None}
     async with httpx.AsyncClient(timeout=CODE2SESSION_TIMEOUT) as client:
@@ -82,6 +91,21 @@ async def wx_login_alias(
     from typing import cast
 
     openid = cast(str, (await _code2session(payload.code))["openid"])
+
+    # 开发降级模式（未配置 WECHAT_APPID）: 所有 dev code 统一映射到平台
+    # 主账号（最早创建的 admin），让开发者在工具模拟器里看到与 Web 端
+    # 一致的真实数据。生产配置 appid 后不会进入此分支（openid 真实隔离）。
+    if not settings.wechat_appid and openid.startswith("dev_"):
+        admin = (await db.execute(
+            select(User).where(User.role == "admin").order_by(User.created_at).limit(1)
+        )).scalar_one_or_none()
+        if admin is not None:
+            access_token = create_access_token(subject=str(admin.id))
+            return {
+                "access_token": access_token,
+                "token_type": "bearer",
+                "user": {"id": str(admin.id), "username": admin.username, "role": admin.role},
+            }
 
     user = (
         await db.execute(select(User).where(User.openid == openid))
