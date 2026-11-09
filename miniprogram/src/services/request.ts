@@ -1,5 +1,5 @@
 import Taro from '@tarojs/taro'
-import { API_BASE_URL, REQUEST_TIMEOUT } from './config'
+import { API_BASE_URL, CLOUD_ENV, REQUEST_TIMEOUT } from './config'
 import { clearSession, getAccessToken } from './storage'
 
 type QueryValue = string | number | boolean | null | undefined
@@ -42,6 +42,15 @@ function buildUrl(path: string, query?: RequestOptions['query']): string {
   return `${API_BASE_URL}${normalizedPath}${params.length ? `?${params.join('&')}` : ''}`
 }
 
+/** 云托管模式路径: 容器内 FastAPI 固定挂载 /api/v1 前缀 */
+function buildCloudPath(path: string, query?: RequestOptions['query']): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`
+  const params = Object.entries(query || {})
+    .filter(([, value]) => value !== null && value !== undefined && value !== '')
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
+  return `/api/v1${normalizedPath}${params.length ? `?${params.join('&')}` : ''}`
+}
+
 function errorFromResponse(status: number, payload: unknown): ApiError {
   const data = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
   const detail = data.detail
@@ -82,21 +91,37 @@ export async function request<T>(options: RequestOptions): Promise<T> {
   const header: Record<string, string> = { 'Content-Type': 'application/json' }
   if (token) header.Authorization = `Bearer ${token}`
 
-  let response: Taro.request.SuccessCallbackResult
+  // callContainer 与 Taro.request 的结果形状取交集 (statusCode + data)
+  type HttpResponse = { statusCode: number; data: Taro.request.SuccessCallbackResult['data'] }
+  let response: HttpResponse
   try {
-    response = await Taro.request({
-      url: buildUrl(path, query),
-      method,
-      data: data as never,
-      header,
-      timeout: REQUEST_TIMEOUT,
-      dataType: 'json'
-    })
+    if (CLOUD_ENV) {
+      // 微信云托管通道: callContainer 内网直达容器, 免域名/免证书/免备案
+      response = await Taro.cloud.callContainer({
+        config: { env: CLOUD_ENV },
+        path: buildCloudPath(path, query),
+        method,
+        header,
+        data: data as never,
+        timeout: REQUEST_TIMEOUT
+      })
+    } else {
+      response = await Taro.request({
+        url: buildUrl(path, query),
+        method,
+        data: data as never,
+        header,
+        timeout: REQUEST_TIMEOUT,
+        dataType: 'json'
+      })
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : ''
     const networkMessage = message.includes('timeout')
       ? '连接服务超时，请检查网络后重试'
-      : '无法连接服务，请检查网络、API 地址与合法域名配置'
+      : CLOUD_ENV
+        ? '无法连接云托管服务，请检查云环境 ID 与服务状态'
+        : '无法连接服务，请检查网络、API 地址与合法域名配置'
     throw new ApiError(networkMessage, 0, 'NETWORK_ERROR', message)
   }
 
