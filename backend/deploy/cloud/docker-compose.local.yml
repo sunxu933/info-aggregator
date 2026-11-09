@@ -1,0 +1,25 @@
+# 本地冒烟测试: 用本机开发 PG 模拟云托管环境 (仅验证容器可跑通, 非生产拓扑)
+# 用法: cd backend && docker compose -f deploy/cloud/docker-compose.local.yml up --build
+# 验证: curl http://127.0.0.1:9000/api/v1/... 应答正常后 Ctrl+C 退出
+services:
+  app:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile
+    ports:
+      - "9000:9000"
+    environment:
+      # Windows Docker Desktop 经 host.docker.internal 访问宿主机 PG (本机开发库 5433)
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@host.docker.internal:5433/info_aggregator
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/1
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/2
+      APP_ENV: production
+      DEBUG: "false"
+      ENABLE_DOCS: "false"
+      PORT: "9000"
+      # 生产必须显式提供; 本机冒烟可留空观察 503 护栏
+      SECRET_KEY: local-smoke-secret-change-me
+      API_KEY: local-smoke-api-key
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
