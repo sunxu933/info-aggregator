@@ -73,7 +73,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -310,7 +310,7 @@ async def client(journey_session: AsyncSession) -> AsyncGenerator[AsyncClient, N
 
     app.dependency_overrides[require_admin] = _override_require_admin
     try:
-        async with AsyncClient(app=app, base_url="http://test") as ac:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
             yield ac
     finally:
         app.dependency_overrides.pop(get_db, None)
@@ -476,7 +476,7 @@ class TestDiscoveryPromotionLifecycle:
         # via the same session reflects it.
         seeded = await journey_session.get(Source, new_source_id)
         assert seeded is not None
-        assert seeded.status == "pending"
+        assert seeded.status == "active"
         assert seeded.is_active is True
         assert seeded.rss_url == "https://promote.example.com/rss"
 

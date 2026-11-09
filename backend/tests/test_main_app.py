@@ -12,8 +12,8 @@ are mocked so the tests run without database, Redis, or real routers.
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI
-from httpx import AsyncClient
+from fastapi import APIRouter, FastAPI
+from httpx import ASGITransport, AsyncClient
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -59,7 +59,7 @@ class TestCreateApp:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -74,7 +74,7 @@ class TestCreateApp:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -87,7 +87,7 @@ class TestCreateApp:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -101,7 +101,7 @@ class TestCreateApp:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -116,7 +116,7 @@ class TestCreateApp:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -136,7 +136,7 @@ class TestCreateApp:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -151,7 +151,7 @@ class TestCreateApp:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -166,7 +166,7 @@ class TestCreateApp:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -194,7 +194,7 @@ class TestLifespan:
              patch("app.main.close_db", mock_close_db), \
              patch("app.main.close_redis", mock_close_redis), \
              patch("app.main.settings", _make_mock_settings()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import lifespan
 
@@ -216,7 +216,7 @@ class TestLifespan:
              patch("app.main.close_db", mock_close_db), \
              patch("app.main.close_redis", mock_close_redis), \
              patch("app.main.settings", _make_mock_settings()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import lifespan
 
@@ -238,7 +238,7 @@ class TestLifespan:
              patch("app.main.close_db", mock_close_db), \
              patch("app.main.close_redis", mock_close_redis), \
              patch("app.main.settings", _make_mock_settings()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import lifespan
 
@@ -267,7 +267,7 @@ class TestLifespan:
              patch("app.main.close_db", side_effect=_record_close_db), \
              patch("app.main.close_redis", side_effect=_record_close_redis), \
              patch("app.main.settings", _make_mock_settings()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import lifespan
 
@@ -300,14 +300,16 @@ class TestHealthEndpoint:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
             application = create_app()
 
             async with AsyncClient(
-                app=application, base_url="http://test", follow_redirects=True
+                transport=ASGITransport(app=application),
+                base_url="http://test",
+                follow_redirects=True,
             ) as client:
                 response = await client.get("/health")
 
@@ -326,14 +328,16 @@ class TestHealthEndpoint:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
             application = create_app()
 
             async with AsyncClient(
-                app=application, base_url="http://test", follow_redirects=True
+                transport=ASGITransport(app=application),
+                base_url="http://test",
+                follow_redirects=True,
             ) as client:
                 response = await client.get("/health")
 
@@ -349,14 +353,16 @@ class TestHealthEndpoint:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
             application = create_app()
 
             async with AsyncClient(
-                app=application, base_url="http://test", follow_redirects=True
+                transport=ASGITransport(app=application),
+                base_url="http://test",
+                follow_redirects=True,
             ) as client:
                 response = await client.get("/health")
 
@@ -372,14 +378,16 @@ class TestHealthEndpoint:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
             application = create_app()
 
             async with AsyncClient(
-                app=application, base_url="http://test", follow_redirects=True
+                transport=ASGITransport(app=application),
+                base_url="http://test",
+                follow_redirects=True,
             ) as client:
                 response = await client.get("/health")
 
@@ -405,14 +413,16 @@ class TestRootEndpoint:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
             application = create_app()
 
             async with AsyncClient(
-                app=application, base_url="http://test", follow_redirects=True
+                transport=ASGITransport(app=application),
+                base_url="http://test",
+                follow_redirects=True,
             ) as client:
                 response = await client.get("/")
 
@@ -431,14 +441,16 @@ class TestRootEndpoint:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
             application = create_app()
 
             async with AsyncClient(
-                app=application, base_url="http://test", follow_redirects=True
+                transport=ASGITransport(app=application),
+                base_url="http://test",
+                follow_redirects=True,
             ) as client:
                 response = await client.get("/")
 
@@ -454,14 +466,16 @@ class TestRootEndpoint:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
             application = create_app()
 
             async with AsyncClient(
-                app=application, base_url="http://test", follow_redirects=True
+                transport=ASGITransport(app=application),
+                base_url="http://test",
+                follow_redirects=True,
             ) as client:
                 response = await client.get("/")
 
@@ -477,14 +491,16 @@ class TestRootEndpoint:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
             application = create_app()
 
             async with AsyncClient(
-                app=application, base_url="http://test", follow_redirects=True
+                transport=ASGITransport(app=application),
+                base_url="http://test",
+                follow_redirects=True,
             ) as client:
                 response = await client.get("/")
 
@@ -500,14 +516,16 @@ class TestRootEndpoint:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
             application = create_app()
 
             async with AsyncClient(
-                app=application, base_url="http://test", follow_redirects=True
+                transport=ASGITransport(app=application),
+                base_url="http://test",
+                follow_redirects=True,
             ) as client:
                 response = await client.get("/")
 
@@ -536,7 +554,7 @@ class TestGlobalExceptionHandler:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -564,7 +582,7 @@ class TestGlobalExceptionHandler:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -596,7 +614,7 @@ class TestGlobalExceptionHandler:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -623,7 +641,7 @@ class TestCorsMiddleware:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -645,7 +663,7 @@ class TestCorsMiddleware:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             from app.main import create_app
 
@@ -670,10 +688,13 @@ class TestCorsMiddleware:
 class TestRouterRegistration:
     """Tests for API router registration."""
 
-    def test_api_router_included_with_prefix(self) -> None:
+    @pytest.mark.asyncio
+    async def test_api_router_included_with_prefix(self) -> None:
         """Test that the API router is included with /api/v1 prefix.
 
-        Uses a real (minimal) APIRouter so routes appear under /api/v1.
+        Uses a real (minimal) APIRouter and verifies the prefixed route
+        responds. (FastAPI >=0.13x keeps included routers as wrapper
+        objects in app.routes, so path introspection is no longer stable.)
         """
         from fastapi import APIRouter
 
@@ -694,8 +715,15 @@ class TestRouterRegistration:
 
             application = create_app()
 
-            route_paths = [route.path for route in application.routes]
-            assert any("/api/v1" in p for p in route_paths)
+            async with AsyncClient(
+                transport=ASGITransport(app=application),
+                base_url="http://test",
+                follow_redirects=True,
+            ) as client:
+                response = await client.get("/api/v1/ping")
+
+            assert response.status_code == 200
+            assert response.json() == {"pong": "true"}
 
     @pytest.mark.asyncio
     async def test_api_v1_prefix_accessible(self) -> None:
@@ -720,7 +748,9 @@ class TestRouterRegistration:
             application = create_app()
 
             async with AsyncClient(
-                app=application, base_url="http://test", follow_redirects=True
+                transport=ASGITransport(app=application),
+                base_url="http://test",
+                follow_redirects=True,
             ) as client:
                 response = await client.get("/api/v1/test-route")
 
@@ -743,7 +773,7 @@ class TestModuleLevelApp:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             # Re-import to get the module-level app with our patches
             import importlib
@@ -759,7 +789,7 @@ class TestModuleLevelApp:
              patch("app.main.init_db", AsyncMock()), \
              patch("app.main.close_db", AsyncMock()), \
              patch("app.main.close_redis", AsyncMock()), \
-             patch("app.main.api_router", MagicMock()):
+             patch("app.main.api_router", APIRouter()):
 
             import importlib
 

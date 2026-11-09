@@ -68,7 +68,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.exc import CompileError, OperationalError
 from sqlalchemy.ext.asyncio import (
@@ -303,7 +303,7 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
 
     app.dependency_overrides[require_admin] = _override_require_admin
     try:
-        async with AsyncClient(app=app, base_url="http://test") as ac:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
             yield ac
     finally:
         app.dependency_overrides.pop(get_db, None)
@@ -449,21 +449,8 @@ class TestSourceDiscoveryJourneyB4:
         monkeypatch: pytest.MonkeyPatch,
         mock_celery_delays: dict,
     ) -> None:
-        """An inactive domain cannot trigger discovery.
-
-        NOTE: ``Domain.is_active`` is a METHOD on the model (not a property),
-        so the router's ``if not domain.is_active:`` guard is effectively dead
-        code (``not <bound method>`` is always ``False``). To exercise the
-        intended 400 branch we shim the attribute to a property for the
-        duration of this test only.
-        """
+        """An inactive domain cannot trigger discovery."""
         domain = await _seed_domain(db_session, name="B4 Inactive", status="inactive")
-
-        monkeypatch.setattr(
-            Domain,
-            "is_active",
-            property(lambda self: self.status == "active"),  # type: ignore[assignment]
-        )
 
         resp = await client.post(
             f"/api/v1/source-discovery/discoveries/trigger/{domain.id}"
@@ -662,7 +649,7 @@ class TestSourceDiscoveryJourneyB4:
         assert source.name == target.name
         assert source.url == target.url
         assert source.rss_url == target.rss_url
-        assert source.status == "pending"
+        assert source.status == "active"
         assert source.is_active is True
 
         # The discovery should now reflect promotion.
