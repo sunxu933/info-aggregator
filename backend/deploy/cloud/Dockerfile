@@ -50,6 +50,7 @@ RUN pip install --no-cache-dir \
     "httpx[brotli]>=0.25.0" \
     "beautifulsoup4>=4.12.0" \
     "playwright>=1.40.0" \
+    "requests>=2.31.0" \
     networkx
 
 # 安全与限流
