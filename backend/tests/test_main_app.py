@@ -11,6 +11,8 @@ are mocked so the tests run without database, Redis, or real routers.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import asyncio
+
 import pytest
 from fastapi import APIRouter, FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -201,7 +203,8 @@ class TestLifespan:
             test_app = FastAPI(lifespan=lifespan)
 
             async with test_app.router.lifespan_context(test_app):
-                pass
+                # init_db 已改为后台任务 (云托管冷启动不阻塞端口监听)
+                await asyncio.sleep(0.05)
 
             mock_init_db.assert_awaited_once()
 
@@ -274,7 +277,8 @@ class TestLifespan:
             test_app = FastAPI(lifespan=lifespan)
 
             async with test_app.router.lifespan_context(test_app):
-                pass
+                # 后台任务需要让出事件循环才能真正执行 init_db
+                await asyncio.sleep(0.05)
 
             assert call_order == ["init_db", "close_db", "close_redis"]
 

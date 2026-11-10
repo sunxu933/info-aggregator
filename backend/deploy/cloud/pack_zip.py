@@ -48,12 +48,13 @@ def add_tree(zip_file: zipfile.ZipFile, src_dir: Path, arc_prefix: str) -> None:
 def main() -> int:
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_OUT
     out.parent.mkdir(parents=True, exist_ok=True)
-    # (源路径, 包内路径) — Dockerfile 在包根; supervisord/entrypoint 保留
+    # (源路径, 包内路径) — Dockerfile 在包根; supervisord/entrypoint/migrate_once 保留
     # deploy/cloud/ 原始目录结构 (Dockerfile COPY 路径与其保持一致)
     root_files = [
         (CLOUD / "Dockerfile", "Dockerfile"),
         (CLOUD / "supervisord.conf", "deploy/cloud/supervisord.conf"),
         (CLOUD / "entrypoint.sh", "deploy/cloud/entrypoint.sh"),
+        (CLOUD / "migrate_once.py", "deploy/cloud/migrate_once.py"),
         (BACKEND / "alembic.ini", "alembic.ini"),
     ]
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:

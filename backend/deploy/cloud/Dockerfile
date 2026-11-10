@@ -61,6 +61,7 @@ RUN pip install --no-cache-dir \
 COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini ./alembic.ini
+COPY deploy/cloud/migrate_once.py /app/deploy/cloud/migrate_once.py
 
 COPY deploy/cloud/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
 COPY deploy/cloud/entrypoint.sh /entrypoint.sh

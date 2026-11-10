@@ -2,6 +2,7 @@
 FastAPI application factory and main entry point.
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -47,13 +48,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     Handles startup and shutdown events for database connections
     and other resources.
+
+    init_db 在后台任务中执行: 托管 PG (Neon) 冷启动可能延迟数十秒,
+    若阻塞 lifespan 则端口无法监听, 云平台健康检查会杀掉容器。
     """
     # Startup
-    await init_db()
+    task = asyncio.create_task(_init_db_quiet())
     yield
     # Shutdown
+    task.cancel()
     await close_db()
     await close_redis()
+
+
+async def _init_db_quiet() -> None:
+    try:
+        await init_db()
+    except Exception:  # noqa: BLE001
+        logger.exception("init_db failed (startup continues; endpoints will retry)")
 
 
 def create_app() -> FastAPI:
