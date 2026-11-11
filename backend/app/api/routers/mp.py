@@ -35,6 +35,19 @@ router = APIRouter(prefix="/mp", tags=["mini-program"])
 WX_LOGIN_URL = "https://api.weixin.qq.com/sns/jscode2session"
 CODE2SESSION_TIMEOUT = 10.0
 
+# 微信云托管 callContainer 通道: 网关为可信来源，自动剥离外部传入的 X-WX-* 头
+# 后注入真实值。头名官方文档为 "X-WX-S openid"（含空格），兼容连字符变体。
+WX_OPENID_HEADERS = ("x-wx-s openid", "x-wx-s-openid")
+
+
+def openid_from_cloud_headers(request: Request) -> str:
+    """从云托管网关注入的头中提取可信 openid（非 callContainer 通道为空）。"""
+    for name in WX_OPENID_HEADERS:
+        value = (request.headers.get(name) or "").strip()
+        if value:
+            return value
+    return ""
+
 
 class WxLoginPayload(BaseModel):
     code: str = Field(..., min_length=1, max_length=128)
@@ -54,18 +67,35 @@ async def _code2session(code: str) -> dict[str, Any]:
             )
         logger.warning("WECHAT_APPID 未配置, wx-login 走开发降级 openid")
         return {"openid": f"dev_{code}", "session_key": None}
-    async with httpx.AsyncClient(timeout=CODE2SESSION_TIMEOUT) as client:
-        resp = await client.get(
-            WX_LOGIN_URL,
-            params={
-                "appid": settings.wechat_appid,
-                "secret": settings.wechat_secret,
-                "js_code": code,
-                "grant_type": "authorization_code",
-            },
+    try:
+        async with httpx.AsyncClient(timeout=CODE2SESSION_TIMEOUT) as client:
+            resp = await client.get(
+                WX_LOGIN_URL,
+                params={
+                    "appid": settings.wechat_appid,
+                    "secret": settings.wechat_secret,
+                    "js_code": code,
+                    "grant_type": "authorization_code",
+                },
+            )
+            resp.raise_for_status()
+            data: dict[str, Any] = resp.json()
+    except httpx.RequestError as exc:
+        logger.exception("jscode2session 网络请求失败")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="微信服务不可达，请稍后重试",
+        ) from exc
+    except httpx.HTTPStatusError as exc:
+        logger.error(
+            "jscode2session HTTP %s: %s",
+            exc.response.status_code,
+            exc.response.text[:200],
         )
-        resp.raise_for_status()
-    data: dict[str, Any] = resp.json()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"微信服务异常（HTTP {exc.response.status_code}）",
+        ) from exc
     if data.get("errcode") not in (None, 0):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -90,7 +120,13 @@ async def wx_login_alias(
     """
     from typing import cast
 
-    openid = cast(str, (await _code2session(payload.code))["openid"])
+    # 云托管 callContainer 通道: 网关注入的可信 openid 直用, 免外网 code2session
+    # (容器出口调 api.weixin.qq.com 可能被限; 官方推荐姿势即直读注入头)
+    header_openid = openid_from_cloud_headers(request)
+    if header_openid:
+        openid = header_openid
+    else:
+        openid = cast(str, (await _code2session(payload.code))["openid"])
 
     # 开发降级模式（未配置 WECHAT_APPID）: 所有 dev code 统一映射到平台
     # 主账号（最早创建的 admin），让开发者在工具模拟器里看到与 Web 端
