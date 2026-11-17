@@ -1,5 +1,5 @@
 import Taro from '@tarojs/taro'
-import { API_BASE_URL, CLOUD_ENV, REQUEST_TIMEOUT } from './config'
+import { API_BASE_URL, CLOUD_ENV, CLOUD_SERVICE, REQUEST_TIMEOUT } from './config'
 import { clearSession, getAccessToken } from './storage'
 
 type QueryValue = string | number | boolean | null | undefined
@@ -96,12 +96,13 @@ export async function request<T>(options: RequestOptions): Promise<T> {
   let response: HttpResponse
   try {
     if (CLOUD_ENV) {
-      // 微信云托管通道: callContainer 内网直达容器, 免域名/免证书/免备案
+      // 微信云托管通道: callContainer 内网直达容器, 免域名/免证书/免备案。
+      // X-WX-SERVICE 必带: 接入层按此头路由到服务, 缺失时返回 404 空响应体。
       response = await Taro.cloud.callContainer({
         config: { env: CLOUD_ENV },
         path: buildCloudPath(path, query),
         method,
-        header,
+        header: { ...header, 'X-WX-SERVICE': CLOUD_SERVICE },
         data: data as never,
         timeout: REQUEST_TIMEOUT
       })

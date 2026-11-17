@@ -16,13 +16,10 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-# 复用 LLM 工厂相同的 API Key 优先级：SCORING_API_KEY > DEEPSEEK_API_KEY。
+# DeepSeek 专用 key 优先；共享评分 key 仅在当前 provider 是 DeepSeek 时适用。
 # 统一走 settings (config.py 用绝对路径解析 backend/.env) —— 曾用 os.getenv
 # 直读, 从非 backend 目录启动 (Celery worker / scripts) 时静默取不到,
 # 关键词推荐无提示地失效 (P1-3, 2026-11-05 诊断)。
-from app.core.config import settings  # noqa: E402  (需在模块常量后引用)
-
-_API_KEY_PRIORITY = ("scoring_api_key", "deepseek_api_key")
 
 # 缺 Key 时的报错文案用的环境变量名（真实 bug 修复：此前这两个名字
 # 只在 suggest_keywords 的 f-string 里被引用、从未定义，未配置 Key 时
@@ -38,12 +35,10 @@ TIMEOUT_SECONDS = 60.0
 
 
 def _resolve_api_key() -> str | None:
-    """解析 DeepSeek API Key，兼容 SCORING_API_KEY 和 DEEPSEEK_API_KEY。"""
-    for field in _API_KEY_PRIORITY:
-        value = getattr(settings, field, "") or ""
-        if value.strip():
-            return value.strip()
-    return None
+    """解析 DeepSeek API Key，不把其他提供商的共享密钥发给 DeepSeek。"""
+    from app.services.llm_scoring.factory import LLMProvider, _provider_api_key
+
+    return _provider_api_key(LLMProvider.DEEPSEEK)
 
 
 def _build_prompt(name: str, description: str | None, count: int) -> str:
@@ -56,15 +51,16 @@ def _build_prompt(name: str, description: str | None, count: int) -> str:
 
     return (
         "你是一个资讯聚合平台的领域关键词推荐助手。\n"
-        f"任务：根据用户提供的领域名称{description_section}，"
+        f"任务：根据用户提供的领域名称「{name}」{description_section}，"
         f"推荐 {count} 个最能代表该领域核心主题的关键词（含中文和英文），"
         "并为每个关键词给出 0.5-1.0 之间的权重（1.0 表示最核心）。\n\n"
         "要求：\n"
         "1. 关键词应为 1-3 个词的短语，避免过长\n"
-        "2. 兼顾中英文表达，覆盖核心概念和常见变体\n"
-        "3. 权重按重要性从高到低排列\n"
-        "4. 严格只输出 JSON 数组，不要包含任何解释或 markdown 标记\n\n"
-        '输出格式（严格遵守）：\n[{{"term": "AI", "weight": 0.95}}, {{"term": "人工智能", "weight": 0.9}}, ...]\n'
+        "2. 关键词必须紧扣领域名称所指的行业/主题，不要泛化为无关领域\n"
+        "3. 兼顾中英文表达，覆盖核心概念和常见变体\n"
+        "4. 权重按重要性从高到低排列\n"
+        "5. 严格只输出 JSON 数组，不要包含任何解释或 markdown 标记\n\n"
+        '输出格式（严格遵守）：\n[{"term": "关键词1", "weight": 0.95}, {"term": "关键词2", "weight": 0.9}, ...]\n'
     )
 
 

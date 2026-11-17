@@ -26,6 +26,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy import (
     text as sa_text,
@@ -171,9 +172,13 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
     url: Mapped[str] = mapped_column(
         String(1000),
         nullable=False,
-        unique=True,
     )
     content: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+    # 按需正文翻译缓存: 详情页「翻译正文」按钮写入, 重复打开直接命中
+    content_zh: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
     )
@@ -317,6 +322,12 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
         nullable=False,
         comment="True once the translation worker has decided about this article",
     )
+    translation_attempted_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
+    translation_retry_count: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False
+    )
 
     # Human feedback
     human_relevance_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -378,6 +389,7 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
 
     # Indexes
     __table_args__ = (
+        UniqueConstraint("source_id", "url", name="uq_articles_source_url"),
         Index("ix_articles_published_at", "published_at"),
         Index("ix_articles_processing_status", "processing_status"),
         Index("ix_articles_fetched_at", "fetched_at"),

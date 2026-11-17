@@ -132,3 +132,49 @@ async def translate_article(
         "excerpt": translated_excerpt,
         "source_lang": detect_source_lang(title),
     }
+
+
+# ---------------------------------------------------------------------------
+# 按需正文翻译 (小程序详情页「翻译正文」按钮)
+# ---------------------------------------------------------------------------
+
+# 详情页阅读场景的正文长度上限 (字符): 控制 token 成本与响应时间
+MAX_CONTENT_CHARS = 12000
+
+CONTENT_TRANSLATION_PROMPT = """你是专业新闻翻译。把下面的英文新闻正文翻译成流畅的简体中文。
+
+要求：
+1. 保留段落结构，每段独立一行
+2. 只输出译文，不要任何解释、前言或 markdown 标记
+3. 专有名词保留英文原名（首次出现时可附中文译名）
+
+正文：
+{content}
+"""
+
+
+async def translate_content(content_text: str) -> str:
+    """把英文正文纯文本翻译为中文, 返回译文 (按需调用, 非批量管线)。
+
+    超过 MAX_CONTENT_CHARS 的正文截断后再译 (详情页阅读场景足够,
+    同时控制 DeepSeek token 成本与响应时间)。
+
+    Raises:
+        ValueError: 正文为空
+    """
+    text = (content_text or "").strip()
+    if not text:
+        raise ValueError("正文为空, 无需翻译")
+    if len(text) > MAX_CONTENT_CHARS:
+        text = text[:MAX_CONTENT_CHARS] + "\n…(原文过长, 译文已截断)"
+
+    llm = create_llm_client(settings.scoring_provider)
+    raw = await llm.chat(
+        CONTENT_TRANSLATION_PROMPT.format(content=text),
+        max_tokens=8000,
+        temperature=0,
+    )
+    translated = raw.strip()
+    if not translated:
+        raise ValueError("LLM 返回空译文")
+    return translated

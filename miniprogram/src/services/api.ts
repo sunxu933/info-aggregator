@@ -1,11 +1,16 @@
 import type {
   Article,
   Domain,
+  DomainUpdatePayload,
   FeedbackResult,
   InterestRecommendations,
+  InterestAcceptPayload,
   InterestSuggestion,
+  KeywordSuggestionResult,
+  ManagedSource,
   PageResult,
   PolicyFacets,
+  SourceUpdatePayload,
   Top20Response
 } from '../types/api'
 import { PAGE_SIZE } from './config'
@@ -16,6 +21,37 @@ export const api = {
     list: () => request<PageResult<Domain>>({
       path: '/domains/',
       query: { status: 'active', skip: 0, limit: 100 }
+    }),
+    /** 领域管理: 全量列表(含停用) */
+    listAll: () => request<PageResult<Domain>>({
+      path: '/domains/',
+      query: { skip: 0, limit: 100 }
+    }),
+    get: (id: number) => request<Domain>({ path: `/domains/${id}` }),
+    update: (id: number, payload: DomainUpdatePayload) => request<Domain>({
+      path: `/domains/${id}`,
+      method: 'PUT',
+      data: payload
+    }),
+    remove: (id: number) => request<void>({ path: `/domains/${id}`, method: 'DELETE' }),
+    /** 触发信源自动发现 (后台任务, 约 1~2 小时出内容) */
+    discover: (id: number) => request<{ task_id?: string }>({ path: `/domains/${id}/discover`, method: 'POST' }),
+    /** AI 生成领域关键词 (DeepSeek, 按名称+描述) */
+    suggestKeywords: (name: string, description?: string, count = 10) => request<KeywordSuggestionResult>({
+      path: '/domains/suggest-keywords',
+      method: 'POST',
+      data: { name, description: description || undefined, count }
+    })
+  },
+  sources: {
+    listByDomain: (domainId: number) => request<PageResult<ManagedSource>>({
+      path: '/sources/',
+      query: { domain_id: domainId, skip: 0, limit: 100 }
+    }),
+    update: (id: number, payload: SourceUpdatePayload) => request<ManagedSource>({
+      path: `/sources/${id}`,
+      method: 'PUT',
+      data: payload
     })
   },
   content: {
@@ -25,11 +61,17 @@ export const api = {
         domain_id: params.domainId,
         min_score: params.minScore ?? 0.5,
         is_top20: params.top20Only ? true : undefined,
+        sort: 'time',
         skip: params.skip ?? 0,
         limit: params.limit ?? PAGE_SIZE
       }
     }),
     detail: (articleId: number) => request<Article>({ path: `/content/items/${articleId}` }),
+    /** 按需正文翻译: LLM 译全文, 服务端缓存 content_zh */
+    translateContent: (articleId: number) => request<{ content_zh: string; cached: boolean }>({
+      path: `/mp/article/${articleId}/translate`,
+      method: 'POST'
+    }),
     search: (query: string, domainId?: number | null, skip = 0) => request<PageResult<Article>>({
       path: '/content/search',
       query: { q: query, domain_id: domainId, skip, limit: PAGE_SIZE }
@@ -71,10 +113,11 @@ export const api = {
   },
   interests: {
     recommendations: () => request<InterestRecommendations>({ path: '/interests/recommendations' }),
-    accept: (suggestion: InterestSuggestion) => request<{ success: boolean; domain_id: number; message: string }>({
+    /** 一键建域: 接受推荐建议或用户自填的领域信息, 创建后自动发现信源 */
+    accept: (suggestion: InterestAcceptPayload) => request<{ success: boolean; domain_id: number; domain_name: string; message: string }>({
       path: '/interests/accept',
       method: 'POST',
-      data: { ...suggestion, auto_discover: true }
+      data: { ...suggestion, auto_discover: suggestion.auto_discover ?? true }
     }),
     trackArticle: (articleId: number) => request<{ success: boolean }>({
       path: '/interests/track',

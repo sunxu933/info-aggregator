@@ -27,6 +27,7 @@ export interface Article {
   title: string
   title_original?: string | null
   translated?: boolean
+  content_zh?: string | null
   url: string
   excerpt?: string | null
   content_summary?: string | null
@@ -102,6 +103,14 @@ export interface InterestSuggestion {
   rationale: string
 }
 
+/** 一键建域载荷: 推荐建议或用户自填均可 */
+export interface InterestAcceptPayload {
+  name: string
+  description?: string
+  keywords?: Record<string, number>
+  auto_discover?: boolean
+}
+
 export interface InterestRecommendations {
   success: boolean
   suggestions: InterestSuggestion[]
@@ -115,4 +124,43 @@ export interface FeedbackResult {
   relevance_score: number
   quality_score: number
   hidden_from_top20: boolean
+}
+
+/** 领域管理: 可更新字段 */
+export interface DomainUpdatePayload {
+  name?: string
+  description?: string
+  keywords?: Record<string, number>
+  status?: string
+}
+
+/** 领域管理: 信源条目 (列表轻量字段) */
+export interface ManagedSource {
+  id: number
+  name: string
+  url: string
+  rss_url?: string | null
+  source_type?: string | null
+  is_active: boolean
+  status: string
+  fetch_interval_minutes?: number | null
+  authority_score?: number | null
+  last_fetch_at?: string | null
+}
+
+export interface SourceUpdatePayload {
+  name?: string
+  url?: string
+  rss_url?: string | null
+  is_active?: boolean
+  status?: string
+  fetch_interval_minutes?: number | null
+}
+
+/** AI 关键词建议响应 */
+export interface KeywordSuggestionResult {
+  keywords: Record<string, number>
+  count: number
+  provider: string
+  model: string
 }

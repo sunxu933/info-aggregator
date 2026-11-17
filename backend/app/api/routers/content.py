@@ -67,6 +67,7 @@ async def list_items(
     language: str | None = Query(None, description="Filter by language"),
     min_score: float | None = Query(0.5, ge=0, le=1, description="Minimum final rank score"),
     is_top20: bool | None = Query(None, description="Filter by Top20 status"),
+    sort: str = Query("time", description="Sort order: time (newest first, default) or score (quality desc)"),
     skip: int = Query(0, ge=0, description="Number of results to skip"),
     limit: int = Query(20, ge=1, le=100, description="Maximum number of results"),
     db: AsyncSession = Depends(get_db),
@@ -81,14 +82,21 @@ async def list_items(
         language: Optional language filter
         min_score: Minimum score threshold
         is_top20: Filter by Top20 status
-        skip: Pagination offset
-        limit: Maximum results to return
+        sort: "score" (quality desc, default) or "time" (newest first,
+            published_at falling back to fetched_at)
+        skip: Number of results to skip
+        limit: Maximum number of results
         db: Database session
 
     Returns:
         Paginated list of content items
     """
-    query = select(Article).order_by(Article.final_rank_score.desc())
+    if sort == "time":
+        query = select(Article).order_by(
+            func.coalesce(Article.published_at, Article.fetched_at).desc()
+        )
+    else:
+        query = select(Article).order_by(Article.final_rank_score.desc())
     query = query.where(Article.source_id.in_(user_source_ids(current_user.id)))
     query = query.where(Article.hidden_by_feedback.is_not(True))
     query = query.where(not_deleted_articles())
@@ -190,6 +198,7 @@ async def get_item(
         "title": display_title(article),
         "url": article.url,
         "content": article.content,
+        "content_zh": article.content_zh,
         "excerpt": display_excerpt(article),
         "author": article.author,
         "source_id": article.source_id,
@@ -503,6 +512,8 @@ async def get_content_stats(
     base_conditions = [
         Article.published_at >= cutoff_date,
         Article.is_duplicate.is_not(True),
+        Article.hidden_by_feedback.is_not(True),
+        not_deleted_articles(),
         Article.source_id.in_(user_source_ids(current_user.id)),
     ]
     if domain_id is not None:

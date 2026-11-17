@@ -19,7 +19,7 @@ from sqlalchemy import ColumnElement, and_, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
-from app.core.authz import user_source_ids
+from app.core.authz import require_article_access, user_source_ids
 from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.core.security import create_access_token
@@ -36,8 +36,9 @@ WX_LOGIN_URL = "https://api.weixin.qq.com/sns/jscode2session"
 CODE2SESSION_TIMEOUT = 10.0
 
 # 微信云托管 callContainer 通道: 网关为可信来源，自动剥离外部传入的 X-WX-* 头
-# 后注入真实值。头名官方文档为 "X-WX-S openid"（含空格），兼容连字符变体。
-WX_OPENID_HEADERS = ("x-wx-s openid", "x-wx-s-openid")
+# 后注入真实值。实测注入头名为 x-wx-openid (无 -s- 段); 保留 x-wx-s-openid
+# 兼容其他网关代次, headers 读取大小写不敏感。
+WX_OPENID_HEADERS = ("x-wx-openid", "x-wx-s-openid")
 
 
 def openid_from_cloud_headers(request: Request) -> str:
@@ -178,6 +179,53 @@ async def wx_login_alias(
     }
 
 
+@router.post("/article/{article_id}/translate")
+@limiter.limit("10/minute")
+async def translate_article_content(
+    request: Request,
+    article_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """按需正文翻译: 英文正文 → 中文 (LLM), 结果缓存 content_zh。
+
+    首次调用付费翻译, 再次打开直接命中缓存零成本。仅对非中文正文提供。
+    """
+    article = await require_article_access(article_id, db, current_user)
+    if article.content_zh:
+        return {"content_zh": article.content_zh, "cached": True}
+
+    content = article.content or ""
+    # 正文是 HTML: 剥标签成纯文本再送译
+    import re as _re
+
+    plain = _re.sub(r"<[^>]+>", "\n", content)
+    plain = _re.sub(r"\n{2,}", "\n", plain).strip()
+    if not plain:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="该文章没有可翻译的正文",
+        )
+
+    from app.services.translation.translator import translate_content
+
+    try:
+        translated = await translate_content(plain)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"翻译服务暂不可用: {exc}",
+        ) from exc
+
+    article.content_zh = translated
+    await db.commit()
+    return {"content_zh": translated, "cached": False}
+
+
 def _fresh_tier(ref: datetime) -> str:
     """新鲜度档位（前端着色用）: fresh/fresh3/fresh7/old。"""
     age_h = (datetime.now(UTC).replace(tzinfo=None) - ref).total_seconds() / 3600
@@ -213,6 +261,8 @@ async def mp_feed(
         await db.execute(select(func.count(Article.id)).where(and_(*base)))
     ).scalar() or 0
 
+    # 时间倒排: 最新资讯在最上面 (published_at 为空时用 fetched_at 兜底)。
+    # 质量仍作为入场门槛 (min_score / is_deleted 等过滤), 但不再主导排序。
     rows = (await db.execute(
         select(
             Article.id,
@@ -227,7 +277,7 @@ async def mp_feed(
         )
         .join(Domain, Domain.id == Article.domain_id)
         .where(and_(*base))
-        .order_by(desc(Article.final_rank_score))
+        .order_by(desc(func.coalesce(Article.published_at, Article.fetched_at)))
         .offset(skip)
         .limit(limit)
     )).fetchall()
@@ -305,7 +355,9 @@ async def mp_article(
     return {
         "id": row.id,
         "title": row.title,
+        "title_zh": row.title_zh,
         "content": (row.content or "")[:20000],
+        "content_zh": row.content_zh,
         "excerpt": row.excerpt,
         "url": row.url,
         "published_at": row.published_at.isoformat() if row.published_at else None,

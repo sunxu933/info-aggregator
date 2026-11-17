@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Button, Input, Text, View } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { loginWithPassword, loginWithWechat } from '../../services/auth'
+import { errorMessage } from '../../services/request'
 import './index.css'
 
 export default function LoginPage() {
@@ -12,21 +13,23 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null)
 
   async function handleWechat() {
+    if (loading) return
     setLoading('wechat')
     setError(null)
     try {
       await loginWithWechat()
       Taro.switchTab({ url: '/pages/home/index' })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '微信登录失败，请重试')
+    } catch (cause) {
+      setError(errorMessage(cause))
     } finally {
       setLoading(null)
     }
   }
 
   async function handlePassword() {
+    if (loading) return
     if (!username.trim() || !password) {
-      setError('请输入帐号和密码')
+      setError('请输入平台账号和密码')
       return
     }
     setLoading('password')
@@ -34,8 +37,8 @@ export default function LoginPage() {
     try {
       await loginWithPassword(username, password)
       Taro.switchTab({ url: '/pages/home/index' })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '登录失败，请检查帐号密码')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '登录失败，请检查账号密码')
     } finally {
       setLoading(null)
     }
@@ -44,33 +47,45 @@ export default function LoginPage() {
   return (
     <View className='login-page'>
       <View className='login-hero'>
-        <View className='login-logo'>AI</View>
-        <Text className='login-title'>AI 资讯精选</Text>
-        <Text className='login-sub'>打开即用 · 微信一键登录</Text>
+        <View className='login-logo'>秒</View>
+        <Text className='login-title'>秒知零一</Text>
+        <Text className='login-subtitle'>聚合关注领域，发现高质量内容</Text>
+        <View className='login-highlights'>
+          <Text>每日精选</Text><Text>质量评分</Text><Text>政策跟踪</Text>
+        </View>
       </View>
 
-      <View className='login-main'>
-        <Button className='wx-btn' loading={loading === 'wechat'} onClick={handleWechat}>
+      <View className='login-panel card'>
+        <Text className='login-panel-title'>欢迎回来</Text>
+        <Text className='login-panel-description'>登录后同步你的领域与个性化推荐</Text>
+        <Button className='button login-wechat-button button-block' loading={loading === 'wechat'} disabled={loading === 'password'} hoverClass='button-hover' onClick={handleWechat}>
           微信一键登录
         </Button>
 
         {showPasswordForm ? (
-          <View className='pwd-form'>
-            <Input className='input' placeholder='平台帐号（Web 端注册的帐号）' value={username} onInput={(e) => setUsername(e.detail.value)} />
-            <Input className='input' password placeholder='密码' value={password} onInput={(e) => setPassword(e.detail.value)} />
-            <Button className='pwd-btn' loading={loading === 'password'} onClick={handlePassword}>登录平台帐号</Button>
+          <View className='login-password-form'>
+            <View className='login-form-divider'><Text>或使用平台账号</Text></View>
+            <View className='field'>
+              <Text className='field-label'>平台账号</Text>
+              <Input className='input' placeholder='Web 端注册的账号' placeholderClass='input-placeholder' value={username} maxlength={100} onInput={(event) => setUsername(event.detail.value)} />
+            </View>
+            <View className='field'>
+              <Text className='field-label'>密码</Text>
+              <Input className='input' password placeholder='请输入密码' placeholderClass='input-placeholder' value={password} confirmType='done' onInput={(event) => setPassword(event.detail.value)} onConfirm={handlePassword} />
+            </View>
+            <Button className='button button-primary button-block' loading={loading === 'password'} disabled={loading === 'wechat'} hoverClass='button-hover' onClick={handlePassword}>登录</Button>
           </View>
         ) : (
-          <Text className='alt-link' onClick={() => setShowPasswordForm(true)}>
-            使用 Web 端帐号密码登录 →
-          </Text>
+          <Button className='button button-ghost button-block login-alternative' disabled={loading !== null} onClick={() => { setError(null); setShowPasswordForm(true) }}>
+            使用平台账号登录
+          </Button>
         )}
 
-        {error && <Text className='login-error'>{error}</Text>}
+        {error && <View className='notice notice-error login-error' role='alert'>{error}</View>}
       </View>
 
       <View className='login-footer'>
-        <Text>登录即代表同意将浏览行为用于个性化推荐</Text>
+        <Text>登录后，阅读、搜索与评价行为将用于优化你的个人推荐</Text>
       </View>
     </View>
   )

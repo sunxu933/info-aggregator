@@ -54,6 +54,11 @@ export default function DiscoverPage() {
   const [recommendationError, setRecommendationError] = useState<string | null>(null)
   const [accepting, setAccepting] = useState<string | null>(null)
   const [accepted, setAccepted] = useState<string[]>([])
+  const [customName, setCustomName] = useState('')
+  const [customDesc, setCustomDesc] = useState('')
+  const [creatingCustom, setCreatingCustom] = useState(false)
+  const [createMessage, setCreateMessage] = useState<string | null>(null)
+  const [initialLoading, setInitialLoading] = useState(true)
   const initialized = useRef(false)
   const searchRequest = useRef(0)
   const policyRequest = useRef(0)
@@ -66,6 +71,8 @@ export default function DiscoverPage() {
     } catch (cause) {
       if (!Taro.getStorageSync('info-aggregator.access-token')) redirectToLogin()
       else setSearchError(errorMessage(cause))
+    } finally {
+      setInitialLoading(false)
     }
   }
 
@@ -99,6 +106,7 @@ export default function DiscoverPage() {
   }
 
   function submitSearch() {
+    if (searchLoading) return
     const normalized = searchInput.trim()
     if (normalized.length < 2) {
       setSearchError('请输入至少 2 个字符再搜索')
@@ -107,6 +115,16 @@ export default function DiscoverPage() {
     setQuery(normalized)
     setSearchItems([])
     void runSearch(true, normalized, domainId, [])
+  }
+
+  function clearSearch() {
+    searchRequest.current += 1
+    setSearchInput('')
+    setQuery('')
+    setSearchItems([])
+    setSearchTotal(0)
+    setSearchError(null)
+    setSearchLoading(false)
   }
 
   function changeDomain(next: number | null) {
@@ -186,6 +204,36 @@ export default function DiscoverPage() {
     }
   }
 
+  /** 用户自填领域: 创建后自动发现信源, 内容在采集评分后陆续出现 */
+  async function createCustomDomain() {
+    const name = customName.trim()
+    if (creatingCustom) return
+    if (name.length < 2) {
+      setCreateMessage('领域名称至少 2 个字符')
+      return
+    }
+    setCreatingCustom(true)
+    setCreateMessage(null)
+    try {
+      const response = await api.interests.accept({
+        name,
+        description: customDesc.trim(),
+        keywords: {},
+        auto_discover: true
+      })
+      const domainResponse = await api.domains.list()
+      setDomains(domainResponse.items)
+      setCustomName('')
+      setCustomDesc('')
+      setCreateMessage(`「${response.domain_name}」已创建，正在自动发现信源；新内容将在采集评分后陆续出现（约 1~2 小时）。可在首页领域卡片的右上角「⚙ 管理」中配置关键词与信源。`)
+      Taro.showToast({ title: '领域已创建', icon: 'success', duration: 2000 })
+    } catch (cause) {
+      setCreateMessage(errorMessage(cause))
+    } finally {
+      setCreatingCustom(false)
+    }
+  }
+
   useReachBottom(() => {
     if (mode === 'search' && query && !searchLoading && searchItems.length < searchTotal) {
       void runSearch(false)
@@ -203,14 +251,20 @@ export default function DiscoverPage() {
     <View className='page'>
       <View className='container'>
         <View className='hero'>
-          <Text className='eyebrow'>EXPLORE</Text>
+          <Text className='eyebrow'>探索更多</Text>
           <Text className='hero-title'>发现</Text>
-          <Text className='hero-subtitle'>搜索文章、跟踪新政、拓展关注领域</Text>
+          <Text className='hero-subtitle'>找到一篇文章，也发现下一个值得关注的领域</Text>
         </View>
 
-        <View className='segmented'>
+        <View className='segmented' aria-label='发现功能切换'>
           {([['search', '文章搜索'], ['policy', '新政速览'], ['interests', '领域推荐']] as const).map(([value, label]) => (
-            <View key={value} className={`segmented-item ${mode === value ? 'segmented-item-active' : ''}`} onClick={() => changeMode(value)}>{label}</View>
+            <View
+              key={value}
+              className={`segmented-item ${mode === value ? 'segmented-item-active' : ''}`}
+              hoverClass='pressable-hover'
+              aria-pressed={mode === value}
+              onClick={() => changeMode(value)}
+            >{label}</View>
           ))}
         </View>
 
@@ -220,14 +274,17 @@ export default function DiscoverPage() {
               <Input
                 className='discover-search-input'
                 value={searchInput}
-                placeholder='输入至少 2 个字符'
+                placeholder='搜索标题、摘要或正文'
                 placeholderClass='input-placeholder'
                 confirmType='search'
-                onInput={(event) => setSearchInput(event.detail.value)}
+                maxlength={100}
+                onInput={(event) => { setSearchInput(event.detail.value); setSearchError(null) }}
                 onConfirm={submitSearch}
               />
-              <Button className='button button-primary' loading={searchLoading} onClick={submitSearch}>搜索</Button>
+              {searchInput && <Button className='discover-clear' aria-label='清空搜索' hoverClass='pressable-hover' onClick={clearSearch}>×</Button>}
+              <Button className='button button-primary discover-search-submit' loading={searchLoading} hoverClass='button-hover' onClick={submitSearch}>搜索</Button>
             </View>
+            {!query && <Text className='discover-search-tip'>输入至少 2 个字符，可按领域缩小范围</Text>}
             <View className='discover-domain-filter'>
               <DomainScroller domains={domains} value={domainId} onChange={changeDomain} />
             </View>
@@ -238,15 +295,21 @@ export default function DiscoverPage() {
                   <Text className='section-title'>按领域浏览</Text>
                   <Text className='section-note'>{domains.length} 个活跃领域</Text>
                 </View>
-                {domains.length === 0 ? (
-                  <StateView empty emptyTitle='还没有活跃领域' emptyDescription='请先在 Web 端创建领域并配置信源。' />
+                {initialLoading ? (
+                  <StateView loading />
+                ) : searchError ? (
+                  <StateView error={searchError} onRetry={bootstrap} />
+                ) : domains.length === 0 ? (
+                  <StateView empty emptyTitle='还没有活跃领域' emptyDescription='请先在 Web 端创建领域并配置信源，新内容随后会同步到这里。' />
                 ) : (
                   <View className='discover-domain-grid'>
                     {domains.map((domain) => (
-                      <View className='discover-domain-card card' key={domain.id} onClick={() => selectDomainForHome(domain.id)}>
+                      <View className='discover-domain-card card' hoverClass='pressable-hover' key={domain.id} onClick={() => selectDomainForHome(domain.id)}>
+                        <Text className='discover-domain-manage' aria-label={`管理${domain.name}`}
+                          onClick={(event) => { event.stopPropagation(); Taro.navigateTo({ url: `/pages/domain-manage/index?id=${domain.id}` }) }}>⚙ 管理</Text>
                         <Text className='discover-domain-name'>{domain.name}</Text>
                         {domain.description && <Text className='discover-domain-description'>{domain.description}</Text>}
-                        <Text className='discover-domain-action'>查看内容 ›</Text>
+                        <Text className='discover-domain-action'>浏览领域内容 ›</Text>
                       </View>
                     ))}
                   </View>
@@ -254,21 +317,33 @@ export default function DiscoverPage() {
               </View>
             )}
 
-            {searchError && <View className='notice notice-error'>{searchError}</View>}
             {query && (
               <View className='discover-results'>
                 <View className='section-heading'>
-                  <Text className='section-title'>“{query}”的结果</Text>
-                  <Text className='section-note'>共 {searchTotal} 篇</Text>
+                  <Text className='section-title'>“{query}”</Text>
+                  <Text className='section-note'>找到 {searchTotal} 篇</Text>
                 </View>
                 {searchLoading && searchItems.length === 0 ? (
                   <StateView loading />
-                ) : searchItems.length === 0 && !searchError ? (
-                  <StateView empty emptyTitle='没有找到相关文章' emptyDescription='可尝试更短的关键词，或切换到全部领域。' />
+                ) : searchError && searchItems.length === 0 ? (
+                  <StateView error={searchError} onRetry={() => runSearch(true)} />
+                ) : searchItems.length === 0 ? (
+                  <StateView empty emptyTitle='没有找到相关文章' emptyDescription='可尝试更短的关键词，或点击“全部”切换搜索范围。' actionText='清空并重新搜索' onAction={clearSearch} />
                 ) : (
-                  <View className='list-gap'>
-                    {searchItems.map((article) => <ArticleCard key={getArticleId(article)} article={article} />)}
-                  </View>
+                  <>
+                    {searchError && (
+                      <View className='notice notice-error'>
+                        <Text>{searchError}</Text>
+                        <Text className='notice-retry' onClick={() => runSearch(searchItems.length >= searchTotal)}>重试</Text>
+                      </View>
+                    )}
+                    <View className='list-gap'>
+                      {searchItems.map((article) => <ArticleCard key={getArticleId(article)} article={article} />)}
+                    </View>
+                    <View className='list-footer'>
+                      {searchLoading ? '正在加载更多…' : searchItems.length < searchTotal ? '继续上拉加载更多' : `已显示全部 ${searchTotal} 条结果`}
+                    </View>
+                  </>
                 )}
               </View>
             )}
@@ -329,25 +404,96 @@ export default function DiscoverPage() {
 
             <View className='section-heading'>
               <Text className='section-title'>政策文件</Text>
-              <Text className='section-note'>按发布时间倒序 · 共 {policyTotal} 份</Text>
+              <Text className='section-note'>最新发布 · {policyTotal} 份</Text>
             </View>
-            {policyError && <View className='notice notice-error'>{policyError}</View>}
             {policyLoading && policyItems.length === 0 ? (
               <StateView loading />
             ) : policyError && policyItems.length === 0 ? (
               <StateView error={policyError} onRetry={() => loadPolicies(true)} />
             ) : policyItems.length === 0 ? (
-              <StateView empty emptyTitle='没有符合条件的政策文件' emptyDescription='可重置筛选条件后再试。' />
+              <StateView
+                empty
+                emptyTitle='没有符合条件的政策文件'
+                emptyDescription='可减少筛选条件，或尝试更短的关键词。'
+                actionText='重置全部条件'
+                onAction={() => { setPolicyKeyword(''); updateFilters(INITIAL_FILTERS) }}
+              />
             ) : (
-              <View className='list-gap'>
-                {policyItems.map((article) => <ArticleCard key={getArticleId(article)} article={article} />)}
-              </View>
+              <>
+                {policyError && (
+                  <View className='notice notice-error'>
+                    <Text>{policyError}</Text>
+                    <Text className='notice-retry' onClick={() => loadPolicies(policyItems.length >= policyTotal)}>重试</Text>
+                  </View>
+                )}
+                <View className='list-gap'>
+                  {policyItems.map((article) => <ArticleCard key={getArticleId(article)} article={article} />)}
+                </View>
+                <View className='list-footer'>
+                  {policyLoading ? '正在加载更多…' : policyItems.length < policyTotal ? '继续上拉加载更多' : `已显示全部 ${policyTotal} 份政策`}
+                </View>
+              </>
             )}
           </View>
         )}
 
         {mode === 'interests' && (
           <View className='discover-panel'>
+            {domains.length > 0 && (
+              <View className='discover-mydomains card'>
+                <Text className='section-title'>我的领域（{domains.length}）</Text>
+                <Text className='discover-custom-tip'>点击进入管理：改关键词 / 启停信源 / 重新发现</Text>
+                <View className='discover-mydomain-list'>
+                  {domains.map((domain) => (
+                    <View className='discover-mydomain' key={domain.id}
+                      hoverClass='pressable-hover'
+                      onClick={() => Taro.navigateTo({ url: `/pages/domain-manage/index?id=${domain.id}` })}>
+                      <View className='discover-mydomain-info'>
+                        <Text className='discover-mydomain-name'>{domain.name}</Text>
+                        {domain.description && <Text className='discover-mydomain-desc'>{domain.description}</Text>}
+                      </View>
+                      <Text className='discover-mydomain-manage'>管理 ›</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            )}
+
+            <View className='discover-custom card'>
+              <Text className='section-title'>自建领域</Text>
+              <Text className='discover-custom-tip'>输入你关注的领域，系统会自动发现信源并持续抓取评分</Text>
+              <View className='field'>
+                <Text className='field-label'>领域名称</Text>
+                <Input
+                  className='input'
+                  value={customName}
+                  placeholder='如：新能源汽车、跨境电商'
+                  placeholderClass='input-placeholder'
+                  maxlength={40}
+                  onInput={(event) => { setCustomName(event.detail.value); setCreateMessage(null) }}
+                />
+              </View>
+              <View className='field'>
+                <Text className='field-label'>描述（可选）</Text>
+                <Input
+                  className='input'
+                  value={customDesc}
+                  placeholder='补充说明关注的范围与重点'
+                  placeholderClass='input-placeholder'
+                  maxlength={200}
+                  onInput={(event) => { setCustomDesc(event.detail.value); setCreateMessage(null) }}
+                />
+              </View>
+              <Button
+                className='button button-primary button-block'
+                loading={creatingCustom}
+                disabled={creatingCustom || customName.trim().length === 0}
+                hoverClass='button-hover'
+                onClick={createCustomDomain}
+              >创建领域并发现信源</Button>
+              {createMessage && <Text className='discover-create-message'>{createMessage}</Text>}
+            </View>
+
             <View className='notice'>推荐依据是近 14 天的文章点击、搜索与质量反馈。这里推荐的是可创建的新领域，不是文章推荐。</View>
             {recommendationLoading ? (
               <StateView loading />
@@ -374,7 +520,7 @@ export default function DiscoverPage() {
                     <Button
                       className='button button-primary button-block'
                       loading={accepting === suggestion.name}
-                      disabled={accepted.includes(suggestion.name)}
+                      disabled={accepted.includes(suggestion.name) || accepting !== null}
                       onClick={() => acceptSuggestion(suggestion.name)}
                     >
                       {accepted.includes(suggestion.name) ? '已创建，等待采集评分' : '创建领域并发现信源'}

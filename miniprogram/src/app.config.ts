@@ -8,19 +8,20 @@ export default defineAppConfig({
     'pages/article/index',
     'pages/login/index',
     'pages/favorites/index',
+    'pages/domain-manage/index',
     'pages/webview/index'
   ],
   window: {
     backgroundTextStyle: 'dark',
     navigationBarBackgroundColor: '#F6F8FC',
-    navigationBarTitleText: '智能资讯',
+    navigationBarTitleText: '秒知零一',
     navigationBarTextStyle: 'black',
     backgroundColor: '#F6F8FC',
     enablePullDownRefresh: false
   },
   tabBar: {
     color: '#64748B',
-    selectedColor: '#E63946',
+    selectedColor: '#2563EB',
     backgroundColor: '#FFFFFF',
     borderStyle: 'white',
     list: [

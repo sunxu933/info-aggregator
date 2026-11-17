@@ -1,8 +1,8 @@
 {
   "name": "info-aggregator-miniprogram",
-  "version": "1.0.0",
+  "version": "1.0.4",
   "private": true,
-  "description": "WeChat mini program for the private info-aggregator reading portal",
+  "description": "秒知零一微信小程序",
   "scripts": {
     "dev:weapp": "taro build --type weapp --watch",
     "build:weapp": "taro build --type weapp",

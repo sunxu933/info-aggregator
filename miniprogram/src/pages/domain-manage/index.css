@@ -1,0 +1,122 @@
+/* 领域管理页 */
+
+.dm-card {
+  padding: 30rpx;
+  margin-bottom: 24rpx;
+}
+
+.dm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 14rpx;
+  margin-bottom: 8rpx;
+}
+
+.dm-tip {
+  display: block;
+  margin-top: 10rpx;
+  color: var(--text-secondary);
+  font-size: 23rpx;
+}
+
+.dm-keywords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+  margin-top: 16rpx;
+}
+
+.dm-suggest {
+  margin-top: 16rpx;
+}
+
+.dm-keyword {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 10rpx 18rpx;
+  border-radius: 999rpx;
+  background: var(--surface-soft);
+  border: 1rpx solid var(--border);
+  color: var(--text);
+  font-size: 24rpx;
+}
+
+.dm-keyword-weight {
+  color: var(--text-secondary);
+  font-size: 21rpx;
+}
+
+.dm-keyword-remove {
+  color: var(--danger);
+  font-size: 26rpx;
+  margin-left: 2rpx;
+}
+
+.dm-keyword-add {
+  display: flex;
+  gap: 14rpx;
+  align-items: center;
+  margin-top: 18rpx;
+}
+
+.dm-keyword-add .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.dm-keyword-add .button {
+  flex-shrink: 0;
+  padding: 0 28rpx;
+}
+
+.dm-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+  margin-top: 16rpx;
+}
+
+.dm-source {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 18rpx 20rpx;
+  border-radius: 14rpx;
+  background: var(--surface-soft);
+}
+
+.dm-source-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.dm-source-name {
+  display: block;
+  color: var(--text);
+  font-size: 27rpx;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dm-source-url {
+  display: block;
+  margin-top: 4rpx;
+  color: var(--text-secondary);
+  font-size: 21rpx;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dm-danger {
+  border: 1rpx solid var(--danger-soft, rgba(220, 38, 38, 0.25));
+}
+
+.dm-delete {
+  color: var(--danger);
+}

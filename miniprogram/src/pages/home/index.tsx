@@ -153,14 +153,19 @@ export default function HomePage() {
     <View className='page'>
       <View className='container'>
         <View className='hero'>
-          <Text className='eyebrow'>CURATED INTELLIGENCE</Text>
+          <Text className='eyebrow'>为你精选</Text>
           <View className='hero-row'>
             <View>
-              <Text className='hero-title'>精选内容</Text>
-              <Text className='hero-subtitle'>按真实质量评分，筛选值得关注的信息</Text>
+              <Text className='hero-title'>今天，读点值得的</Text>
+              <Text className='hero-subtitle'>最新资讯优先，质量评分过滤噪音</Text>
             </View>
-            <Button className={`button button-ghost home-top20-toggle ${top20Only ? 'home-top20-active' : ''}`} onClick={toggleTop20}>
-              {top20Only ? '查看全部' : '仅看 Top20'}
+            <Button
+              className={`button button-ghost home-top20-toggle ${top20Only ? 'home-top20-active' : ''}`}
+              hoverClass='button-hover'
+              aria-pressed={top20Only}
+              onClick={toggleTop20}
+            >
+              {top20Only ? '查看全部' : '只看 Top20'}
             </Button>
           </View>
         </View>
@@ -168,8 +173,8 @@ export default function HomePage() {
         <DomainScroller domains={domains} value={domainId} onChange={changeDomain} />
 
         <View className='home-list-heading'>
-          <Text className='section-note'>共 {total} 篇 · 按质量分排序</Text>
-          {cachedAt && items.length > 0 && <Text className='home-cache'>缓存于 {formatAbsolute(cachedAt)}</Text>}
+          <Text className='section-note'>{top20Only ? '每日高分内容' : '共'} {total} 篇 · 最新优先</Text>
+          {cachedAt && items.length > 0 && <Text className='home-cache'>更新于 {formatAbsolute(cachedAt)}</Text>}
         </View>
 
         {!ready || (loading && items.length === 0) ? (
@@ -180,18 +185,23 @@ export default function HomePage() {
           <StateView
             empty
             emptyTitle={top20Only ? '当前筛选下暂无 Top20 内容' : '当前账号还没有精选内容'}
-            emptyDescription='文章需要先完成信源采集与质量评分。新账号请先在 Web 端配置领域和信源。'
-            actionText='查看每日榜单'
-            onAction={() => Taro.switchTab({ url: '/pages/top20/index' })}
+            emptyDescription={top20Only ? '可切换查看全部内容，或前往每日榜单选择其他日期。' : '文章完成信源采集与质量评分后会展示在这里。新账号可先在 Web 端配置领域和信源。'}
+            actionText={top20Only ? '查看全部内容' : '查看每日榜单'}
+            onAction={top20Only ? toggleTop20 : () => Taro.switchTab({ url: '/pages/top20/index' })}
           />
         ) : (
           <>
-            {error && <View className='notice notice-error'>{error}，当前展示已加载内容。</View>}
+            {error && (
+              <View className='notice notice-error'>
+                <Text>{error}</Text>
+                <Text className='notice-retry' onClick={() => loadFeed(items.length < total && !loading ? false : true)}>重试</Text>
+              </View>
+            )}
             <View className='list-gap'>
               {items.map((article) => <ArticleCard key={getArticleId(article)} article={article} />)}
             </View>
-            <View className='home-list-end'>
-              {loadingMore ? '正在加载更多…' : items.length < total ? '上拉加载更多' : `已加载全部 ${total} 篇`}
+            <View className='list-footer'>
+              {loadingMore ? '正在加载更多…' : items.length < total ? '继续上拉加载更多' : `已读完本组 ${total} 篇精选`}
             </View>
           </>
         )}

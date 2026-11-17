@@ -1,11 +1,11 @@
 .article-detail-header {
-  padding: 18rpx 8rpx 30rpx;
+  padding: 20rpx 6rpx 30rpx;
 }
 
 .article-detail-title {
   display: block;
   color: var(--text);
-  font-size: 43rpx;
+  font-size: 42rpx;
   font-weight: 700;
   line-height: 1.45;
 }
@@ -21,16 +21,25 @@
 .article-detail-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 8rpx 20rpx;
+  gap: 8rpx 18rpx;
   margin-top: 24rpx;
   color: var(--muted);
   font-size: 23rpx;
+}
+
+.article-detail-source {
+  color: var(--text-secondary);
+  font-weight: 600;
 }
 
 .article-detail-actions {
   display: flex;
   gap: 14rpx;
   margin-top: 24rpx;
+}
+
+.article-detail-actions .button {
+  min-width: 160rpx;
 }
 
 .article-policy-panel, .article-feedback, .article-score-panel {
@@ -43,11 +52,43 @@
   font-size: 24rpx;
 }
 
+.article-policy-panel {
+  border-left: 5rpx solid var(--primary);
+}
+
+.article-score-panel {
+  margin-top: 22rpx;
+}
+
+.article-policy-item {
+  line-height: 1.7;
+}
+
+.article-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20rpx;
+}
+
 .article-panel-title {
   margin-bottom: 8rpx;
   color: var(--text);
   font-size: 29rpx;
   font-weight: 650;
+}
+
+.article-panel-note, .article-feedback-close {
+  color: var(--muted);
+  font-size: 21rpx;
+  font-weight: 400;
+}
+
+.article-feedback-close {
+  min-height: 88rpx;
+  padding: 0 4rpx 0 20rpx;
+  color: var(--primary);
+  line-height: 88rpx;
 }
 
 .article-feedback-label {
@@ -66,13 +107,14 @@
 }
 
 .article-rating-active {
+  border-color: var(--primary);
   background: var(--primary-soft);
   color: var(--primary);
 }
 
 .article-feedback-notes {
   width: 100%;
-  min-height: 150rpx;
+  min-height: 160rpx;
   margin: 10rpx 0;
   padding: 18rpx;
   border: 1rpx solid var(--border);
@@ -80,6 +122,14 @@
   background: var(--surface-soft);
   color: var(--text);
   font-size: 25rpx;
+  line-height: 1.6;
+}
+
+.article-feedback-count {
+  margin-top: -18rpx;
+  color: var(--muted);
+  font-size: 20rpx;
+  text-align: right;
 }
 
 .article-metrics {
@@ -109,6 +159,7 @@
   color: var(--primary);
   font-size: 30rpx;
   font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 
 .article-content {
@@ -119,10 +170,14 @@
   display: block;
   margin-bottom: 28rpx;
   color: var(--text);
-  font-size: 30rpx;
+  font-size: 31rpx;
   line-height: 1.95;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.article-paragraph:last-child {
+  margin-bottom: 0;
 }
 
 .article-source-footer {
@@ -134,4 +189,14 @@
   border-top: 1rpx solid var(--border);
   color: var(--muted);
   font-size: 22rpx;
+}
+
+.article-favorite-active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.article-translate {
+  margin-bottom: 20rpx;
 }
