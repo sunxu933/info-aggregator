@@ -143,6 +143,10 @@ export const apiClient = {
     getItems: (params?: any) => api.get('/content/items', { params }).then(r => r.data),
     getTrending: (params?: any) => api.get('/content/trending', { params }).then(r => r.data),
     search: (params?: any) => api.get('/content/search', { params }).then(r => r.data),
+    getDetail: (id: number) => api.get(`/content/items/${id}`).then(r => r.data),
+    // 按需正文翻译: LLM 译全文, 服务端缓存 content_zh (重复打开零成本)
+    translateContent: (id: number) =>
+      api.post(`/mp/article/${id}/translate`).then(r => r.data),
   },
 
   // 监控相关
@@ -172,8 +176,7 @@ export const apiClient = {
     register: (data: { username: string; email: string; password: string }) =>
       api.post('/auth/register', data).then(r => r.data),
     // 清除后端会话 cookie (幂等); 401 静默忽略 —— 登出时 cookie 可能已过期
-    logout: () =>
-      api.post('/auth/logout').then(r => r.data).catch(() => null),
+    logout: () => api.post('/auth/logout').then(r => r.data),
     me: () => api.get('/auth/me').then(r => r.data),
   },
 }

@@ -1,0 +1,298 @@
+'use client'
+
+/**
+ * 站内文章详情页: 展示抓取时本地保存的正文快照;
+ * 非中文正文打开时自动翻译成中文 (LLM, 服务端缓存 content_zh, 重复打开零成本)。
+ * 原网站通过「阅读原文」作为辅助入口, 不再是主路径。
+ */
+import { useEffect, useMemo, useState } from 'react'
+import Link from 'next/link'
+import { ArrowLeft, ExternalLink, Languages } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
+import { apiClient } from '@/lib/api'
+import { QualityBadge } from '@/components/quality-badge'
+
+type Detail = {
+  id: number
+  title: string
+  title_zh?: string | null
+  url: string
+  content?: string | null
+  content_zh?: string | null
+  excerpt?: string | null
+  author?: string | null
+  language?: string | null
+  source?: { id: number; name: string; url: string } | null
+  source_name?: string
+  domain?: { id: number; name: string } | null
+  domain_name?: string
+  domain_id?: number | null
+  published_at?: string | null
+  fetched_at?: string | null
+  published_at_estimated?: boolean
+  final_rank_score?: number | null
+  is_top20?: boolean
+  word_count?: number | null
+}
+
+/** 剥 HTML 标签为纯文本段落 (正文快照存的是 HTML) */
+function htmlToParagraphs(html?: string | null): string[] {
+  if (!html) return []
+  const text = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/\n{2,}/g, '\n')
+    .trim()
+  return text.split('\n').filter((line) => line.trim().length > 0)
+}
+
+function formatDate(value?: string | null, estimated?: boolean): string {
+  if (!value) return ''
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n: number) => String(n).padStart(2, '0')
+  const s = `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+  return `${estimated ? '收录于' : '发布于'} ${s}`
+}
+
+export default function ArticleDetailPage({ params }: { params: { id: string } }) {
+  const articleId = Number(params.id)
+
+  const [detail, setDetail] = useState<Detail | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [contentZh, setContentZh] = useState<string | null>(null)
+  const [translating, setTranslating] = useState(false)
+  const [translateError, setTranslateError] = useState<string | null>(null)
+  const [showZh, setShowZh] = useState(true)
+
+  useEffect(() => {
+    if (!Number.isInteger(articleId) || articleId <= 0) {
+      setError('文章 ID 不正确')
+      setLoading(false)
+      return
+    }
+    let cancelled = false
+    setLoading(true)
+    setError(null)
+    apiClient.content
+      .getDetail(articleId)
+      .then((detail: Detail) => {
+        if (cancelled) return
+        setDetail(detail)
+        setContentZh(detail.content_zh || null)
+        // 自动翻译: 非中文正文打开即触发 (服务端缓存, 仅首次付费)。
+        // 判断基于 language 字段/正文本身 —— 标题可能已是中文译题, 不能作为依据
+        const contentIsChinese =
+          detail.language === 'zh' ||
+          /[\u4e00-\u9fff]/.test((detail.content || '').slice(0, 500))
+        if (!detail.content_zh && !contentIsChinese && detail.content) {
+          setTranslating(true)
+          apiClient.content
+            .translateContent(articleId)
+            .then((result: { content_zh: string; cached: boolean }) => {
+              if (!cancelled) setContentZh(result.content_zh)
+            })
+            .catch(() => {
+              // 自动翻译失败静默: 原文仍可读
+            })
+            .finally(() => {
+              if (!cancelled) setTranslating(false)
+            })
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setError('文章不存在或加载失败')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [articleId])
+
+  const originalParagraphs = useMemo(() => htmlToParagraphs(detail?.content), [detail?.content])
+  const zhParagraphs = useMemo(() => htmlToParagraphs(contentZh), [contentZh])
+  const isChineseArticle = useMemo(
+    () =>
+      !!detail &&
+      (detail.language === 'zh' ||
+        /[\u4e00-\u9fff]/.test((detail.content || '').slice(0, 500))),
+    [detail]
+  )
+  const hasTranslation = !!contentZh
+
+  async function retryTranslate() {
+    if (translating) return
+    setTranslating(true)
+    setTranslateError(null)
+    try {
+      const result = await apiClient.content.translateContent(articleId)
+      setContentZh(result.content_zh)
+      setShowZh(true)
+    } catch {
+      setTranslateError('翻译失败，请稍后重试')
+    } finally {
+      setTranslating(false)
+    }
+  }
+
+  const displayTitle = detail?.title_zh || detail?.title
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center gap-3">
+        <Button asChild variant="ghost" size="sm">
+          <Link href="/">
+            <ArrowLeft className="mr-1 h-4 w-4" />
+            返回内容流
+          </Link>
+        </Button>
+      </div>
+
+      {loading ? (
+        <div className="space-y-4 py-6">
+          <div className="h-8 w-3/4 animate-pulse rounded-md bg-muted" />
+          <div className="h-4 w-1/2 animate-pulse rounded-md bg-muted" />
+          <div className="h-64 w-full animate-pulse rounded-md bg-muted" />
+        </div>
+      ) : error || !detail ? (
+        <Card>
+          <CardContent className="py-10 text-center text-muted-foreground">{error || '文章不存在'}</CardContent>
+        </Card>
+      ) : (
+        <div className="space-y-4">
+          <Card>
+            <CardContent className="py-6">
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                {(detail.domain?.name || detail.domain_name) && (
+                  <Badge variant="secondary">{detail.domain?.name || detail.domain_name}</Badge>
+                )}
+                {detail.is_top20 && <Badge>Top20</Badge>}
+                {typeof detail.final_rank_score === 'number' && (
+                  <QualityBadge score={detail.final_rank_score} />
+                )}
+                {detail.language && detail.language !== 'zh' && (
+                  <Badge variant="outline" className="font-mono uppercase">
+                    {detail.language}
+                  </Badge>
+                )}
+              </div>
+
+              <h1 className="text-2xl font-bold leading-snug">{displayTitle}</h1>
+              {detail.title_zh && detail.title_zh !== detail.title && (
+                <p className="mt-1 text-sm text-muted-foreground">原标题：{detail.title}</p>
+              )}
+
+              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+                {(detail.source?.name || detail.source_name) && (
+                  <span>来源：{detail.source?.name || detail.source_name}</span>
+                )}
+                {detail.author && <span>作者：{detail.author}</span>}
+                <span>{formatDate(detail.published_at, detail.published_at_estimated)}</span>
+                {!!detail.word_count && detail.word_count > 0 && (
+                  <span>约 {Math.max(1, Math.round(detail.word_count / 400))} 分钟读完</span>
+                )}
+              </div>
+
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={translating}
+                  onClick={() => (hasTranslation ? setShowZh(!showZh) : void retryTranslate())}
+                >
+                  <Languages className="mr-1 h-4 w-4" />
+                  {translating
+                    ? '正在翻译…'
+                    : hasTranslation
+                      ? showZh
+                        ? '阅读原文'
+                        : '阅读中文翻译'
+                      : isChineseArticle
+                        ? '中文原文'
+                        : '翻译成中文'}
+                </Button>
+                <Button asChild variant="outline" size="sm">
+                  <a href={detail.url} target="_blank" rel="noopener noreferrer">
+                    阅读原文
+                    <ExternalLink className="ml-1 h-3.5 w-3.5" />
+                  </a>
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          {translateError && (
+            <div className="rounded-md border border-destructive/50 bg-destructive/10 px-4 py-2 text-sm text-destructive">
+              {translateError}
+              <button className="ml-2 underline" onClick={() => void retryTranslate()}>
+                重试
+              </button>
+            </div>
+          )}
+
+          <Card>
+            <CardContent className="py-6">
+              {translating && !contentZh && (
+                <div className="mb-4 flex items-center gap-2 text-sm text-muted-foreground">
+                  <Languages className="h-4 w-4 animate-pulse" />
+                  正在把全文翻译成中文，长文约需 10~30 秒…
+                </div>
+              )}
+
+              {contentZh && showZh && zhParagraphs.length > 0 ? (
+                <div className="space-y-4">
+                  {zhParagraphs.map((p, i) => (
+                    <p key={`zh-${i}`} className="leading-7">
+                      {p}
+                    </p>
+                  ))}
+                  <p className="pt-2 text-xs text-muted-foreground">
+                    以上为 AI 中文翻译，语义以原文为准。
+                  </p>
+                </div>
+              ) : originalParagraphs.length > 0 ? (
+                <div className="space-y-4">
+                  {originalParagraphs.map((p, i) => (
+                    <p key={`orig-${i}`} className="leading-7">
+                      {p}
+                    </p>
+                  ))}
+                </div>
+              ) : detail.excerpt ? (
+                <p className="leading-7">{detail.excerpt}</p>
+              ) : (
+                <div className="py-8 text-center text-muted-foreground">
+                  暂未采集到正文，可阅读原网站完整内容。
+                  <div className="mt-3">
+                    <Button asChild variant="outline" size="sm">
+                      <a href={detail.url} target="_blank" rel="noopener noreferrer">
+                        打开原文
+                      </a>
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <p className="text-center text-xs text-muted-foreground">
+            正文为本站抓取的本地快照；内容来自原始信源，版权归原作者所有。
+          </p>
+        </div>
+      )}
+    </div>
+  )
+}

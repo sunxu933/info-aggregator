@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { formatDistanceToNow } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
 import { ExternalLink } from 'lucide-react'
@@ -7,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { QualityBadge } from './quality-badge'
 import { cn } from '@/lib/utils'
 import { trackInterest } from '@/lib/track'
+import { parseApiDate } from '@/lib/time'
 
 interface ArticleCardProps {
   article: {
@@ -50,7 +52,7 @@ interface ArticleCardProps {
 
 function formatTime(value?: string): string | null {
   if (!value) return null
-  const d = new Date(value)
+  const d = parseApiDate(value)
   if (Number.isNaN(d.getTime())) return null
   return formatDistanceToNow(d, { addSuffix: true, locale: zhCN })
 }
@@ -91,10 +93,10 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
   // 发布时间（真实）优先；源站没给日期（estimated）时回退收录时间并如实
   // 标注"收录于"。收录与发布相差 >24h 时额外补一个次级"收录于"徽章，
   // 提示这是补收的旧文 —— 新鲜度要看发布时间，而不是收录时间。
-  const pubDate = article.published_at ? new Date(article.published_at) : null
+  const pubDate = article.published_at ? parseApiDate(article.published_at) : null
   const pubValid = pubDate !== null && !Number.isNaN(pubDate.getTime())
   const isEstimated = article.published_at_estimated === true
-  const fetchedDate = article.fetched_at ? new Date(article.fetched_at) : null
+  const fetchedDate = article.fetched_at ? parseApiDate(article.fetched_at) : null
   const fetchedValid =
     fetchedDate !== null && !Number.isNaN(fetchedDate.getTime())
   const primary = pubValid && !isEstimated ? pubDate : fetchedValid ? fetchedDate : null
@@ -123,14 +125,16 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
           )}
 
           <div className="flex-1 min-w-0">
-            <a
-              href={article.url}
-              target="_blank"
-              rel="noopener noreferrer"
+            <Link
+              href={`/articles/${article.article_id ?? article.id}`}
               className="font-medium text-lg hover:text-primary transition-colors line-clamp-2"
+              onClick={() => {
+                const id = article.article_id ?? article.id
+                if (id != null) trackInterest('article_click', { articleId: Number(id) })
+              }}
             >
               {article.title}
-            </a>
+            </Link>
 
             {article.translated && article.title_original && (
               <div className="mt-1 text-xs text-muted-foreground line-clamp-1">

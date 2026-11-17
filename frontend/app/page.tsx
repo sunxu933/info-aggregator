@@ -9,6 +9,7 @@ import { ContentFeed } from '@/components/content-feed'
 import { DomainFilter } from '@/components/domain-filter'
 import { InterestRecs } from '@/components/interest-recs'
 import apiClient from '@/lib/api'
+import { trackInterest } from '@/lib/track'
 import { TrendingUp } from 'lucide-react'
 
 function Top20Sidebar({ domainId }: { domainId: number | null }) {
@@ -47,14 +48,16 @@ function Top20Sidebar({ domainId }: { domainId: number | null }) {
                   {index + 1}
                 </span>
                 <div className="min-w-0">
-                  <a
-                    href={article.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <Link
+                    href={`/articles/${article.article_id ?? article.id}`}
+                    onClick={() => {
+                      const id = article.article_id ?? article.id
+                      if (id != null) trackInterest('article_click', { articleId: Number(id) })
+                    }}
                     className="line-clamp-2 text-sm font-medium hover:text-primary"
                   >
                     {article.title}
-                  </a>
+                  </Link>
                   <div className="mt-0.5 text-xs text-muted-foreground">
                     {article.source_name ?? '未知来源'}
                     {(article.final_score ?? article.final_rank_score) != null && (
@@ -99,14 +102,16 @@ function TrendingSidebar({ domainId }: { domainId: number | null }) {
           <ol className="space-y-2.5">
             {items.slice(0, 5).map((article: any) => (
               <li key={article.id ?? article.article_id}>
-                <a
-                  href={article.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <Link
+                  href={`/articles/${article.article_id ?? article.id}`}
+                  onClick={() => {
+                    const id = article.article_id ?? article.id
+                    if (id != null) trackInterest('article_click', { articleId: Number(id) })
+                  }}
                   className="line-clamp-2 text-sm hover:text-primary"
                 >
                   {article.title}
-                </a>
+                </Link>
                 <div className="text-xs text-muted-foreground">
                   {article.source_name ?? '未知来源'}
                 </div>
@@ -134,7 +139,7 @@ export default function Home() {
         <div className="min-w-0 flex-1">
           <div className="mb-4">
             <h1 className="text-2xl font-bold">内容流</h1>
-            <p className="text-sm text-muted-foreground">为你精选的高质量信息，按评分排序</p>
+            <p className="text-sm text-muted-foreground">为你精选的高质量信息，最新发布优先</p>
           </div>
           <div className="mb-4">
             <DomainFilter
