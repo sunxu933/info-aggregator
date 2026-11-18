@@ -156,8 +156,8 @@ CONTENT_TRANSLATION_PROMPT = """你是专业新闻翻译。把下面的英文新
 async def translate_content(content_text: str) -> str:
     """把英文正文纯文本翻译为中文, 返回译文 (按需调用, 非批量管线)。
 
-    超过 MAX_CONTENT_CHARS 的正文截断后再译 (详情页阅读场景足够,
-    同时控制 DeepSeek token 成本与响应时间)。
+    超过单块上限 (6000 字符) 分块逐段翻译后拼接 —— 单次调用超 max_tokens
+    会反复失败 (2026-11-17 批量事故), 分段后无截断。
 
     Raises:
         ValueError: 正文为空
@@ -165,16 +165,34 @@ async def translate_content(content_text: str) -> str:
     text = (content_text or "").strip()
     if not text:
         raise ValueError("正文为空, 无需翻译")
-    if len(text) > MAX_CONTENT_CHARS:
-        text = text[:MAX_CONTENT_CHARS] + "\n…(原文过长, 译文已截断)"
 
     llm = create_llm_client(settings.scoring_provider)
-    raw = await llm.chat(
-        CONTENT_TRANSLATION_PROMPT.format(content=text),
-        max_tokens=8000,
-        temperature=0,
-    )
-    translated = raw.strip()
-    if not translated:
+    CHUNK = 6000
+
+    if len(text) <= CHUNK:
+        raw = await llm.chat(
+            CONTENT_TRANSLATION_PROMPT.format(content=text),
+            max_tokens=8000,
+            temperature=0,
+        )
+        translated = raw.strip()
+        if not translated:
+            raise ValueError("LLM 返回空译文")
+        return translated
+
+    # 分块: 每块独立翻译后拼接
+    parts = []
+    for i in range(0, len(text), CHUNK):
+        chunk = text[i:i + CHUNK]
+        raw = await llm.chat(
+            CONTENT_TRANSLATION_PROMPT.format(content=chunk),
+            max_tokens=8000,
+            temperature=0,
+        )
+        part = raw.strip()
+        if part:
+            parts.append(part)
+    translated = "\n\n".join(parts)
+    if not translated.strip():
         raise ValueError("LLM 返回空译文")
     return translated

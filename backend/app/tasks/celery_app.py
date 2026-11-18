@@ -369,7 +369,7 @@ if settings.celery_beat_schedule_enabled:
         # （周一工作日开机，比周日命中率高；夜里 3 点的旧时刻从未执行过）
         "cleanup-discoveries": {
             "task": "app.tasks.discovery_tasks.cleanup_discoveries_task",
-            "schedule": crontab(hour=9, minute=20, day_of_week=0),
+            "schedule": crontab(hour=9, minute=20, day_of_week=1),
             "options": {"queue": "discovery"},
         },
         # Cleanup old articles - weekly on Monday at 9:30 AM
@@ -377,7 +377,7 @@ if settings.celery_beat_schedule_enabled:
         # queue behind the work it maintains.
         "cleanup-old-articles": {
             "task": "app.tasks.fetch_tasks.cleanup_old_articles",
-            "schedule": crontab(hour=9, minute=30, day_of_week=0),
+            "schedule": crontab(hour=9, minute=30, day_of_week=1),
             "options": {"queue": "default"},
         },
         # Backfill published_at for stored articles.
@@ -417,6 +417,17 @@ if settings.celery_beat_schedule_enabled:
             "schedule": crontab(minute=40),
             # kwargs 必须在顶层（见 backfill-published-dates 的说明）
             "kwargs": {"limit": settings.translation_batch_size},
+            "options": {"queue": "scoring"},
+        },
+        # Batch-translate article CONTENT (full body) into Chinese.
+        # Runs right after the title/excerpt pass so freshly fetched English
+        # articles get their body translated before readers open them; the
+        # on-demand per-article endpoint (POST /mp/article/{id}/translate)
+        # remains as the instant fallback.
+        "translate-content-batch": {
+            "task": "app.tasks.translation_tasks.translate_content_batch_task",
+            "schedule": crontab(minute=55, hour="*/3"),
+            "kwargs": {"limit": 60},
             "options": {"queue": "scoring"},
         },
         # Stage 2 scoring - every 2 hours
@@ -463,7 +474,7 @@ if settings.celery_beat_schedule_enabled:
         # Cleanup old Top20 - weekly on Monday at 9:50 AM
         "cleanup-old-top20": {
             "task": "app.tasks.scoring_tasks.cleanup_old_top20",
-            "schedule": crontab(hour=9, minute=50, day_of_week=0),
+            "schedule": crontab(hour=9, minute=50, day_of_week=1),
             "options": {"queue": "scoring"},
         },
         # Aggregate feedback - every 6 hours (after scoring rounds)

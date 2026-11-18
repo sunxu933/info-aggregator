@@ -152,6 +152,59 @@ class RSSWorker:
                 f"RSS feed {source.rss_url}: {update.new_entries}/{update.entry_count} entries"
             )
 
+        # 短文回源补抓: 很多站点的 feed 只给一两句 description（如 evtol.travel），
+        # 直接入库会导致详情页"只有摘要没有正文"。这里对正文过短的条目回源
+        # 抓原文页面并用 trafilatura 提取全文（与 web_worker 同一提取器）。
+        articles = await self._backfill_short_content(articles)
+
+        return articles
+
+    async def _backfill_short_content(
+        self, articles: list[ArticleData] | None
+    ) -> list[ArticleData] | None:
+        """对 feed 里正文过短的条目回源抓原文全文。
+
+        阈值 500 字符: 纯 feed 摘要通常 < 400 字; 全文很少短于这个数。
+        单条失败静默跳过（保留 feed 摘要, 不能因为补抓失败丢掉整篇文章）。
+        """
+        if not articles:
+            return articles
+
+        short = [
+            a for a in articles
+            if a.url and (not a.content or len(a.content) < 500)
+        ]
+        if not short:
+            return articles
+
+        from app.services.content_fetcher.parsers.article_parser import ArticleParser
+
+        parser = ArticleParser()
+        client = await self._get_client()
+        filled = 0
+        for a in short:
+            try:
+                resp = await client.get(
+                    a.url,
+                    headers={"User-Agent": "Mozilla/5.0 (compatible; InfoAggregator/1.0)"},
+                )
+                if resp.status_code != 200 or len(resp.text) < 1000:
+                    continue
+                parsed = await parser.parse(a.url, resp.text)
+                if (
+                    parsed
+                    and parsed.content
+                    and len(parsed.content) > max(len(a.content or ""), 500)
+                ):
+                    a.content = parsed.content
+                    if parsed.published_at and not a.published_at:
+                        a.published_at = parsed.published_at
+                    filled += 1
+            except Exception as exc:  # noqa: BLE001 - 补抓失败保留摘要即可
+                self._logger.debug(f"content backfill failed for {a.url}: {exc}")
+
+        if filled:
+            self._logger.info(f"RSS content backfill: {filled}/{len(short)} 短文已回源补全")
         return articles
 
     async def fetch_feed(
