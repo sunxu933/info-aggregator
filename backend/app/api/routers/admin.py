@@ -9,7 +9,7 @@ Provides administrative endpoints:
 """
 
 import logging
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -283,13 +283,80 @@ async def get_system_health(
         health_status = "warning"
         issues.append(f"High recent task failures: {recent_failed} in last hour")
 
+    # Celery worker / broker 状态 —— "任务派发成功却没人执行" 这类问题只有这里能看出来
+    worker_info = await _worker_status()
+
+    if not worker_info["broker_reachable"]:
+        health_status = "critical"
+        issues.append("Celery broker unreachable")
+    elif not worker_info["workers"]:
+        health_status = "warning"
+        issues.append("No Celery worker alive — dispatched tasks will not run")
+    elif sum(worker_info["queued"].values() or [0]) > 0:
+        health_status = "warning"
+        issues.append(f"Tasks queued but unconsumed: {worker_info['queued']}")
+
     return {
         "status": health_status,
         "issues": issues,
         "active_domains": active_domains,
         "running_tasks": running_tasks,
         "recent_failures": recent_failed,
+        "worker": worker_info,
     }
+
+
+async def _worker_status(timeout: float = 3.0) -> dict[str, Any]:
+    """Celery worker 与 broker 的实时状态。
+
+    - broker_reachable: broker (Redis) TCP 能否连上
+    - workers: 存活的 worker 名单 (celery control ping)
+    - queued: 各业务队列里堆积的任务数
+    - always_eager: 当前是不是"任务在 API 进程里同步执行"的开发模式
+
+    排查"接口返回任务已派发, 但库里始终没有对应记录"这类问题时, 这几个字段
+    能直接定位是 broker 不通、worker 没起来, 还是队列名不匹配。
+    """
+    from app.core.config import settings
+    from app.core.task_broker import _broker_reachable
+
+    info: dict[str, Any] = {
+        "broker_reachable": _broker_reachable(),
+        "workers": [],
+        "queued": {},
+        "always_eager": settings.celery_always_eager,
+    }
+    if not info["broker_reachable"]:
+        return info
+
+    try:
+        from app.tasks.celery_app import celery_app
+
+        # control.ping() 返回 [{node: {'ok': 'pong'}}, ...] 列表
+        replies = celery_app.control.ping(timeout=timeout)
+        alive: list[str] = []
+        for reply in replies or []:
+            if isinstance(reply, dict):
+                alive.extend(
+                    str(node)
+                    for node, res in reply.items()
+                    if isinstance(res, dict) and res.get("ok") == "pong"
+                )
+        info["workers"] = sorted(alive)
+    except Exception as exc:  # noqa: BLE001 - 诊断字段, 失败也要返回
+        info["worker_ping_error"] = str(exc)[:120]
+
+    try:
+        from redis.asyncio import from_url
+
+        redis = from_url(settings.celery_broker_url, decode_responses=True, protocol=2)
+        for queue in ("celery", "fetch", "discovery", "scoring"):
+            info["queued"][queue] = await redis.llen(queue)
+        await redis.aclose()
+    except Exception as exc:  # noqa: BLE001
+        info["queue_probe_error"] = str(exc)[:120]
+
+    return info
 
 
 @router.post("/tasks/discover")
@@ -609,14 +676,23 @@ async def get_system_config(
 
 @router.post("/maintenance/reset-stuck-tasks")
 async def reset_stuck_tasks(
-    hours: int = Query(2, ge=1, le=24, description="Hours threshold for stuck tasks"),
+    hours: int = Query(2, ge=0, le=24, description="Hours threshold for stuck tasks"),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """
-    Reset tasks that have been running for too long.
+    Reset tasks that have been stuck for too long.
+
+    两种僵尸状态都要清:
+
+    - ``running``: 跑起来之后没写回终态 (worker 崩了/被 kill)
+    - ``pending``: 任务行建好了但从没开始跑 (派发丢失/队列重投递失败)
+
+    **pending 更隐蔽也更致命**: batch_fetch 会用"有 pending/running 任务的信源"
+    判定为 busy 而跳过, 所以一条僵尸 pending 会让对应信源**永久**不再被抓取
+    (实测 2026-11-19: 157 条 pending 卡住了一批信源)。所以这里一并清理。
 
     Args:
-        hours: Hours threshold
+        hours: Hours threshold (0 = 立即清理所有非终态任务)
         db: Database session
 
     Returns:
@@ -624,21 +700,40 @@ async def reset_stuck_tasks(
     """
     from datetime import timedelta
 
-    cutoff = utcnow_naive() - timedelta(hours=hours)
+    # 两列的时间语义不同 (列约定见 app/utils/timeutils.py):
+    #   started_at  = timestamp without time zone (naive UTC) -> 比 naive cutoff
+    #   created_at  = timestamptz                        -> 比 aware cutoff
+    # 用错一边会直接抛 "can't subtract offset-naive and offset-aware datetimes",
+    # 或者被 PostgreSQL 按会话时区解释, 截止点偏 8 小时导致"刚建的 pending"选不出来。
+    cutoff_naive = utcnow_naive() - timedelta(hours=hours)
+    cutoff_aware = datetime.now(UTC) - timedelta(hours=hours)
 
-    result = await db.execute(
-        select(FetchTask)
-        .where(
-            FetchTask.status == "running",
-            FetchTask.started_at < cutoff
+    running = (
+        await db.execute(
+            select(FetchTask).where(
+                FetchTask.status == "running",
+                FetchTask.started_at < cutoff_naive,
+            )
         )
-    )
-    stuck_tasks = result.scalars().all()
+    ).scalars().all()
+
+    pending = (
+        await db.execute(
+            select(FetchTask).where(
+                FetchTask.status == "pending",
+                FetchTask.created_at < cutoff_aware,
+            )
+        )
+    ).scalars().all()
 
     reset_count = 0
-    for task in stuck_tasks:
+    for task in running:
         task.status = "failed"
         task.error_message = f"Marked as stuck (running > {hours} hours)"
+        reset_count += 1
+    for task in pending:
+        task.status = "failed"
+        task.error_message = f"Marked as stuck (pending > {hours} hours, never started)"
         reset_count += 1
 
     await db.commit()
@@ -646,6 +741,8 @@ async def reset_stuck_tasks(
     return {
         "success": True,
         "hours_threshold": hours,
-        "cutoff_time": cutoff.isoformat(),
+        "cutoff_time": cutoff_aware.isoformat(),
         "tasks_reset": reset_count,
+        "running_reset": len(running),
+        "pending_reset": len(pending),
     }

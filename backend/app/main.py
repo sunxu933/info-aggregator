@@ -52,6 +52,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     init_db 在后台任务中执行: 托管 PG (Neon) 冷启动可能延迟数十秒,
     若阻塞 lifespan 则端口无法监听, 云平台健康检查会杀掉容器。
     """
+    _warn_eager_mode_in_production()
     # Startup
     task = asyncio.create_task(_init_db_quiet())
     yield
@@ -59,6 +60,25 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     task.cancel()
     await close_db()
     await close_redis()
+
+
+def _warn_eager_mode_in_production() -> None:
+    """生产环境必须关掉 Celery eager 模式。
+
+    eager 模式下 ``task.delay()`` 会在调用进程里同步执行, 而 Celery 把任务
+    异常收进 EagerResult 而不是抛出 —— 于是接口照常返回 200, 任务却已经
+    失败且没人知道 (实测 2026-11-19: 云托管容器因此"派发成功却没有记录")。
+    生产环境必须由 worker 消费队列。
+    """
+    if settings.app_env != "production":
+        return
+    if not settings.celery_always_eager:
+        return
+    logger.critical(
+        "CELERY_ALWAYS_EAGER=true in production: tasks will run inline in the API "
+        "process and their failures are swallowed (no worker consumes the queue). "
+        "Set CELERY_ALWAYS_EAGER=false."
+    )
 
 
 async def _init_db_quiet() -> None:
