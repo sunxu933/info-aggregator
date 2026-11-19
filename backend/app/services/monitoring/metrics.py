@@ -76,7 +76,18 @@ def build_fetch_success_metric(
     stalled = False
     stalled_minutes: float | None = None
     if last_success_at is not None:
-        stalled_minutes = (now - last_success_at).total_seconds() / 60.0
+        # fetch_tasks.completed_at 是 naive UTC 列 (列约定见 app/utils/timeutils.py),
+        # 而 now 是 aware UTC —— 直接相减会抛
+        # "can't subtract offset-naive and offset-aware datetimes" (监控任务整条挂掉)。
+        # 这里把 naive 值按 UTC 补齐时区再算。
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=UTC)
+        last = (
+            last_success_at.replace(tzinfo=UTC)
+            if last_success_at.tzinfo is None
+            else last_success_at.astimezone(UTC)
+        )
+        stalled_minutes = (now - last).total_seconds() / 60.0
         stalled = stalled_minutes > FETCH_STALL_HOURS * 60
     elif day_total > 0:
         # 有任务但从来没有一条成功 —— 更严重

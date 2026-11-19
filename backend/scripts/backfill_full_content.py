@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 import httpx
 
 MIN_CONTENT = 500
-CONCURRENCY = 3
+CONCURRENCY = int(os.environ.get("BACKFILL_CONCURRENCY", "6"))
 
 SIGNAL_WORDS = ("阅读原文", "原文链接", "read more", "via", "出处", "来源")
 
@@ -60,18 +60,21 @@ def find_outbound(content_html: str, source_url: str) -> str | None:
 
 
 async def connect_with_retry(max_attempts=5):
-    """Neon 冷启动/网络抖动重试连接。"""
+    """数据库连接 (冷启动/网络抖动重试)。"""
     import asyncpg
+    dsn = _dsn()
+    # 只有 Neon 这类托管库强制 SSL, 自建库 (CVM) 不带 ssl 参数
+    ssl = {"ssl": True} if "neon.tech" in dsn or "amazonaws.com" in dsn else {}
     for attempt in range(1, max_attempts + 1):
         try:
-            conn = await asyncpg.connect(_dsn(), ssl=True, timeout=60, statement_cache_size=0)
+            conn = await asyncpg.connect(dsn, timeout=60, statement_cache_size=0, **ssl)
             return conn
         except Exception as exc:
             wait = min(10 * attempt, 30)
             print(f"connect attempt {attempt}/{max_attempts} failed ({str(exc)[:60]}), retry in {wait}s",
                   flush=True)
             await asyncio.sleep(wait)
-    raise SystemExit("Neon 连接失败（重试耗尽）")
+    raise SystemExit("数据库连接失败（重试耗尽）")
 
 
 async def main():

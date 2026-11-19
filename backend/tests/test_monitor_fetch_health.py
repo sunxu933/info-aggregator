@@ -169,3 +169,33 @@ class TestBothConditions:
         assert result["alarm"] is False  # 95% == 95%，不小于
         result = _metric(window_total=100, window_failed=6)
         assert result["alarm"] is True
+
+
+@pytest.mark.unit
+class TestNaiveTimestampCompatibility:
+    """fetch_tasks.completed_at 是 naive UTC 列 —— 不能与 aware 的 now 直接相减。
+
+    线上症状: 监控任务整条抛
+    "can't subtract offset-naive and offset-aware datetimes",
+    于是抓取健康度指标一直是缺失状态。
+    """
+
+    def test_naive_last_success_at_does_not_raise(self) -> None:
+        """naive 的 last_success_at (UTC 语义) 应能正常算出停滞分钟数。"""
+        result = _metric(last_success_at=(NOW - timedelta(minutes=5)).replace(tzinfo=None))
+        assert result["status"] == "healthy"
+        assert result["stalled_minutes"] == pytest.approx(5.0, abs=0.01)
+
+    def test_naive_and_aware_give_same_result(self) -> None:
+        """naive 与 aware 表示同一时刻时, 结果必须一致。"""
+        aware = _metric(last_success_at=NOW - timedelta(minutes=5))
+        naive = _metric(last_success_at=(NOW - timedelta(minutes=5)).replace(tzinfo=None))
+        assert aware["stalled_minutes"] == naive["stalled_minutes"]
+        assert aware["status"] == naive["status"]
+
+    def test_naive_last_success_at_detects_stall(self) -> None:
+        """naive 且很久没成功 -> 判定停滞。"""
+        result = _metric(
+            last_success_at=(NOW - timedelta(hours=FETCH_STALL_HOURS + 1)).replace(tzinfo=None)
+        )
+        assert result["alarm"] is True

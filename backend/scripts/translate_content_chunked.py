@@ -1,8 +1,17 @@
-"""剩余 220 篇英文正文分段翻译: 长文按 6000 字符切块逐段译后拼接。
+"""存量英文正文批量翻译: ``content_zh IS NULL`` 的文章逐篇译成中文并写回缓存。
 
-- 每篇失败 2 次即标记 content_zh='' (空串 = 放弃标记, 防死循环)
-- 并发 3, DeepSeek 429 退避
-- 增量: 只处理 content_zh IS NULL
+与详情页的按需翻译同一套服务端逻辑, 但这里是后台批处理 —— 保证用户打开
+文章前就已经是中文 (用户诉求: 打开即中文)。
+
+要点:
+- 长文按 6000 字符切块, 逐块翻译后拼接 (单次调用超 max_tokens 会反复失败)
+- 并发可调 (TRANSLATE_CONCURRENCY, 默认 6), DeepSeek 429 退避
+- 单篇失败 2 次即标记 ``content_zh=''`` (空串 = 放弃标记, 防死循环)
+- 增量: 只处理 ``content_zh IS NULL``
+
+用法:
+    cd backend && python scripts/translate_content_chunked.py
+    # DSN 取自环境变量 DATABASE_URL (可从 backend/.env 读), 未设置则报错
 """
 import asyncio
 import os
@@ -10,7 +19,7 @@ import sys
 
 import httpx
 
-backend_root = r"F:\学习\opensearch\info-aggregator\backend"
+backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, backend_root)
 os.chdir(backend_root)
 from dotenv import load_dotenv
@@ -21,7 +30,11 @@ import asyncpg
 
 DEEPSEEK_URL = "https://api.deepseek.com/v1/chat/completions"
 CHUNK = 6000
-CONCURRENCY = 3
+CONCURRENCY = int(os.environ.get("TRANSLATE_CONCURRENCY", "6"))
+BATCH = int(os.environ.get("TRANSLATE_BATCH", "24"))
+# 原文正文过长时保留多少字符 (分块路径本身不限长度, 这里只防极端值)
+MAX_SOURCE_CHARS = int(os.environ.get("TRANSLATE_MAX_SOURCE", "60000"))
+
 
 def _dsn() -> str:
     """数据库 DSN —— 优先读环境变量 DATABASE_URL, 避免把口令写进代码。
@@ -37,6 +50,15 @@ def _dsn() -> str:
         "(可从 backend/.env 里取)"
     )
 
+
+def _ssl_kwargs(dsn: str) -> dict:
+    """只有 Neon 这类托管库强制 SSL, 自建库 (CVM) 不带 ssl 参数。"""
+    host = dsn.split("@")[-1].split("/")[0].split(":")[0]
+    return {"ssl": True} if "neon.tech" in host or "amazonaws.com" in host else {}
+
+
+async def _connect(dsn: str) -> asyncpg.Connection:
+    return await asyncpg.connect(dsn, timeout=60, statement_cache_size=0, **_ssl_kwargs(dsn))
 
 
 async def translate_chunk(client, key, text):
@@ -76,15 +98,15 @@ async def translate_full(client, key, content):
 def strip_html(raw):
     import re
     text = re.sub(r"<script[\s\S]*?</script>", "", raw, flags=re.I)
-    text = re.sub(r"<style[\s\S]*?</style>", "", text, flags=re.I)
+    text = re.sub(r"<style[\s\S]*?</style>", "", raw, flags=re.I)
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
     text = re.sub(r"</(p|div|li|h[1-6]|tr)>", "\n", text, flags=re.I)
     text = re.sub(r"<[^>]+>", "", text)
     for a, b in [("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"')]:
         text = text.replace(a, b)
     text = re.sub(r"\n{2,}", "\n", text).strip()
-    if len(text) > 12000:
-        text = text[:12000] + "\n…(原文过长, 译文已截断)"
+    if len(text) > MAX_SOURCE_CHARS:
+        text = text[:MAX_SOURCE_CHARS] + "\n…(原文过长, 译文已截断)"
     return text
 
 
@@ -93,7 +115,8 @@ async def main():
     key = _provider_api_key(LLMProvider.DEEPSEEK)
     assert key, "missing DEEPSEEK key"
 
-    conn = await asyncpg.connect(_dsn(), ssl=True, timeout=30, statement_cache_size=0)
+    dsn = _dsn()
+    conn = await _connect(dsn)
     sem = asyncio.Semaphore(CONCURRENCY)
     client = httpx.AsyncClient(timeout=240.0)
     ok = fail = skipped = 0
@@ -103,13 +126,13 @@ async def main():
             SELECT id, content FROM articles
             WHERE language != 'zh' AND content IS NOT NULL AND length(content) > 100
               AND content_zh IS NULL AND is_deleted IS NOT TRUE
-            ORDER BY id LIMIT 24""")
+            ORDER BY id LIMIT $1""", BATCH)
         if not rows:
             break
 
         async def worker(row):
             nonlocal ok, fail, skipped
-            wconn = await asyncpg.connect(_dsn(), ssl=True, timeout=30, statement_cache_size=0)
+            wconn = await _connect(dsn)
             async with sem:
                 try:
                     text = strip_html(row["content"])
@@ -124,16 +147,16 @@ async def main():
                         zh, row["id"])
                     ok += 1
                     print(f"  ok id={row['id']} zhlen={len(zh)}", flush=True)
-                except Exception:
+                except Exception as exc:
                     fail += 1
                     await wconn.execute(
                         "UPDATE articles SET content_zh='', updated_at=now() WHERE id=$1", row["id"])
-                    print(f"  fail id={row['id']} (marked skip)", flush=True)
+                    print(f"  fail id={row['id']}: {str(exc)[:60]} (marked skip)", flush=True)
                 finally:
                     await wconn.close()
 
         await asyncio.gather(*(worker(r) for r in rows))
-        print(f"batch done ok={ok} fail={fail}", flush=True)
+        print(f"batch done ok={ok} fail={fail} skipped={skipped}", flush=True)
 
     total = await conn.fetchval("""
         SELECT count(*) FROM articles WHERE language != 'zh'
