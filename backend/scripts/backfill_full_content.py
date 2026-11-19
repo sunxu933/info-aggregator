@@ -14,6 +14,10 @@ import sys
 from urllib.parse import urlparse
 
 import httpx
+from dotenv import load_dotenv
+
+_BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+load_dotenv(os.path.join(_BACKEND_DIR, ".env"))
 
 MIN_CONTENT = 500
 CONCURRENCY = int(os.environ.get("BACKFILL_CONCURRENCY", "6"))
@@ -59,22 +63,29 @@ def find_outbound(content_html: str, source_url: str) -> str | None:
     return None
 
 
-async def connect_with_retry(max_attempts=5):
-    """数据库连接 (冷启动/网络抖动重试)。"""
+async def create_pool(max_attempts=5):
+    """建连接池 (冷启动/网络抖动重试)。
+
+    之前是"每篇文章新建一条连接" —— 1600 多篇 × 并发 6 = 疯狂的连接churn,
+    跑一会儿就被网络层打断 (connection aborted / rejected SSL upgrade)。
+    改成连接池后连接复用, 只在池里借还。
+    """
     import asyncpg
     dsn = _dsn()
     # 只有 Neon 这类托管库强制 SSL, 自建库 (CVM) 不带 ssl 参数
     ssl = {"ssl": True} if "neon.tech" in dsn or "amazonaws.com" in dsn else {}
     for attempt in range(1, max_attempts + 1):
         try:
-            conn = await asyncpg.connect(dsn, timeout=60, statement_cache_size=0, **ssl)
-            return conn
+            return await asyncpg.create_pool(
+                dsn, min_size=1, max_size=CONCURRENCY + 2,
+                timeout=60, statement_cache_size=0, **ssl,
+            )
         except Exception as exc:
             wait = min(10 * attempt, 30)
-            print(f"connect attempt {attempt}/{max_attempts} failed ({str(exc)[:60]}), retry in {wait}s",
+            print(f"pool attempt {attempt}/{max_attempts} failed ({str(exc)[:60]}), retry in {wait}s",
                   flush=True)
             await asyncio.sleep(wait)
-    raise SystemExit("数据库连接失败（重试耗尽）")
+    raise SystemExit("数据库连接池创建失败（重试耗尽）")
 
 
 async def main():
@@ -82,7 +93,8 @@ async def main():
     sys.path.insert(0, backend_root)
 
     from app.services.content_fetcher.parsers.article_parser import ArticleParser
-    conn = await connect_with_retry()
+    pool = await create_pool()
+    conn = await pool.acquire()
     rows = await conn.fetch("""
         SELECT id, url, length(content) AS clen FROM articles
         WHERE content IS NOT NULL AND length(content) < $1 AND is_deleted IS NOT TRUE
@@ -98,8 +110,7 @@ async def main():
 
     async def worker(row):
         nonlocal ok, fail, unchanged
-        wconn = await connect_with_retry(max_attempts=3)
-        async with sem:
+        async with sem, pool.acquire() as wconn:
             try:
                 resp = await client.get(
                     row["url"],
@@ -152,8 +163,6 @@ async def main():
             except Exception as exc:
                 fail += 1
                 print(f"  FAIL id={row['id']}: {str(exc)[:80]}", flush=True)
-            finally:
-                await wconn.close()
 
     await asyncio.gather(*(worker(r) for r in rows))
     print(f"DONE ok={ok} unchanged={unchanged} fail={fail} retranslate={len(retranslate_ids)}",
@@ -162,7 +171,8 @@ async def main():
         ids_str = ",".join(str(i) for i in retranslate_ids)
         print(f"RETRANSLATE IDS: {ids_str}", flush=True)
     await client.aclose()
-    await conn.close()
+    await pool.release(conn)
+    await pool.close()
 
 
 asyncio.run(main())
