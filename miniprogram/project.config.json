@@ -1,6 +1,6 @@
 {
-  "description": "智能资讯聚合平台微信小程序",
-  "appid": "touristappid",
+  "description": "秒知零一微信小程序",
+  "appid": "wx4b465603e28ee9e9",
   "compileType": "miniprogram",
   "libVersion": "latest",
   "projectname": "info-aggregator-miniprogram",

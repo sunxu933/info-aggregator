@@ -167,3 +167,18 @@ _articles_backup_*.json
 
 # 数据库备份 (pg_dump 产物, 不入库)
 backups/
+
+# 数据库备份 (pg_dump 产物) —— 40MB+, 不入库
+*.dump
+backups/
+
+# 云托管部署中间产物 (每次 prepare_upload.py 重新生成)
+backend/deploy/cloud/_upload_dir/
+backend/deploy/cloud/_transfer/
+
+# CVM 运维脚本 —— 含服务器口令/云托管 API Key, 仅本地保留
+cvm.rdp
+cvm_deploy*.bat
+backend/scripts/cvm_pg_setup.py
+backend/scripts/cvm_setup.ps1
+backend/scripts/push_transfer_files.py

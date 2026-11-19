@@ -10,7 +10,7 @@ Covers:
 - GET /api/v1/content/stats/overview - content statistics
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from httpx import AsyncClient
@@ -142,7 +142,7 @@ class TestListItems:
     async def test_with_articles(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Return articles ordered by final_rank_score descending."""
+        """sort=score 时按 final_rank_score 降序返回。"""
         domain = _seed_domain(db_session, "Tech")
         db_session.add(domain)
         await db_session.flush()
@@ -171,7 +171,7 @@ class TestListItems:
 
         # Use min_score=0 to include all articles regardless of score
         response = await client.get(
-            "/api/v1/content/items", params={"min_score": 0}
+            "/api/v1/content/items", params={"min_score": 0, "sort": "score"}
         )
         assert response.status_code == 200
 
@@ -182,6 +182,60 @@ class TestListItems:
         assert data["items"][0]["title"] == "High Score"
         assert data["items"][1]["title"] == "Mid Score"
         assert data["items"][2]["title"] == "Low Score"
+
+    async def test_default_sort_is_newest_first(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """默认排序是时间倒排 —— 最新资讯排在最前面。
+
+        published_at 为空时用 fetched_at 兜底 (published_at 缺失的老文章也能排)。
+        """
+        domain = _seed_domain(db_session, "Tech")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = _seed_source(db_session, domain.id, "TechSource")
+        db_session.add(source)
+        await db_session.flush()
+
+        base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+        articles = [
+            _seed_article(
+                db_session, source.id, domain.id, "Older",
+                final_rank_score=0.9,
+                published_at=base,
+                fetched_at=base,
+            ),
+            _seed_article(
+                db_session, source.id, domain.id, "Newest",
+                final_rank_score=0.3,
+                published_at=base + timedelta(days=2),
+                fetched_at=base + timedelta(days=2),
+            ),
+            _seed_article(
+                db_session, source.id, domain.id, "Middle",
+                final_rank_score=0.6,
+                published_at=base + timedelta(days=1),
+                fetched_at=base + timedelta(days=1),
+            ),
+            # published_at 缺失 —— 走 fetched_at 兜底, 应排在中/旧之间
+            _seed_article(
+                db_session, source.id, domain.id, "NoPublished",
+                final_rank_score=0.5,
+                fetched_at=base + timedelta(days=3),
+            ),
+        ]
+        for a in articles:
+            db_session.add(a)
+        await db_session.commit()
+
+        response = await client.get(
+            "/api/v1/content/items", params={"min_score": 0}
+        )
+        assert response.status_code == 200
+
+        titles = [item["title"] for item in response.json()["items"]]
+        assert titles == ["NoPublished", "Newest", "Middle", "Older"]
 
     async def test_filter_by_domain_id(
         self, client: AsyncClient, db_session: AsyncSession
@@ -319,7 +373,7 @@ class TestListItems:
         await db_session.commit()
 
         response = await client.get(
-            "/api/v1/content/items", params={"min_score": 0.5}
+            "/api/v1/content/items", params={"min_score": 0.5, "sort": "score"}
         )
         assert response.status_code == 200
 

@@ -73,6 +73,7 @@
   "POST /api/v1/interests/accept",
   "POST /api/v1/interests/track",
   "POST /api/v1/monitor/alerts/{alert_id}/ack",
+  "POST /api/v1/mp/article/{article_id}/translate",
   "POST /api/v1/quality/score/batch-trigger",
   "POST /api/v1/quality/score/stage1/{domain_id}",
   "POST /api/v1/quality/score/top20/{domain_id}",

@@ -746,6 +746,9 @@ class TestProcessDomain:
         )
         fetcher.storage.store_article = AsyncMock(side_effect=Exception("DB error"))
         fetcher.deduplicator.hash_dedup.unmark_url = AsyncMock()
+        fetcher.deduplicator.hash_dedup.for_domain = MagicMock(
+            return_value=fetcher.deduplicator.hash_dedup
+        )
 
         with patch.object(
             fetcher, "batch_fetch", new_callable=AsyncMock,
@@ -788,6 +791,9 @@ class TestProcessDomain:
         # store_article 内部 except 会吞异常返回 None
         fetcher.storage.store_article = AsyncMock(return_value=None)
         fetcher.deduplicator.hash_dedup.unmark_url = AsyncMock()
+        fetcher.deduplicator.hash_dedup.for_domain = MagicMock(
+            return_value=fetcher.deduplicator.hash_dedup
+        )
 
         with patch.object(
             fetcher, "batch_fetch", new_callable=AsyncMock,
@@ -829,6 +835,9 @@ class TestProcessDomain:
         )
         fetcher.storage.store_article = AsyncMock(return_value=MagicMock())
         fetcher.deduplicator.hash_dedup.unmark_url = AsyncMock()
+        fetcher.deduplicator.hash_dedup.for_domain = MagicMock(
+            return_value=fetcher.deduplicator.hash_dedup
+        )
 
         with patch.object(
             fetcher, "batch_fetch", new_callable=AsyncMock,

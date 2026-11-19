@@ -11,9 +11,6 @@ import sys
 
 import httpx
 
-NEON_DSN = ("postgresql+asyncpg://neondb_owner:npg_QbN3CmUH6lVa@"
-            "ep-gentle-morning-b3xn4xok-pooler.c-4.ap-southeast-1.aws.neon.tech/neondb"
-            ).replace("postgresql+asyncpg://", "postgresql://", 1)
 DEEPSEEK_URL = "https://api.deepseek.com/v1/chat/completions"
 MAX_CHARS = 12000
 CONCURRENCY = 3
@@ -29,6 +26,21 @@ PROMPT = """你是专业新闻翻译。把下面的英文新闻正文翻译成�
 正文：
 {content}
 """
+
+def _dsn() -> str:
+    """数据库 DSN —— 优先读环境变量 DATABASE_URL, 避免把口令写进代码。
+
+    历史脚本曾把 Neon DSN 硬编码在源码里; Neon 已弃用(配额耗尽), 现在统一
+    走环境变量, 本地脚本用 backend/.env 的值。
+    """
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if url:
+        return url.replace("postgresql+asyncpg://", "postgresql://", 1)
+    raise SystemExit(
+        "缺少 DATABASE_URL —— 先执行: set DATABASE_URL=<你的库 DSN> "
+        "(可从 backend/.env 里取)"
+    )
+
 
 
 def resolve_key() -> str:
@@ -88,7 +100,7 @@ def strip_html(raw: str) -> str:
 async def main():
     key = resolve_key()
     import asyncpg
-    conn = await asyncpg.connect(NEON_DSN, ssl=True, timeout=30, statement_cache_size=0)
+    conn = await asyncpg.connect(_dsn(), ssl=True, timeout=30, statement_cache_size=0)
     sem = asyncio.Semaphore(CONCURRENCY)
     client = httpx.AsyncClient(timeout=180.0)
     ok = fail = 0
@@ -105,7 +117,7 @@ async def main():
         async def worker(row):
             nonlocal ok, fail
             # 独立连接: 共享 asyncpg 连接并发执行会抛 "another operation in progress"
-            wconn = await asyncpg.connect(NEON_DSN, ssl=True, timeout=30, statement_cache_size=0)
+            wconn = await asyncpg.connect(_dsn(), ssl=True, timeout=30, statement_cache_size=0)
             async with sem:
                 try:
                     text = strip_html(row["content"])

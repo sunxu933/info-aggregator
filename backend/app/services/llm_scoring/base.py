@@ -310,13 +310,12 @@ class LLMClient(ABC):
             batch_results = await asyncio.gather(*tasks, return_exceptions=True)
 
             for idx, result in enumerate(batch_results):
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
                 if isinstance(result, Exception):
                     logger.error(f"Error scoring article {i + idx}: {result}")
                     results.append(self._fallback_score(batch[idx], domain))
                 else:
-                    # gather(return_exceptions=True) 时理论上非 Exception 的
-                    # BaseException（如子任务被取消）也会走到这里；正常运行
-                    # 只会是 dict，cast 仅为收窄类型
                     results.append(cast("dict[str, Any]", result))
 
             # 添加延迟避免速率限制

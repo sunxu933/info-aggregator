@@ -49,6 +49,7 @@ class VectorDeduplicator:
         self.embedding_service = embedding_service
         self.threshold = threshold
         self._logger = logger
+        self._embedding_cache: dict[str, np.ndarray | None] = {}
 
         # Validate threshold
         if not 0 <= threshold <= 1:
@@ -188,12 +189,16 @@ class VectorDeduplicator:
         if not self.embedding_service:
             raise RuntimeError("No embedding service available")
 
-        # 占位列表：与 contents 下标一一对齐，空内容保持 None
         results: list[np.ndarray | None] = [None] * len(contents)
+        for index, content in enumerate(contents):
+            if content in self._embedding_cache:
+                results[index] = self._embedding_cache[content]
 
-        # 只收集非空内容的下标，分批请求 API（不发空请求）
-        valid_indices = [i for i, c in enumerate(contents) if c and c.strip()]
-
+        valid_indices = [
+            i
+            for i, content in enumerate(contents)
+            if content and content.strip() and content not in self._embedding_cache
+        ]
         if not valid_indices:
             return results
 
@@ -206,18 +211,15 @@ class VectorDeduplicator:
 
                 if isinstance(embeddings, list):
                     embeddings = np.array(embeddings)
-
                 if len(embeddings) == 0:
-                    # 这一批整体失败/为空：对应槽位保持 None，
-                    # 不影响其他批次
                     continue
 
-                # 按请求下标回填；API 返回行数与请求不一致时只填能对上的
-                # 部分（防御式，宁可留 None 也不错位）
                 for offset, j in enumerate(batch_indices):
                     if offset >= len(embeddings):
                         break
-                    results[j] = np.asarray(embeddings[offset])
+                    vector = np.asarray(embeddings[offset])
+                    results[j] = vector
+                    self._embedding_cache[contents[j]] = vector
 
             return results
 

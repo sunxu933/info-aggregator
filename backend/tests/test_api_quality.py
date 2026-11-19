@@ -41,7 +41,7 @@ def _seed_article(
     source_id: int,
     domain_id: int,
     title: str = "Article",
-    processing_status: str = "fetched",
+    processing_status: str = "pending",
     final_rank_score: float | None = None,
     final_rank_confidence: float | None = None,
     final_rank_percentile: float | None = None,
@@ -82,6 +82,7 @@ def _seed_article(
         p2_reference_quality=p2_reference_quality,
         fetched_at=fetched_at or datetime.utcnow(),
         published_at=published_at or datetime.utcnow(),
+        score_date=(fetched_at or datetime.utcnow()).date(),
         language=language,
     )
 
@@ -143,7 +144,7 @@ class TestTriggerScoring:
         for i in range(3):
             article = _seed_article(
                 db_session, source.id, domain.id, f"Unscored {i}",
-                processing_status="fetched",
+                processing_status="pending",
             )
             db_session.add(article)
         await db_session.commit()
@@ -657,7 +658,7 @@ class TestListUnscoredArticles:
 
         unscored = _seed_article(
             db_session, source.id, domain.id, "Unscored",
-            processing_status="fetched",
+            processing_status="pending",
         )
         scored = _seed_article(
             db_session, source.id, domain.id, "Scored",
@@ -690,7 +691,7 @@ class TestListUnscoredArticles:
         for i in range(5):
             article = _seed_article(
                 db_session, source.id, domain.id, f"Unscored {i}",
-                processing_status="fetched",
+                processing_status="pending",
             )
             db_session.add(article)
         await db_session.commit()
@@ -964,7 +965,7 @@ class TestListUnscoredPagination:
         for i in range(5):
             article = _seed_article(
                 db_session, source.id, domain.id, f"Unscored Skip {i}",
-                processing_status="fetched",
+                processing_status="pending",
             )
             db_session.add(article)
         await db_session.commit()
@@ -1267,7 +1268,7 @@ class TestListUnscoredAdditional:
         for i in range(5):
             article = _seed_article(
                 db_session, source.id, domain.id, f"Unscored {i}",
-                processing_status="fetched",
+                processing_status="pending",
             )
             db_session.add(article)
         await db_session.commit()
@@ -1406,7 +1407,7 @@ class TestTriggerScoringWithManyArticles:
         for i in range(30):
             article = _seed_article(
                 db_session, source.id, domain.id, f"Unscored {i}",
-                processing_status="fetched",
+                processing_status="pending",
             )
             db_session.add(article)
         await db_session.commit()
@@ -1630,7 +1631,7 @@ class TestListUnscoredWithSourceName:
 
         article = _seed_article(
             db_session, source.id, domain.id, "Unscored Article",
-            processing_status="fetched",
+            processing_status="pending",
         )
         db_session.add(article)
         await db_session.commit()
@@ -1737,7 +1738,7 @@ class TestTriggerScoringFullSuccessPath:
         for i in range(5):
             article = _seed_article(
                 db_session, source.id, domain.id, f"Unscored {i}",
-                processing_status="fetched",
+                processing_status="pending",
             )
             db_session.add(article)
 
@@ -2183,7 +2184,7 @@ class TestListUnscoredArticlesWithFields:
         now = datetime.utcnow()
         article = _seed_article(
             db_session, source.id, domain.id, "Unscored With Fields",
-            processing_status="fetched",
+            processing_status="pending",
             fetched_at=now,
         )
         db_session.add(article)
@@ -2198,7 +2199,7 @@ class TestListUnscoredArticlesWithFields:
         # fetched_at field (line 500)
         assert item["fetched_at"] is not None
         # processing_status field (line 501)
-        assert item["processing_status"] == "fetched"
+        assert item["processing_status"] == "pending"
         # source_name field (line 498)
         assert item["source_name"] == "UnscoredSrc"
 
@@ -2216,7 +2217,7 @@ class TestListUnscoredArticlesWithFields:
 
         article = _seed_article(
             db_session, source.id, domain.id, "Fetched At Present",
-            processing_status="fetched",
+            processing_status="pending",
         )
         db_session.add(article)
         await db_session.commit()

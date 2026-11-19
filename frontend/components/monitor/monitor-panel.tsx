@@ -15,6 +15,7 @@ import {
 } from 'recharts'
 import { formatDistanceToNow } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
+import { parseApiDate } from '@/lib/time'
 
 interface MetricResult { status: string; alarm: boolean; message?: string; [k: string]: any }
 interface AlertItem {
@@ -97,11 +98,11 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
   const overall = status?.overall_status || 'unknown'
   const oStyle = STATUS_STYLE[overall] || STATUS_STYLE.unknown
   const checkedAt = status?.checked_at
-    ? formatDistanceToNow(new Date(status.checked_at), { addSuffix: true, locale: zhCN })
+    ? formatDistanceToNow(parseApiDate(status.checked_at), { addSuffix: true, locale: zhCN })
     : '尚未巡检'
 
   const chartData = (historyData?.history || []).map((h: any) => ({
-    time: new Date(h.checked_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+    time: parseApiDate(h.checked_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
     '采集成功率(1h)': h.values?.['fetch_success_rate'] != null ? +(h.values['fetch_success_rate'] * 100).toFixed(1) : null,
     '队列积压': h.values?.['queues'] ?? null,
     'LLM空分率': h.values?.['llm_failure_rate'] != null ? +(h.values['llm_failure_rate'] * 100).toFixed(1) : null,
@@ -210,7 +211,7 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-medium">{a.message}</p>
                       <p className="text-xs text-muted-foreground mt-0.5">
-                        {a.metric_key} · {formatDistanceToNow(new Date(a.last_seen_at), { addSuffix: true, locale: zhCN })}
+                        {a.metric_key} · {formatDistanceToNow(parseApiDate(a.last_seen_at), { addSuffix: true, locale: zhCN })}
                       </p>
                     </div>
                     <Button size="sm" variant="ghost" onClick={() => ackMutation.mutate(a.id)} disabled={ackMutation.isPending}>

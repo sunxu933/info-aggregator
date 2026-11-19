@@ -11,6 +11,8 @@ import { ExternalLink, Filter, Landmark, RefreshCw } from 'lucide-react'
 import apiClient from '@/lib/api'
 import { formatDistanceToNow } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
+import { parseApiDate } from '@/lib/time'
+import { trackInterest } from '@/lib/track'
 
 const ALL = 'all'
 
@@ -25,7 +27,7 @@ const RANGES: { value: string; label: string; days?: number }[] = [
 
 function formatDate(value?: string | null): string {
   if (!value) return '无日期'
-  const d = new Date(value)
+  const d = parseApiDate(value)
   if (Number.isNaN(d.getTime())) return '无日期'
   return d.toLocaleDateString('zh-CN')
 }
@@ -206,6 +208,7 @@ export default function PoliciesPage() {
                     href={doc.url}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={() => trackInterest('article_click', { articleId: Number(doc.id) })}
                     className="font-medium text-lg leading-snug hover:text-primary"
                   >
                     {doc.title}

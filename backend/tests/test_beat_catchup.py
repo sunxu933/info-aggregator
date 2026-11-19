@@ -144,7 +144,7 @@ class TestMaintenanceScheduleWindows:
             entry = schedule[name]
             assert entry["task"] == task_path
             expected = (
-                crontab(hour=hour, minute=minute, day_of_week=0)
+                crontab(hour=hour, minute=minute, day_of_week=1)
                 if cadence == "weekly"
                 else crontab(hour=hour, minute=minute)
             )

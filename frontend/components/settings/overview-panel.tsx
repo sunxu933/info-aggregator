@@ -18,7 +18,7 @@ export function OverviewPanel() {
   const stats = [
     { title: '总领域数', value: statsData?.total_domains ?? '-', icon: Globe, description: '已配置的资讯领域' },
     { title: '信源总数', value: statsData?.total_sources ?? '-', icon: Database, description: '已收录的信源（含已隔离）' },
-    { title: '今日文章', value: statsData?.articles_last_24h ?? '-', icon: Newspaper, description: '今日采集的文章数' },
+    { title: '最近 24 小时', value: statsData?.articles_last_24h ?? '-', icon: Newspaper, description: '最近 24 小时入库的文章数' },
     { title: '文章总量', value: statsData?.total_articles ?? '-', icon: Zap, description: '系统累计文章数' },
   ]
 
@@ -74,7 +74,7 @@ export function OverviewPanel() {
               <div className="text-sm text-muted-foreground">平台健康状态与实时告警</div>
             </Link>
             <a
-              href={`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'}/../docs`}
+              href={`${(process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1').replace(/\/api\/v1\/?$/, '')}/docs`}
               target="_blank"
               rel="noopener noreferrer"
               className="block p-3 rounded-lg hover:bg-accent transition-colors"
@@ -88,12 +88,11 @@ export function OverviewPanel() {
         <Card>
           <CardHeader><CardTitle>系统信息</CardTitle></CardHeader>
           <CardContent className="space-y-4 text-sm">
-            <div className="flex justify-between"><span className="text-muted-foreground">版本:</span><span>1.0.0</span></div>
+            <div className="flex justify-between"><span className="text-muted-foreground">版本:</span><span>0.1.0</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">后端API:</span><span>{process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'}</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">数据库:</span><span>PostgreSQL + pgvector</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">缓存:</span><span>Redis</span></div>
-            <div className="flex justify-between"><span className="text-muted-foreground">嵌入模型:</span><span>MiniMax</span></div>
-            <div className="flex justify-between"><span className="text-muted-foreground">评分模型:</span><span>DeepSeek</span></div>
+            <div className="flex justify-between"><span className="text-muted-foreground">模型:</span><span>由后端环境配置</span></div>
           </CardContent>
         </Card>
       </div>

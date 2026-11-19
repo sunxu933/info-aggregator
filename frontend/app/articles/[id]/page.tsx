@@ -56,6 +56,34 @@ function htmlToParagraphs(html?: string | null): string[] {
   return text.split('\n').filter((line) => line.trim().length > 0)
 }
 
+/** 正文快照是否为带格式 HTML (含图片/标题/表格等标记) */
+function isHtmlContent(content?: string | null): boolean {
+  if (!content) return false
+  return /<(img|figure|h[1-3]|table|ul|ol|strong|em|blockquote)\b/i.test(content)
+}
+
+/** 白名单净化快照 HTML: 只保留安全标签/属性, 图片仅允许 http(s) 外链 */
+function sanitizeRichHtml(html: string): string {
+  let out = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<(iframe|object|embed|form|input|button|nav|header|footer|aside)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1="#"')
+  // 图片: 仅保留 http(s)/data 外链
+  out = out.replace(/<img\b([^>]*)>/gi, (match, attrs: string) => {
+    const srcMatch = attrs.match(/src\s*=\s*(["'])([^"']+)\1/i)
+    if (!srcMatch || !/^https?:\/\//i.test(srcMatch[2])) return ''
+    const safeAttrs = attrs
+      .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/srcset\s*=\s*("[^"]*"|'[^']*')/gi, '')
+    return `<img loading="lazy" ${safeAttrs} style="max-width:100%;height:auto;border-radius:8px;margin:12px 0" />`
+  })
+  // 链接: 一律新窗口
+  out = out.replace(/<a\b([^>]*)>/gi, '<a$1 target="_blank" rel="noopener noreferrer">')
+  return out
+}
+
 function formatDate(value?: string | null, estimated?: boolean): string {
   if (!value) return ''
   const d = new Date(value)
@@ -263,6 +291,12 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
                     以上为 AI 中文翻译，语义以原文为准。
                   </p>
                 </div>
+              ) : isHtmlContent(detail.content) ? (
+                // 原文快照为带格式 HTML (含图片/链接/表格): 直接渲染
+                <div
+                  className="article-rich-content leading-7"
+                  dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(detail.content || '') }}
+                />
               ) : originalParagraphs.length > 0 ? (
                 <div className="space-y-4">
                   {originalParagraphs.map((p, i) => (

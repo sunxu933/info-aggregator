@@ -428,12 +428,17 @@ class TestDomainModel:
         assert "active" in repr_str
 
     async def test_domain_unique_name_constraint(self, db_session: AsyncSession) -> None:
-        """Test that domain names must be unique."""
-        domain1 = Domain(name="UniqueDomain", status="active")
+        """Names are unique within one tenant."""
+        from app.models.user import User
+
+        user = User(username="unique-owner", email="unique@example.com", password_hash="x")
+        db_session.add(user)
+        await db_session.flush()
+        domain1 = Domain(name="UniqueDomain", status="active", user_id=user.id)
         db_session.add(domain1)
         await db_session.commit()
 
-        domain2 = Domain(name="UniqueDomain", status="inactive")
+        domain2 = Domain(name="UniqueDomain", status="inactive", user_id=user.id)
         db_session.add(domain2)
 
         with pytest.raises(IntegrityError):

@@ -3,9 +3,9 @@ Source-related Pydantic schemas for request/response validation.
 """
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from app.schemas.common import TimestampSchema
 
@@ -45,6 +45,8 @@ class SourceUpdate(BaseModel):
     url: str | None = Field(None, max_length=500)
     rss_url: str | None = Field(None, max_length=500)
     source_type: str | None = None
+    domain_id: int | None = None
+    fetch_strategy: Literal["rss", "web_scrape", "search", "api"] | None = None
     is_active: bool | None = None
     status: str | None = None
     fetch_interval_minutes: int | None = Field(
@@ -93,6 +95,12 @@ class SourceMetrics(BaseModel):
     consecutive_failures: int = Field(default=0, ge=0, description="Consecutive failures")
     last_crawl_at: datetime | None = Field(None, description="Last successful crawl")
     last_fetch_at: datetime | None = Field(None, description="Last fetch attempt")
+
+    @field_serializer("last_crawl_at", "last_fetch_at", when_used="json")
+    def serialize_source_time(self, value: datetime | None) -> str | None:
+        from app.utils.timeutils import isoformat_utc
+
+        return isoformat_utc(value)
 
 
 class SourceResponse(SourceBase, SourceQualityScores, SourceMetrics, TimestampSchema):

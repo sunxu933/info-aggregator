@@ -9,8 +9,10 @@
 新领域; 用户点"一键创建"后自动完成建域 + 触发音源自动发现。
 """
 
+import copy
 import json
 import logging
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -20,7 +22,6 @@ import httpx
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.models.article import Article
 from app.models.domain import Domain
 from app.models.scoring_feedback import ScoringFeedback
@@ -32,17 +33,16 @@ PROFILE_WINDOW_DAYS = 14
 MAX_CLICKED_ARTICLES = 30
 MAX_SEARCH_TERMS = 20
 REC_CACHE_TTL_SECONDS = 6 * 3600
+_REC_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 API_URL = "https://api.deepseek.com/v1/chat/completions"
 REQUEST_TIMEOUT_SECONDS = 90.0
 
 
 def _resolve_api_key() -> str | None:
-    for field in ("scoring_api_key", "deepseek_api_key"):
-        value = (getattr(settings, field, "") or "").strip()
-        if value:
-            return value
-    return None
+    from app.services.llm_scoring.factory import LLMProvider, _provider_api_key
+
+    return _provider_api_key(LLMProvider.DEEPSEEK)
 
 
 async def record_signal(
@@ -64,12 +64,13 @@ async def record_signal(
     )
     db.add(row)
     await db.flush()
+    invalidate_recommendations(user_id)
     return row
 
 
 async def collect_profile(db: AsyncSession, user_id: UUID) -> dict[str, Any]:
     """聚合 14 天窗口内的信号, 产出喂给 LLM 的上下文。"""
-    since = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=PROFILE_WINDOW_DAYS)
+    since = datetime.now(UTC) - timedelta(days=PROFILE_WINDOW_DAYS)
 
     # 1) 点击的文章 (按 weight 与新近度排序, 取标题/摘要喂给 LLM)
     clicked = (await db.execute(
@@ -231,7 +232,9 @@ def _parse_recommendations(raw: str) -> list[dict[str, Any]]:
     return out[:3]
 
 
-async def generate_recommendations(db: AsyncSession, user_id: UUID) -> dict[str, Any]:
+async def _generate_recommendations_uncached(
+    db: AsyncSession, user_id: UUID
+) -> dict[str, Any]:
     """画像 -> LLM -> 推荐列表。LLM 不可用时优雅降级为空列表。"""
     profile = await collect_profile(db, user_id)
 
@@ -247,7 +250,10 @@ async def generate_recommendations(db: AsyncSession, user_id: UUID) -> dict[str,
         }
 
     domains = (await db.execute(
-        select(Domain).where(Domain.status == "active")
+        select(Domain).where(
+            Domain.status == "active",
+            Domain.user_id == user_id,
+        )
     )).scalars().all()
     existing_names = _existing_domain_names(domains)
 
@@ -255,36 +261,34 @@ async def generate_recommendations(db: AsyncSession, user_id: UUID) -> dict[str,
     if not api_key:
         return {
             "suggestions": [],
-            "reason": "未配置 LLM API Key(SCORING_API_KEY/DEEPSEEK_API_KEY)",
+            "reason": "未配置 DeepSeek API Key",
             "signal_count": signal_count,
         }
 
     prompt = _build_prompt(profile, existing_names)
-    payload = {
-        "model": "deepseek-chat",
-        "messages": [
-            {"role": "system", "content": "你是严谨的 JSON 输出助手, 只输出 JSON。"},
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.4,
-        "max_tokens": 1500,
-    }
+    from app.services.llm_scoring.factory import create_llm_client
+
+    llm = None
     try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
-            response = await client.post(
-                API_URL,
-                json=payload,
-                headers={"Authorization": f"Bearer {api_key}"},
-            )
-            response.raise_for_status()
-        raw = response.json()["choices"][0]["message"]["content"]
-    except (httpx.HTTPError, KeyError, IndexError) as exc:
+        llm = create_llm_client(
+            "deepseek", api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS
+        )
+        raw = await llm.chat(
+            prompt,
+            max_tokens=1500,
+            temperature=0.4,
+            system="你是严谨的 JSON 输出助手, 只输出 JSON。",
+        )
+    except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
         logger.warning(f"LLM recommendation call failed: {exc}")
         return {
             "suggestions": [],
             "reason": f"LLM 调用失败: {type(exc).__name__}",
             "signal_count": signal_count,
         }
+    finally:
+        if llm is not None:
+            await llm.close()
 
     suggestions = _parse_recommendations(raw)
     # 过滤与现有域重名(大小写不敏感) 与 用户已忽略/已接受的推荐 ——
@@ -306,6 +310,20 @@ async def generate_recommendations(db: AsyncSession, user_id: UUID) -> dict[str,
     }
 
 
+def invalidate_recommendations(user_id: UUID) -> None:
+    _REC_CACHE.pop(str(user_id), None)
+
+
+async def generate_recommendations(db: AsyncSession, user_id: UUID) -> dict[str, Any]:
+    key = str(user_id)
+    cached = _REC_CACHE.get(key)
+    if cached and time.monotonic() - cached[0] < REC_CACHE_TTL_SECONDS:
+        return copy.deepcopy(cached[1])
+    result = await _generate_recommendations_uncached(db, user_id)
+    _REC_CACHE[key] = (time.monotonic(), copy.deepcopy(result))
+    return result
+
+
 async def create_domain_from_recommendation(
     db: AsyncSession,
     user_id: UUID,
@@ -320,7 +338,10 @@ async def create_domain_from_recommendation(
     """
     normalized = (name or "").strip()
     existing = (await db.execute(
-        select(Domain).where(Domain.name == normalized)
+        select(Domain).where(
+            Domain.name == normalized,
+            Domain.user_id == user_id,
+        )
     )).scalar_one_or_none()
     if existing is not None:
         return existing, False

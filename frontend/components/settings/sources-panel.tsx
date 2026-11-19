@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Pencil, Trash2, RefreshCw, ExternalLink } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/use-toast'
 import apiClient from '@/lib/api'
+import { parseApiDate } from '@/lib/time'
 
 const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
   active: { label: '活跃', cls: 'bg-green-100 text-green-700 border-green-200' },
@@ -34,12 +35,21 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
   const { toast } = useToast()
 
   const [search, setSearch] = useState('')
+  const [query, setQuery] = useState('')
+  const [page, setPage] = useState(0)
   const [domainFilter, setDomainFilter] = useState<string>(
     initialDomainId != null ? String(initialDomainId) : 'all',
   )
   const [showInactive, setShowInactive] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<any | null>(null)
+  const pageSize = 50
+
+  useEffect(() => {
+    setPage(0)
+    const timer = setTimeout(() => setQuery(search.trim()), 300)
+    return () => clearTimeout(timer)
+  }, [search])
 
   const { data: domains } = useQuery({
     queryKey: ['settings-domains-meta'],
@@ -47,12 +57,14 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
   })
 
   const { data: sources, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['settings-sources', domainFilter, showInactive],
+    queryKey: ['settings-sources', domainFilter, showInactive, query, page],
     queryFn: () =>
       apiClient.sources.list({
         ...(domainFilter !== 'all' ? { domain_id: Number(domainFilter) } : {}),
         ...(showInactive ? {} : { is_active: true }),
-        limit: 100,
+        ...(query ? { q: query } : {}),
+        skip: page * pageSize,
+        limit: pageSize,
       }),
   })
 
@@ -71,14 +83,9 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
     },
   })
 
-  const rawItems = sources?.items ?? []
-  const items = search
-    ? rawItems.filter(
-        (s: any) =>
-          (s.name ?? '').toLowerCase().includes(search.toLowerCase()) ||
-          (s.url ?? '').toLowerCase().includes(search.toLowerCase()),
-      )
-    : rawItems
+  const items = sources?.items ?? []
+  const total = sources?.total ?? 0
+  const pages = Math.ceil(total / pageSize)
   const domainMap = new Map<number, string>(
     (domains?.items ?? []).map((d: any) => [d.id, d.name] as [number, string]),
   )
@@ -102,7 +109,10 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
           onChange={(e) => setSearch(e.target.value)}
           className="max-w-xs"
         />
-        <Select value={domainFilter} onValueChange={setDomainFilter}>
+        <Select
+          value={domainFilter}
+          onValueChange={(value) => { setDomainFilter(value); setPage(0) }}
+        >
           <SelectTrigger className="w-44"><SelectValue placeholder="全部领域" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">全部领域</SelectItem>
@@ -115,7 +125,7 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
           <input
             type="checkbox"
             checked={showInactive}
-            onChange={(e) => setShowInactive(e.target.checked)}
+            onChange={(e) => { setShowInactive(e.target.checked); setPage(0) }}
             className="accent-primary"
           />
           显示停用
@@ -182,7 +192,7 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
                         </TableCell>
                         <TableCell className="text-muted-foreground">
                           {s.last_fetch_at
-                            ? new Date(s.last_fetch_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+                            ? parseApiDate(s.last_fetch_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
                             : '从未'}
                         </TableCell>
                         <TableCell className="text-right whitespace-nowrap">
@@ -213,6 +223,28 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
             </Table>
           </CardContent>
         </Card>
+      )}
+
+      {pages > 1 && (
+        <div className="flex items-center justify-center gap-3">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={page === 0 || isFetching}
+            onClick={() => setPage((value) => Math.max(0, value - 1))}
+          >
+            上一页
+          </Button>
+          <span className="text-sm text-muted-foreground">第 {page + 1} / {pages} 页，共 {total} 个信源</span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={page + 1 >= pages || isFetching}
+            onClick={() => setPage((value) => value + 1)}
+          >
+            下一页
+          </Button>
+        </div>
       )}
 
       {dialogOpen && (

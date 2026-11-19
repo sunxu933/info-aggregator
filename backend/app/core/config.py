@@ -267,6 +267,13 @@ class Settings(BaseSettings):
     # 微信小程序（mp 端登录）
     wechat_appid: str = Field(default="", description="WeChat mini-program appid")
     wechat_secret: str = Field(default="", description="WeChat mini-program secret")
+    mp_owner_username: str = Field(
+        default="admin",
+        description=(
+            "小程序首次微信登录时把 openid 绑定到该账号 (自用单账号系统, "
+            "保证手机端与 PC 端看到同一批内容); 留空则不绑定, 新建独立空账号"
+        ),
+    )
 
     # Logging
     log_level: str = Field(default="INFO", description="Log level")

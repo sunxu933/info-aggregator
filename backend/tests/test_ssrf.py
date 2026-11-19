@@ -7,7 +7,14 @@ external DNS or network access.
 
 import pytest
 
+from app.core.config import settings
 from app.core.ssrf import SSRFError, validate_outbound_url_sync
+
+
+@pytest.fixture(autouse=True)
+def isolate_outbound_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "outbound_allow_hosts", "")
+    monkeypatch.setattr(settings, "outbound_allow_private", False)
 
 
 @pytest.mark.parametrize(
@@ -55,3 +62,39 @@ def test_allow_private_override() -> None:
         )
         is True
     )
+
+
+def test_redirect_budget_never_fetches_unvalidated_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ipaddress
+
+    import httpx
+
+    from app.services.source_discovery.validators.url_validator import URLValidator
+
+    monkeypatch.setattr(
+        "app.core.ssrf._resolve_host",
+        lambda _host: [ipaddress.ip_address("8.8.8.8")],
+    )
+    validator = URLValidator()
+    requested = []
+
+    def redirect(url: str) -> httpx.Response:
+        requested.append(url)
+        target = (
+            "http://127.0.0.1/private"
+            if len(requested) == 5
+            else f"https://example.com/hop-{len(requested)}"
+        )
+        return httpx.Response(
+            302,
+            headers={"location": target},
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr(validator._client, "get", redirect)
+    result = validator.validate_accessibility("https://example.com/start")
+    validator.close()
+
+    assert result.is_valid is False
+    assert len(requested) == 5
+    assert "http://127.0.0.1/private" not in requested

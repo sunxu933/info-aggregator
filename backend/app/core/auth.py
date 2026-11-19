@@ -71,8 +71,13 @@ async def require_admin(
     The admin JWT is checked first so a stale or wrong key header cannot
     shadow a valid interactive session.
     """
-    if creds is not None and creds.scheme.lower() == "bearer":
-        user_id = verify_token(creds.credentials)
+    token = (
+        creds.credentials
+        if creds is not None and creds.scheme.lower() == "bearer"
+        else request.cookies.get("access_token")
+    )
+    if token:
+        user_id = verify_token(token)
         if user_id is not None:
             result = await session.execute(select(User).where(User.id == user_id))
             user = result.scalar_one_or_none()

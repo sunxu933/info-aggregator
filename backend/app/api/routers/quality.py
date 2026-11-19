@@ -13,7 +13,7 @@ from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -50,6 +50,20 @@ class ScoringTrigger(BaseModel):
     domain_id: int = Field(..., description="Domain ID to score")
     date: str | None = Field(None, description="Date in YYYY-MM-DD format (default: today)")
     force: bool = Field(False, description="Force re-scoring even if already scored")
+
+
+def _score_date_matches(filter_date: Any) -> Any:
+    from datetime import datetime, timedelta
+
+    start = datetime.combine(filter_date, datetime.min.time())
+    return or_(
+        Article.score_date == filter_date,
+        and_(
+            Article.score_date.is_(None),
+            Article.fetched_at >= start,
+            Article.fetched_at < start + timedelta(days=1),
+        ),
+    )
 
 
 @router.post("/score/trigger")
@@ -89,6 +103,7 @@ async def trigger_scoring(
         daily_scoring_workflow,
         domain_id=trigger.domain_id,
         date=score_date,
+        force=trigger.force,
     )
 
     # Estimate completion time based on article count
@@ -96,7 +111,7 @@ async def trigger_scoring(
         select(func.count(Article.id))
         .where(
             Article.domain_id == trigger.domain_id,
-            Article.processing_status == "fetched"
+            Article.processing_status.in_(["pending", "stage1_completed", "stage2_failed"])
         )
     )
     unscored_count = count_result.scalar() or 0
@@ -295,9 +310,7 @@ async def list_domain_scores(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid date format, expected YYYY-MM-DD",
             ) from exc
-        query = query.where(
-            Article.fetched_at >= filter_date
-        )
+        query = query.where(_score_date_matches(filter_date.date()))
     # min_score 是带默认值 0.0 的可选 query 参数，FastAPI 校验后运行时恒为
     # float（不会是 None），cast 仅为类型收窄。
     if cast("float", min_score) > 0:
@@ -408,20 +421,25 @@ async def get_article_scores(
             "weight_importance": 0.3,
         },
         "stage2_scores": {
+            "depth": article.p2_depth_score,
+            "uniqueness": article.p2_uniqueness_score,
+            "relevance": article.p2_relevance_score,
             "citation": {
                 "score": article.p2_citation_score,
-                "description": "Citation-based authority score"
+                "description": "Deprecated alias for depth",
             },
             "cross_link": {
                 "score": article.p2_cross_link_score,
-                "description": "Cross-linking diversity score"
+                "description": "Deprecated alias for uniqueness",
             },
             "reference_count": article.p2_reference_count,
             "reference_quality": article.p2_reference_quality,
             "raw_score": article.p2_raw_score,
-            "weight_citation": 0.40,
-            "weight_cross_link": 0.35,
-            "weight_reference": 0.25,
+            "weight_depth": 0.25,
+            "weight_uniqueness": 0.25,
+            "weight_relevance": 0.25,
+            "weight_timeliness_retention": 0.20,
+            "weight_importance_retention": 0.05,
         },
         "final_score": {
             "score": article.final_rank_score,
@@ -479,9 +497,7 @@ async def get_quality_stats(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid date format, expected YYYY-MM-DD",
             ) from exc
-        base_conditions.append(
-            Article.fetched_at >= filter_date
-        )
+        base_conditions.append(_score_date_matches(filter_date.date()))
 
     # Total scored articles
     total_result = await db.execute(
@@ -597,7 +613,7 @@ async def list_unscored_articles(
 
     query = select(Article).where(
         Article.domain_id == domain_id,
-        Article.processing_status == "fetched",
+        Article.processing_status.in_(["pending", "stage1_completed", "stage2_failed"]),
         Article.final_rank_score.is_(None),
         Article.hidden_by_feedback.is_not(True),
         not_deleted_articles(),
@@ -683,19 +699,28 @@ async def get_feedback_stats(
 
     # Average scores
     avg_relevance = sum(
-        f.corrected_relevance_score or f.auto_relevance_score or 0.5
+        next(
+            (v for v in (f.corrected_relevance_score, f.auto_relevance_score) if v is not None),
+            0.5,
+        )
         for f in feedback_records
     ) / total if total > 0 else 0.0
 
     avg_quality = sum(
-        f.corrected_final_score or f.auto_final_score or 0.5
+        next(
+            (v for v in (f.corrected_final_score, f.auto_final_score) if v is not None),
+            0.5,
+        )
         for f in feedback_records
     ) / total if total > 0 else 0.0
 
     # Good rating percentage (>= 0.6)
     good_count = sum(
         1 for f in feedback_records
-        if (f.corrected_final_score or f.auto_final_score or 0.5) >= 0.6
+        if next(
+            (v for v in (f.corrected_final_score, f.auto_final_score) if v is not None),
+            0.5,
+        ) >= 0.6
     )
     good_percentage = (good_count / total * 100) if total > 0 else 0
 
@@ -726,5 +751,5 @@ async def get_feedback_stats(
         },
         "good_rating_percentage": round(good_percentage, 1),
         "model_accuracy": round(accuracy, 3),
-        "feedback_coverage": round((total / comparison_count * 100) if comparison_count > 0 else 0, 1),
+        "feedback_coverage": round((comparison_count / total * 100) if total > 0 else 0, 1),
     }

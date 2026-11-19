@@ -174,6 +174,8 @@ async def wechat_login(
     code -> openid -> 查/建用户 -> 签发平台 JWT。实现复用
     app/api/routers/mp.py 的 wx_login（同一套 openid 建号/查重逻辑）。
     """
-    from app.api.routers.mp import wx_login_alias
+    from app.api.routers.mp import WxLoginPayload, wx_login_alias
 
-    return await wx_login_alias(request, payload, db)
+    # dict -> 模型: wx_login_alias 内部访问 payload.code 属性
+    result: dict = await wx_login_alias(request, WxLoginPayload(**payload), db)
+    return result

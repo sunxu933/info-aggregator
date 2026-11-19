@@ -113,6 +113,12 @@ class BatchScorer:
             self.alert_threshold = get_settings().scoring_alert_threshold
         except Exception:
             self.alert_threshold = 0.8
+        try:
+            from app.core.config import get_settings
+            self.per_user_daily_limit = get_settings().scoring_daily_limit_per_user
+        except Exception:
+            self.per_user_daily_limit = 0
+        self._owner_id: str | None = None
 
         # 预注册日限额 Lua 脚本（redis-py 会自动处理 EVALSHA → EVAL 降级）。
         # 注册失败或注册结果不可调用（测试桩/极端环境）不致命：运行时
@@ -148,6 +154,8 @@ class BatchScorer:
             评分结果列表，按文章顺序返回
         """
         total = len(articles)
+        owner = domain.get("user_id")
+        self._owner_id = str(owner) if owner is not None else None
         # 占位 None 会在下面按文章顺序全部替换；最终不会残留 None
         results: list[dict[str, Any] | None] = [None] * total
         pending_indices = []  # list of (idx, article, content_hash)
@@ -156,7 +164,7 @@ class BatchScorer:
         # 第一阶段：检查缓存（按 content_hash 语义去重，跨 article_id 也命中）
         if use_cache:
             for idx, article in enumerate(articles):
-                content_hash = self._get_content_hash(article)
+                content_hash = self._get_content_hash(article, domain)
                 cached_score = await self._get_cached_score(content_hash=content_hash)
                 if cached_score:
                     results[idx] = cached_score
@@ -168,7 +176,7 @@ class BatchScorer:
 
             logger.info(f"Found {cached_count} cached scores out of {total} articles")
         else:
-            pending_indices = [(idx, article, self._get_content_hash(article)) for idx, article in enumerate(articles)]
+            pending_indices = [(idx, article, self._get_content_hash(article, domain)) for idx, article in enumerate(articles)]
 
         # 第二阶段：批量调用LLM
         # 2a) Cost control: 先检查日限额，超限直接降级为 default_score（不消耗 LLM 预算）
@@ -176,6 +184,14 @@ class BatchScorer:
             allowed, current_count = await self._check_and_increment_daily(
                 len(pending_indices)
             )
+            if allowed:
+                allowed, current_count = await self._check_and_increment_owner(
+                    len(pending_indices)
+                )
+                if not allowed:
+                    await self._rollback_daily_quota(
+                        len(pending_indices), include_owner=False
+                    )
             if not allowed:
                 logger.error(
                     f"LLM daily limit ({self.daily_limit}) exceeded "
@@ -232,19 +248,16 @@ class BatchScorer:
         """
         return f"llm_score:{self.llm.provider_name}:{self.llm.model}:{article_id}"
 
-    def _get_content_hash(self, article: dict) -> str:
-        """
-        生成文章内容哈希，用于内容级别的缓存
-
-        Args:
-            article: 文章数据
-
-        Returns:
-            内容哈希值
-        """
+    def _get_content_hash(self, article: dict, domain: dict | None = None) -> str:
         content_str = json.dumps({
             "title": article.get("title", ""),
-            "content": article.get("full_content", "") or article.get("content_summary", "")
+            "content": article.get("full_content", "") or article.get("content_summary", ""),
+            "domain": {
+                "id": (domain or {}).get("id"),
+                "name": (domain or {}).get("name"),
+                "description": (domain or {}).get("description"),
+                "keywords": (domain or {}).get("keywords"),
+            },
         }, sort_keys=True, ensure_ascii=False)
 
         return hashlib.sha256(content_str.encode()).hexdigest()[:16]
@@ -258,6 +271,28 @@ class BatchScorer:
     def _daily_counter_key(self) -> str:
         """Return Redis key for today's LLM call counter (UTC)."""
         return f"llm:calls:{datetime.now(UTC).strftime('%Y-%m-%d')}"
+
+    def _owner_counter_key(self) -> str:
+        return (
+            f"llm:calls:user:{self._owner_id}:"
+            f"{datetime.now(UTC).strftime('%Y-%m-%d')}"
+        )
+
+    async def _check_and_increment_owner(self, increment: int) -> tuple[bool, int]:
+        if (
+            self.per_user_daily_limit <= 0
+            or not self.redis
+            or self._owner_id is None
+        ):
+            return True, -1
+        try:
+            allowed, count = await self._run_daily_limit_check(
+                self._owner_counter_key(), increment
+            )
+            return bool(allowed), count
+        except Exception as exc:
+            logger.warning(f"Failed to check per-user daily limit (fail-open): {exc}")
+            return True, -1
 
     async def _check_and_increment_daily(self, increment: int = 1) -> tuple[bool, int]:
         """
@@ -345,20 +380,20 @@ class BatchScorer:
 
         return 1, count
 
-    async def _rollback_daily_quota(self, amount: int) -> None:
-        """
-        A10: LLM 调用失败后回滚本批已 incr 的日限额（尽力而为）。
-
-        批次拿到额度后 LLM 才失败 —— 这次调用实际没有发生，不回滚的话
-        幽灵计数会挤掉后续批次的真实额度。回滚失败只记日志（额度偏保守
-        方向，无害）。
-        """
+    async def _rollback_daily_quota(
+        self, amount: int, include_owner: bool = True
+    ) -> None:
         if not self.redis or amount <= 0:
             return
         try:
             await self.redis.decrby(self._daily_counter_key(), amount)
-        except Exception as e:  # noqa: BLE001 - best effort
+        except Exception as e:
             logger.warning("Failed to roll back daily LLM quota: %s", e)
+        if include_owner and self._owner_id is not None:
+            try:
+                await self.redis.decrby(self._owner_counter_key(), amount)
+            except Exception as e:
+                logger.warning("Failed to roll back per-user LLM quota: %s", e)
 
     async def _get_cached_score(
         self,
@@ -520,11 +555,14 @@ class BatchScorer:
                 await self.redis.delete(cache_key)
                 logger.info(f"Cleared cache for article {article_id}")
             else:
-                # 清除该LLM提供商的所有缓存
-                pattern = f"llm_score:{self.llm.provider_name}:{self.llm.model}:*"
-                keys = []
-                async for key in self.redis.scan_iter(match=pattern):
-                    keys.append(key)
+                patterns = (
+                    f"llm_score:{self.llm.provider_name}:{self.llm.model}:*",
+                    f"llm_score:content:{self.llm.provider_name}:{self.llm.model}:*",
+                )
+                keys = set()
+                for pattern in patterns:
+                    async for key in self.redis.scan_iter(match=pattern):
+                        keys.add(key)
 
                 if keys:
                     await self.redis.delete(*keys)
@@ -635,10 +673,14 @@ class BatchScorer:
             return {"cached_count": 0, "provider": self.llm.provider_name}
 
         try:
-            pattern = f"llm_score:{self.llm.provider_name}:{self.llm.model}:*"
-            keys = []
-            async for key in self.redis.scan_iter(match=pattern):
-                keys.append(key)
+            patterns = (
+                f"llm_score:{self.llm.provider_name}:{self.llm.model}:*",
+                f"llm_score:content:{self.llm.provider_name}:{self.llm.model}:*",
+            )
+            keys = set()
+            for pattern in patterns:
+                async for key in self.redis.scan_iter(match=pattern):
+                    keys.add(key)
 
             return {
                 "cached_count": len(keys),

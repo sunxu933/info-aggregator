@@ -1,25 +1,27 @@
 .domain-scroller {
-  width: calc(100% + 48rpx);
-  margin-left: -24rpx;
+  width: calc(100% + 56rpx);
+  margin-left: -28rpx;
   white-space: nowrap;
 }
 
 .domain-track {
   display: inline-flex;
-  gap: 14rpx;
-  padding: 4rpx 24rpx 12rpx;
+  gap: 12rpx;
+  padding: 4rpx 28rpx 12rpx;
 }
 
 .domain-chip {
   display: inline-flex;
-  min-height: 62rpx;
+  min-height: 88rpx;
   align-items: center;
-  padding: 0 25rpx;
+  justify-content: center;
+  padding: 0 28rpx;
   border: 1rpx solid var(--border);
-  border-radius: 31rpx;
+  border-radius: 44rpx;
   background: var(--surface);
   color: var(--text-secondary);
-  font-size: 24rpx;
+  font-size: 25rpx;
+  transition: transform 160ms ease, background-color 160ms ease;
 }
 
 .domain-chip-active {
@@ -27,4 +29,9 @@
   background: #2563eb;
   color: #ffffff;
   font-weight: 600;
+}
+
+.domain-chip-hover {
+  opacity: 0.78;
+  transform: scale(0.97);
 }

@@ -10,6 +10,7 @@ source of truth for the whole application. This module used to read
 which meant two places to change and silent divergence when the process ran
 with a different working directory.
 """
+import asyncio
 from abc import ABC, abstractmethod
 from typing import cast
 
@@ -247,13 +248,7 @@ class ZhipuEmbeddingService(EmbeddingService):
         return results
 
     async def embed(self, texts: list[str]) -> list[EmbeddingResult]:
-        """
-        Async wrapper that runs the synchronous requests call.
-        Always runs directly (the sync call is non-blocking for our use case).
-        ThreadPoolExecutor is NOT used because it can deadlock in some Windows
-        environments with SSL/requests interaction in async event loops.
-        """
-        return self._sync_embed(texts)
+        return await asyncio.to_thread(self._sync_embed, texts)
 
 
 # ---------------------------------------------------------------------------
@@ -333,7 +328,7 @@ class MiniMaxEmbeddingService(EmbeddingService):
         return results
 
     async def embed(self, texts: list[str]) -> list[EmbeddingResult]:
-        return self._sync_embed(texts)
+        return await asyncio.to_thread(self._sync_embed, texts)
 
 
 # ---------------------------------------------------------------------------

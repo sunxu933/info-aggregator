@@ -1,5 +1,5 @@
 export default definePageConfig({
-  navigationBarTitleText: '房地产政策',
+  navigationBarTitleText: '政策速览',
   enablePullDownRefresh: true,
   onReachBottomDistance: 100
 })

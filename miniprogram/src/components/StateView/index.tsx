@@ -24,7 +24,7 @@ export default function StateView({
 }: Props) {
   if (loading) {
     return (
-      <View className='state-skeleton' aria-label='加载中'>
+      <View className='state-skeleton' aria-label='内容加载中' aria-busy>
         {[0, 1, 2].map((item) => (
           <View className='skeleton-card' key={item}>
             <View className='skeleton-line skeleton-line-title' />
@@ -38,21 +38,25 @@ export default function StateView({
   }
   if (error) {
     return (
-      <View className='state-view card'>
-        <Text className='state-icon'>!</Text>
-        <Text className='state-title'>加载失败</Text>
+      <View className='state-view card' role='alert'>
+        <View className='state-illustration state-illustration-error'><Text>!</Text></View>
+        <Text className='state-title'>暂时没能加载</Text>
         <Text className='state-description'>{error}</Text>
-        {onRetry && <Button className='button button-secondary state-action' onClick={onRetry}>重新加载</Button>}
+        {onRetry && <Button className='button button-primary state-action' hoverClass='button-hover' onClick={onRetry}>重新加载</Button>}
       </View>
     )
   }
   if (empty) {
     return (
       <View className='state-view card'>
-        <Text className='state-symbol'>○</Text>
+        <View className='state-illustration'>
+          <View className='state-document-line' />
+          <View className='state-document-line state-document-line-short' />
+          <View className='state-document-line' />
+        </View>
         <Text className='state-title'>{emptyTitle}</Text>
         {emptyDescription && <Text className='state-description'>{emptyDescription}</Text>}
-        {actionText && onAction && <Button className='button button-secondary state-action' onClick={onAction}>{actionText}</Button>}
+        {actionText && onAction && <Button className='button button-secondary state-action' hoverClass='button-hover' onClick={onAction}>{actionText}</Button>}
       </View>
     )
   }

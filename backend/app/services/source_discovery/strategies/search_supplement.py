@@ -36,13 +36,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
 import yaml
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.ssrf import validate_outbound_url_sync
 from app.models.source_discovery import SourceDiscovery
 
 logger = logging.getLogger(__name__)
@@ -901,28 +902,49 @@ class SearchSupplementStrategy:
         Returns:
             The real target URL, or ``None`` when resolution fails.
         """
+        current_url = url
         try:
-            resp = requests.get(
-                url,
-                headers=self._http_headers(),
-                timeout=self.REDIRECT_RESOLVE_TIMEOUT,
-                allow_redirects=True,
-            )
-        except requests.RequestException as e:
+            for redirect_count in range(6):
+                validate_outbound_url_sync(current_url)
+                resp = requests.get(
+                    current_url,
+                    headers=self._http_headers(),
+                    timeout=self.REDIRECT_RESOLVE_TIMEOUT,
+                    allow_redirects=False,
+                )
+                if resp.status_code not in (301, 302, 303, 307, 308):
+                    break
+                if redirect_count >= 5:
+                    return None
+                location = resp.headers.get("location")
+                if not location:
+                    return None
+                current_url = urljoin(current_url, location)
+                if not _is_engine_host(current_url):
+                    validate_outbound_url_sync(current_url)
+                    return current_url
+            else:
+                return None
+
+            final_url = str(resp.url or "")
+            if final_url and not _is_engine_host(final_url):
+                validate_outbound_url_sync(final_url)
+                return final_url
+
+            match = re.search(r'window\.location\.replace\("([^"]+)"\)', resp.text)
+            if match:
+                target = match.group(1)
+                validate_outbound_url_sync(target)
+                return target
+            match = re.search(r"URL='([^']+)'", resp.text, re.IGNORECASE)
+            if match:
+                target = match.group(1)
+                validate_outbound_url_sync(target)
+                return target
+            return None
+        except (requests.RequestException, ValueError) as e:
             logger.info(f"Redirect resolve failed for {url[:120]}: {e}")
             return None
-
-        final_url = str(resp.url or "")
-        if final_url and not _is_engine_host(final_url):
-            return final_url
-
-        match = re.search(r'window\.location\.replace\("([^"]+)"\)', resp.text)
-        if match:
-            return match.group(1)
-        match = re.search(r"URL='([^']+)'", resp.text, re.IGNORECASE)
-        if match:
-            return match.group(1)
-        return None
 
     # ------------------------------------------------------------------
     # Rate limiting / lifecycle / query building

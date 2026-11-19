@@ -6,7 +6,9 @@
 """
 from datetime import date, datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer
+
+from app.utils.timeutils import isoformat_utc
 
 
 class PolicyDocumentItem(BaseModel):
@@ -30,6 +32,10 @@ class PolicyDocumentItem(BaseModel):
     final_score: float | None = Field(None, description="综合得分")
     excerpt: str | None = Field(None, description="摘要")
 
+    @field_serializer("published_at", when_used="json")
+    def serialize_published_at(self, value: datetime | None) -> str | None:
+        return isoformat_utc(value)
+
 
 class PolicyDocumentListResponse(BaseModel):
     """政策文件列表。"""
@@ -40,6 +46,10 @@ class PolicyDocumentListResponse(BaseModel):
     page_size: int = Field(50, description="每页条数")
     pages: int = Field(0, description="总页数")
     generated_at: datetime = Field(..., description="生成时间")
+
+    @field_serializer("generated_at", when_used="json")
+    def serialize_generated_at(self, value: datetime) -> str:
+        return isoformat_utc(value) or ""
 
 
 class PolicyDomainFacet(BaseModel):

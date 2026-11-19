@@ -117,8 +117,8 @@ def _fetched_batch() -> list[ArticleData]:
             content="gamma news payload gamma news payload gamma news payload",
         ),
         _article(
-            title="Breaking news major event occurred in city district",
-            url="https://example.com/c-near",  # one-word swap vs c
+            title="Breaking news major event occurred in city centers",
+            url="https://example.com/c-near",
             content="gamma news payload paraphrased gamma news payload",
             source_id=2,
         ),
@@ -203,14 +203,13 @@ def _make_mock_redis(*, preseeded_keys: set[str] | None = None) -> AsyncMock:
     return redis
 
 
-def _url_hash_key(url: str) -> str:
-    """Compute the Redis key ``HashDeduplicator`` uses for a URL."""
+def _url_hash_key(url: str, domain_id: int = 1) -> str:
     from urllib.parse import urlparse, urlunparse
 
     parsed = urlparse(url.lower())
     normalized = urlunparse(parsed)
     digest = hashlib.sha256(normalized.encode()).hexdigest()
-    return f"{HashDeduplicator.URL_HASH_PREFIX}{digest}"
+    return f"{HashDeduplicator.URL_HASH_PREFIX}domain:{domain_id}:{digest}"
 
 
 def _content_hash_key(content: str) -> str:
@@ -314,15 +313,9 @@ class TestB5ContentFetchAndDedup:
         assert "https://example.com/b" in urls
         assert "https://example.com/b-dup" not in urls
 
-        # Layer 3: c stays. NOTE: the production ``_title_dedup`` only adds a
-        # duplicate to ``to_remove`` when its OWN normalized title has already
-        # been seen WITHIN ``duplicate_pairs`` (it keys the local ``seen_titles``
-        # dict off the duplicate article, not the representative). For a single
-        # (c-near, c) pair, c-near's own title is novel in that dict, so c-near
-        # is NEVER removed and SURVIVES layer 3. We therefore assert only on
-        # the representative survival (c stays) and rely on the layer-4 vector
-        # collapse plus the final-count assertion below to express the contract.
+        # Layer 3 keeps the representative and removes its near-title duplicate.
         assert "https://example.com/c" in urls
+        assert "https://example.com/c-near" not in urls
 
         # Layer 4: d stays, d-twin (semantic duplicate) is gone.
         assert "https://example.com/d" in urls
@@ -331,10 +324,8 @@ class TestB5ContentFetchAndDedup:
         # The unique survivor is always retained.
         assert "https://example.com/e" in urls
 
-        # Total count: b, c, c-near, d, e -> 5 survivors.
-        # (c-near survives layer 3 due to the production ``_title_dedup`` flaw
-        # documented above; d-twin collapses at layer 4.)
-        assert len(unique) == 5
+        # b, c, d, e survive; near-title and semantic duplicates are removed.
+        assert len(unique) == 4
 
         # Redis was actually exercised by layers 1 & 2 (proves the layers ran).
         assert redis.set.await_count >= 1, (
@@ -377,11 +368,8 @@ class TestB5ContentFetchAndDedup:
         """
         Edge case: when no embedding service is available (the lazy-import
         fallback path in ``ContentFetcher._get_embedding_service``), layer 4
-        is skipped but layers 1-2 still collapse URL/content duplicates.
-        Layer 3's title collapse is unreliable in production (see the
-        happy-path test for the ``_title_dedup`` flaw), so c-near SURVIVES
-        here. The semantic twin (d / d-twin) also SURVIVES in this mode
-        because the vector layer is inert.
+        is skipped but URL/content/title duplicates still collapse. Only the
+        semantic twin (d / d-twin) survives because the vector layer is inert.
         """
         # Same pre-seeding as the happy path so layer 1 still fires.
         preseeded_url_key = _url_hash_key("https://example.com/a")
@@ -407,8 +395,8 @@ class TestB5ContentFetchAndDedup:
         assert "https://example.com/d" in urls
         assert "https://example.com/d-twin" in urls
 
-        # b, c, c-near, d, d-twin, e  -> 6 survivors
-        assert len(unique) == 6
+        # b, c, d, d-twin, e survive when the vector layer is disabled.
+        assert len(unique) == 5
 
     async def test_url_hash_layer_marks_survivors_seen(self) -> None:
         """

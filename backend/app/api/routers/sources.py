@@ -10,7 +10,7 @@ from datetime import UTC, timedelta
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -78,6 +78,7 @@ async def list_sources(
     status: str | None = Query(None, description="Filter by status"),
     source_type: str | None = Query(None, description="Filter by source type"),
     is_active: bool | None = Query(None, description="Filter by active status"),
+    q: str | None = Query(None, max_length=200, description="Search name or URL"),
     skip: int = Query(0, ge=0, description="Number of items to skip"),
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
     session: AsyncSession = Depends(get_db),
@@ -108,6 +109,15 @@ async def list_sources(
         query = query.where(Source.source_type == source_type)
     if is_active is not None:
         query = query.where(Source.is_active == is_active)
+    if q and q.strip():
+        escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        query = query.where(
+            or_(
+                Source.name.ilike(pattern, escape="\\"),
+                Source.url.ilike(pattern, escape="\\"),
+            )
+        )
 
     # Get total count
     count_query = select(func.count()).select_from(query.subquery())
@@ -154,7 +164,10 @@ async def create_source(
 
     # Check for duplicate URL
     existing = await session.execute(
-        select(Source).where(Source.url == source.url)
+        select(Source).where(
+            Source.url == source.url,
+            Source.user_id == current_user.id,
+        )
     )
     if existing.scalar_one_or_none():
         raise HTTPException(
@@ -222,7 +235,10 @@ async def update_source(
     # Check for duplicate URL if URL is being updated
     if source.url and source.url != db_source.url:
         existing = await session.execute(
-            select(Source).where(Source.url == source.url)
+            select(Source).where(
+            Source.url == source.url,
+            Source.user_id == current_user.id,
+        )
         )
         if existing.scalar_one_or_none():
             raise HTTPException(
@@ -230,7 +246,9 @@ async def update_source(
                 detail=f"Source with URL '{source.url}' already exists",
             )
 
-    # Update fields
+    if source.domain_id is not None and source.domain_id != db_source.domain_id:
+        await require_domain_owner(source.domain_id, session, current_user)
+
     update_data = source.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(db_source, field, value)

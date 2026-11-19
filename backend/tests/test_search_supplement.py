@@ -1389,6 +1389,7 @@ class TestRedirectEngineBackends:
             target = str(url)
             if "/link?url=" in target:
                 class _LinkResp:
+                    status_code = 200
                     url = target  # stays on-engine: tiny JS page, not a 302
                     text = (
                         '<meta content="always" name="referrer">'
@@ -1400,6 +1401,7 @@ class TestRedirectEngineBackends:
                 return _LinkResp()
 
             class _SerpResp:
+                status_code = 200
                 url = "https://www.sogou.com/web?query=x"
                 text = self.SERP_HTML
                 def raise_for_status(self): pass
@@ -1432,6 +1434,7 @@ class TestRedirectEngineBackends:
             captured["url"] = str(url)
             captured["params"] = kw.get("params")
             class _Resp:
+                status_code = 200
                 url = "https://www.so.com/s?q=q"
                 text = "<html><body></body></html>"
                 def raise_for_status(self): pass
@@ -1454,11 +1457,13 @@ class TestRedirectEngineBackends:
             target = str(url)
             if "/link?url=" in target:
                 class _LinkResp:
+                    status_code = 200
                     url = target
                     text = "<html><body>no redirect info</body></html>"
                     def raise_for_status(self): pass
                 return _LinkResp()
             class _SerpResp:
+                status_code = 200
                 url = "https://www.sogou.com/web?query=x"
                 text = html
                 def raise_for_status(self): pass
@@ -1474,6 +1479,7 @@ class TestRedirectEngineBackends:
         """A server-side redirect chain lands off-engine → return the final URL."""
         def fake_get(url, **_kw):
             class _Resp:
+                status_code = 200
                 url = "https://www.example.org/real"
                 text = ""
                 def raise_for_status(self): pass
@@ -1507,6 +1513,7 @@ class TestRedirectEngineBackends:
         def fake_get(url, **_kw):
             resolved.append(str(url))
             class _Resp:
+                status_code = 200
                 url = "https://www.example.org/ok"
                 text = ""
                 def raise_for_status(self): pass

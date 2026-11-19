@@ -184,7 +184,7 @@ async def compute_fetch_success_metric(
     day_total, day_failed = await _counts(day_cut)
     last_success_at = (
         await db.execute(
-            select(func.max(FetchTask.created_at)).where(
+            select(func.max(FetchTask.completed_at)).where(
                 FetchTask.status == "completed"
             )
         )

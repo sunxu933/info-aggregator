@@ -1,27 +1,29 @@
 .article-card {
   display: flex;
-  gap: 22rpx;
+  gap: 20rpx;
   padding: 28rpx;
-  transition: transform 120ms ease, opacity 120ms ease;
+  transition: transform 160ms ease, opacity 160ms ease;
 }
 
 .article-card-hover {
-  opacity: 0.86;
-  transform: scale(0.992);
+  opacity: 0.82;
+  transform: scale(0.99);
 }
 
 .article-rank {
   display: flex;
-  width: 52rpx;
-  height: 52rpx;
-  flex: 0 0 52rpx;
+  width: 50rpx;
+  height: 50rpx;
+  flex: 0 0 50rpx;
   align-items: center;
   justify-content: center;
-  border-radius: 16rpx;
+  margin-top: 2rpx;
+  border-radius: 15rpx;
   background: var(--surface-soft);
   color: var(--muted);
-  font-size: 27rpx;
+  font-size: 26rpx;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .article-rank-top {
@@ -40,7 +42,7 @@
   color: var(--text);
   font-size: 31rpx;
   font-weight: 650;
-  line-height: 1.48;
+  line-height: 1.5;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
@@ -59,33 +61,35 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10rpx 14rpx;
+  gap: 8rpx 14rpx;
 }
 
 .article-meta {
-  margin-top: 16rpx;
+  margin-top: 14rpx;
+  color: var(--muted);
   font-size: 22rpx;
 }
 
 .article-source {
-  max-width: 280rpx;
+  max-width: 260rpx;
   overflow: hidden;
   color: var(--text-secondary);
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.article-time, .article-score, .article-top20, .article-policy-tag, .article-policy-number {
+.article-meta-divider {
+  color: var(--border);
+}
+
+.article-score, .article-top20, .article-policy-tag, .article-policy-number {
   padding: 3rpx 10rpx;
   border-radius: 8rpx;
   font-size: 20rpx;
   line-height: 1.55;
 }
 
-.article-time-fresh { background: var(--success-soft); color: var(--success); }
-.article-time-recent { background: var(--primary-soft); color: var(--primary); }
-.article-time-week { background: var(--warning-soft); color: var(--warning); }
-.article-time-old { background: var(--surface-soft); color: var(--muted); }
 .article-score-good { background: var(--success-soft); color: var(--success); }
 .article-score-medium { background: var(--primary-soft); color: var(--primary); }
 .article-score-fair { background: var(--warning-soft); color: var(--warning); }
@@ -108,27 +112,35 @@
 .article-summary {
   display: -webkit-box;
   overflow: hidden;
-  margin-top: 18rpx;
+  margin-top: 16rpx;
   color: var(--text-secondary);
   font-size: 26rpx;
   line-height: 1.7;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
 }
 
 .article-footer {
   justify-content: space-between;
-  margin-top: 20rpx;
-  padding-top: 18rpx;
+  min-height: 48rpx;
+  margin-top: 18rpx;
+  padding-top: 16rpx;
   border-top: 1rpx solid var(--border);
 }
 
 .article-domain {
+  overflow: hidden;
+  max-width: 65%;
   color: var(--muted);
   font-size: 22rpx;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .article-read {
+  display: inline-flex;
+  min-height: 48rpx;
+  align-items: center;
   margin-left: auto;
   color: var(--primary);
   font-size: 23rpx;

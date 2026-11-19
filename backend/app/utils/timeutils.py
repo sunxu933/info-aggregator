@@ -20,3 +20,11 @@ from datetime import UTC, datetime
 def utcnow_naive() -> datetime:
     """Current UTC time as a naive datetime (for timestamp-without-tz columns)."""
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def isoformat_utc(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")

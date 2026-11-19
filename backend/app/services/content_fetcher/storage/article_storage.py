@@ -80,7 +80,9 @@ class ArticleStorage:
         """
         try:
             # Check for existing article by URL
-            existing = await self._find_by_url(article_data.url)
+            existing = await self._find_by_url(
+                article_data.url, article_data.source_id
+            )
 
             if existing:
                 self._logger.debug(f"Article already exists: {article_data.url}")
@@ -126,16 +128,18 @@ class ArticleStorage:
         # bulk 查询成功但库里没有任何已存在文章），不能当成失败 ——
         # 之前 `not existing_map` 把它误判成 bulk 失败，每篇文章多打
         # 一次 _find_by_url，整个批次退化成 N+1。
-        urls = [a.url for a in articles]
-        existing_map = await self._bulk_find_by_urls(urls)
+        existing_map = await self._bulk_find_by_articles(articles)
 
         for article_data in articles:
             try:
                 if existing_map is None:
-                    # Bulk 查询失败：降级为逐条查询（N+1 是降级代价，不是常态）
-                    existing = await self._find_by_url(article_data.url)
+                    existing = await self._find_by_url(
+                        article_data.url, article_data.source_id
+                    )
                 else:
-                    existing = existing_map.get(article_data.url)
+                    existing = existing_map.get(
+                        (article_data.source_id, article_data.url)
+                    )
                 if existing:
                     result = await self._update_article(existing, article_data)
                     results["updated"] += 1
@@ -157,35 +161,30 @@ class ArticleStorage:
 
         return results
 
-    async def _find_by_url(self, url: str) -> Article | None:
-        """
-        Find existing article by URL.
-
-        Args:
-            url: Article URL
-
-        Returns:
-            Article instance or None
-        """
-        result = await self.session.execute(
-            select(Article).where(Article.url == url)
-        )
+    async def _find_by_url(
+        self, url: str, source_id: int | None = None
+    ) -> Article | None:
+        conditions = [Article.url == url]
+        if source_id is not None:
+            conditions.append(Article.source_id == source_id)
+        result = await self.session.execute(select(Article).where(*conditions))
         return result.scalar_one_or_none()
 
-    async def _bulk_find_by_urls(self, urls: list[str]) -> dict[str, Article] | None:
-        """Bulk-load existing articles by URL, keyed by URL.
-
-        Returns:
-            URL → Article 映射；**查询失败**时返回 None（调用方降级为
-            逐条查询）。注意空 dict 是合法结果 —— bulk 查询成功但库里
-            没有任何匹配文章（首次抓取的常态），不能与失败混淆。
-        """
+    async def _bulk_find_by_articles(
+        self, articles: list[ArticleData]
+    ) -> dict[tuple[int | None, str], Article] | None:
         try:
             existing_result = await self.session.execute(
-                select(Article).where(Article.url.in_(urls))
+                select(Article).where(
+                    Article.source_id.in_({a.source_id for a in articles}),
+                    Article.url.in_({a.url for a in articles}),
+                )
             )
-            return {a.url: a for a in existing_result.scalars().all()}
-        except Exception as exc:  # noqa: BLE001 - degrade gracefully
+            return {
+                (a.source_id, a.url): a
+                for a in existing_result.scalars().all()
+            }
+        except Exception as exc:
             self._logger.warning(
                 "Bulk existing-article lookup failed, falling back per item: %s",
                 exc,

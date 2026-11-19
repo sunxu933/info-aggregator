@@ -299,20 +299,23 @@ class URLValidator:
             # SSRF guard: validate every redirect hop (max 5), never let a
             # public URL silently redirect into a private address.
             current_url = format_result.normalized_url
-            for _ in range(5):
+            response: httpx.Response | None = None
+            for redirect_count in range(self._max_redirects + 1):
                 validate_outbound_url_sync(current_url)
                 probe = self._client.get(current_url)
-                if probe.status_code in (301, 302, 303, 307, 308):
-                    location = probe.headers.get("location")
-                    if not location:
-                        current_url = str(probe.url)
-                        break
-                    current_url = urljoin(current_url, location)
-                    continue
-                current_url = str(probe.url)
-                break
+                if probe.status_code not in (301, 302, 303, 307, 308):
+                    response = probe
+                    current_url = str(probe.url)
+                    break
+                if redirect_count >= self._max_redirects:
+                    raise ValueError("Too many redirects")
+                location = probe.headers.get("location")
+                if not location:
+                    raise ValueError("Redirect response has no Location header")
+                current_url = urljoin(current_url, location)
 
-            response = self._client.get(current_url)
+            if response is None:
+                raise ValueError("URL validation did not produce a final response")
             response.raise_for_status()
 
             # Store response metadata

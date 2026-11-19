@@ -1,6 +1,6 @@
 .state-view {
   display: flex;
-  min-height: 360rpx;
+  min-height: 380rpx;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -8,24 +8,39 @@
   text-align: center;
 }
 
-.state-icon, .state-symbol {
+.state-illustration {
   display: flex;
-  width: 72rpx;
-  height: 72rpx;
+  width: 88rpx;
+  height: 88rpx;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  margin-bottom: 24rpx;
-  border-radius: 50%;
-  background: var(--surface-soft);
+  gap: 9rpx;
+  margin-bottom: 26rpx;
+  border-radius: 26rpx;
+  background: var(--primary-soft);
   color: var(--primary);
-  font-size: 38rpx;
-  font-weight: 500;
 }
 
-.state-icon {
+.state-illustration-error {
+  border-radius: 50%;
   background: var(--danger-soft);
   color: var(--danger);
+  font-size: 40rpx;
   font-weight: 700;
+}
+
+.state-document-line {
+  width: 38rpx;
+  height: 6rpx;
+  border-radius: 3rpx;
+  background: currentColor;
+  opacity: 0.72;
+}
+
+.state-document-line-short {
+  width: 26rpx;
+  margin-right: 12rpx;
 }
 
 .state-title {
@@ -43,19 +58,20 @@
 }
 
 .state-action {
+  min-width: 220rpx;
   margin-top: 28rpx;
 }
 
 .state-skeleton {
   display: flex;
   flex-direction: column;
-  gap: 20rpx;
+  gap: 18rpx;
 }
 
 .skeleton-card {
   padding: 30rpx;
   border: 1rpx solid var(--border);
-  border-radius: 24rpx;
+  border-radius: 22rpx;
   background: var(--surface);
 }
 
@@ -74,4 +90,8 @@
 @keyframes skeleton-pulse {
   0%, 100% { opacity: 0.55; }
   50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-line { animation: none; }
 }

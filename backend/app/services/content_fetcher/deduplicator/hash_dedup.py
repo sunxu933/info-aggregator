@@ -28,18 +28,23 @@ class HashDeduplicator:
     # Hash expiration (7 days)
     HASH_EXPIRE_SECONDS = 7 * 24 * 3600
 
-    def __init__(self, redis_client: Redis | None) -> None:
-        """
-        Initialize the hash deduplicator.
-
-        Args:
-            redis_client: Redis client instance (None = skip Redis dedup, fall back to DB only)
-        """
+    def __init__(
+        self, redis_client: Redis | None, scope: int | None = None
+    ) -> None:
         self.redis = redis_client
+        self.scope = scope
         self._redis_available = redis_client is not None
         self._logger = logger
         if not self._redis_available:
             self._logger.warning("HashDeduplicator: Redis unavailable, skipping Redis-based dedup (may allow some duplicates)")
+
+    def for_domain(self, domain_id: int | None) -> "HashDeduplicator":
+        return HashDeduplicator(self.redis, scope=domain_id)
+
+    def _key(self, prefix: str, digest: str) -> str:
+        if self.scope is None:
+            return f"{prefix}{digest}"
+        return f"{prefix}domain:{self.scope}:{digest}"
 
     async def check_url_duplicate(self, url: str) -> bool:
         """
@@ -55,7 +60,7 @@ class HashDeduplicator:
             return False  # Redis unavailable: don't flag as duplicate
 
         url_hash = self.generate_url_hash(url)
-        key = f"{self.URL_HASH_PREFIX}{url_hash}"
+        key = self._key(self.URL_HASH_PREFIX, url_hash)
 
         # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
         redis = cast(Redis, self.redis)
@@ -78,7 +83,7 @@ class HashDeduplicator:
             return  # Redis unavailable: skip marking
 
         url_hash = self.generate_url_hash(url)
-        key = f"{self.URL_HASH_PREFIX}{url_hash}"
+        key = self._key(self.URL_HASH_PREFIX, url_hash)
 
         expire = expire or self.HASH_EXPIRE_SECONDS
         # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
@@ -100,11 +105,19 @@ class HashDeduplicator:
             return  # Redis unavailable: nothing to remove
 
         url_hash = self.generate_url_hash(url)
-        key = f"{self.URL_HASH_PREFIX}{url_hash}"
+        key = self._key(self.URL_HASH_PREFIX, url_hash)
 
         # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
         redis = cast(Redis, self.redis)
         await redis.delete(key)
+
+    async def unmark_content(self, content: str) -> None:
+        if not self._redis_available or not content:
+            return
+        key = self._key(
+            self.CONTENT_HASH_PREFIX, self.generate_content_hash(content)
+        )
+        await cast(Redis, self.redis).delete(key)
 
     async def check_content_duplicate(self, content: str) -> bool:
         """
@@ -123,7 +136,7 @@ class HashDeduplicator:
             return False
 
         content_hash = self.generate_content_hash(content)
-        key = f"{self.CONTENT_HASH_PREFIX}{content_hash}"
+        key = self._key(self.CONTENT_HASH_PREFIX, content_hash)
 
         # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
         redis = cast(Redis, self.redis)
@@ -149,7 +162,7 @@ class HashDeduplicator:
             return
 
         content_hash = self.generate_content_hash(content)
-        key = f"{self.CONTENT_HASH_PREFIX}{content_hash}"
+        key = self._key(self.CONTENT_HASH_PREFIX, content_hash)
 
         expire = expire or self.HASH_EXPIRE_SECONDS
         # _redis_available 已确认为 True，self.redis 非 None；cast 为恒等操作
@@ -174,7 +187,7 @@ class HashDeduplicator:
 
         # Generate keys
         keys = [
-            f"{self.URL_HASH_PREFIX}{self.generate_url_hash(url)}"
+            self._key(self.URL_HASH_PREFIX, self.generate_url_hash(url))
             for url in urls
         ]
 
@@ -210,7 +223,7 @@ class HashDeduplicator:
         async with redis.pipeline() as pipe:
             for url in urls:
                 url_hash = self.generate_url_hash(url)
-                key = f"{self.URL_HASH_PREFIX}{url_hash}"
+                key = self._key(self.URL_HASH_PREFIX, url_hash)
                 pipe.set(key, "1", ex=expire)
 
             await pipe.execute()

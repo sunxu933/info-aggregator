@@ -37,7 +37,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 from celery import chain
-from sqlalchemy import ColumnElement, CursorResult, and_, desc, func, or_, select, update
+from sqlalchemy import ColumnElement, CursorResult, and_, delete, desc, func, or_, select, update
 
 from app.core.config import settings
 from app.db.base import get_db_context
@@ -45,6 +45,7 @@ from app.models.article import Article, ProcessingStatus
 from app.models.domain import Domain
 from app.models.domain_feedback_aggregation import DomainFeedbackAggregation
 from app.models.scoring_feedback import ScoringFeedback
+from app.models.top20_snapshot import Top20Snapshot
 from app.services.llm_scoring.batch_scorer import BatchScorer
 from app.services.llm_scoring.factory import create_llm_client
 from app.services.policy.fields import (
@@ -106,7 +107,10 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     name="app.tasks.scoring_tasks.score_stage1_task",
 )
 def score_stage1_task(
-    self: "Task", domain_id: int | None = None, date: str | None = None
+    self: "Task",
+    domain_id: int | None = None,
+    date: str | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     """
     阶段一评分任务 - 全量文章启发式评分.
@@ -135,7 +139,7 @@ def score_stage1_task(
                 "domains_processed": 0,
             }
     try:
-        return asyncio.run(_score_stage1_async(domain_id, date))
+        return asyncio.run(_score_stage1_async(domain_id, date, force=force))
     except Exception as e:
         logger.error(f"Error in score_stage1_task for domain {domain_id}: {e}", exc_info=True)
 
@@ -202,7 +206,9 @@ async def _score_stage1_all_domains(date: str | None) -> dict[str, Any]:
     }
 
 
-async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[str, Any]:
+async def _score_stage1_async(
+    domain_id: int, date: str | None = None, force: bool = False
+) -> dict[str, Any]:
     """
     阶段一评分的异步实现.
 
@@ -249,23 +255,20 @@ async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[s
                 "articles_scored": 0,
             }
 
-        # 获取当天未进行阶段一评分的文章
+        conditions = [
+            Article.domain_id == domain_id,
+            Article.is_duplicate == False,  # noqa: E712
+            Article.is_deleted == False,  # noqa: E712
+            Article.content.is_not(None),
+            func.length(Article.content) >= 100,
+        ]
+        if not force:
+            conditions.append(Article.p1_relevance_score.is_(None))
         articles_query = (
             select(Article)
-            .where(
-                and_(
-                    Article.domain_id == domain_id,
-                    Article.p1_relevance_score.is_(None),
-                    Article.is_duplicate == False,  # noqa: E712
-                    Article.is_deleted == False,  # noqa: E712
-                    # Skip articles with no meaningful content (fetch failures,
-                    # paywalls, JS-only pages). Prevents garbage data from
-                    # entering the scoring pipeline and polluting Top20.
-                    Article.content.is_not(None),
-                    func.length(Article.content) >= 100,
-                )
-            )
+            .where(and_(*conditions))
             .order_by(Article.fetched_at.desc())
+            .limit(1000)
         )
 
         articles_result = await db.execute(articles_query)
@@ -341,7 +344,20 @@ async def _score_stage1_async(domain_id: int, date: str | None = None) -> dict[s
             # by fetched_at: fetched_at says when the crawler saw the page,
             # score_date says which day's ranking the article belongs to.
             article.score_date = target_date.date()
-            article.transition_to("stage1_completed")
+            if force:
+                for field in (
+                    "p2_reference_count", "p2_reference_quality",
+                    "p2_citation_score", "p2_cross_link_score", "p2_depth_score",
+                    "p2_uniqueness_score", "p2_relevance_score", "p2_raw_score",
+                    "p2_raw_confidence", "final_rank_score", "final_rank_confidence",
+                    "final_rank_percentile", "daily_rank",
+                ):
+                    setattr(article, field, None)
+                article.is_top20 = False
+                article.processing_status = ProcessingStatus.STAGE1_COMPLETED
+                article.error_message = None
+            else:
+                article.transition_to(ProcessingStatus.STAGE1_COMPLETED)
 
             scored_count += 1
 
@@ -734,7 +750,9 @@ def _calculate_importance(article: Article) -> tuple[float, float]:
     # authority_score（0-100 → 0-1），确保始终有可用信号。
     source = article.source
     if source is not None:
-        src_quality = source.quality_score if source.quality_score else None
+        src_quality = (
+            source.quality_score if source.quality_score is not None else None
+        )
         if src_quality is None and source.authority_score is not None:
             src_quality = source.authority_score / 100.0
         if src_quality is not None:
@@ -1052,12 +1070,13 @@ async def _score_stage2_async(
 
         domain_data = {
             "id": domain.id,
+            "user_id": str(domain.user_id) if domain.user_id else None,
             "name": domain.name,
             "description": domain.description or "",
             "keywords": domain.keywords or {},
         }
 
-        # 创建LLM客户端和批量评分器
+        batch_scorer = None
         try:
             # TODO: 从配置或领域设置获取LLM提供商
             llm_client = create_llm_client(settings.scoring_provider)
@@ -1172,6 +1191,9 @@ async def _score_stage2_async(
 
             await db.commit()
             raise
+        finally:
+            if batch_scorer is not None:
+                await batch_scorer.close()
 
 
 @celery_app.task(name="app.tasks.scoring_tasks.aggregate_scores_task")
@@ -1479,7 +1501,7 @@ async def _aggregate_scores_async(
         )
 
         articles_result = await db.execute(articles_query)
-        articles = articles_result.scalars().all()
+        articles = list(articles_result.scalars().all())
 
         semantic_config = domain.semantic_config or {}
 
@@ -1638,10 +1660,13 @@ async def _aggregate_scores_async(
         # 快车道重排时效性（见 recompute_timeliness 参数说明）
         stage1_weights = _resolve_stage1_weights(domain.semantic_config)
 
-        for idx, article in enumerate(articles):
-            # 最终分数 = 阶段一 * 0.3 + 阶段二 * 0.7
-            p1_score = article.p1_raw_score or 0.5
-            p2_score = article.p2_raw_score or 0.5
+        for article in articles:
+            p1_score = (
+                article.p1_raw_score if article.p1_raw_score is not None else 0.5
+            )
+            p2_score = (
+                article.p2_raw_score if article.p2_raw_score is not None else 0.5
+            )
 
             if recompute_timeliness:
                 # 用"今天"重新计算时效性：文章的阶段一分数是**首次评分那天**
@@ -1665,16 +1690,23 @@ async def _aggregate_scores_async(
             # 叠加人工反馈的有界校准（负反馈已在上游隐藏，此处为非隐藏纠偏）。
             final_score, _ = _apply_feedback_calibration(final_score, article)
 
-            # 百分位排名 (0-100)
-            percentile = ((total_count - idx) / total_count) * 100 if total_count > 0 else 0
-
             article.final_rank_score = final_score
-            article.final_rank_confidence = 0.8  # 综合置信度
-            article.final_rank_percentile = percentile
-            # 'completed' 是终态: 这里只重算分数, 不改变状态, 否则会触发
-            # Illegal transition。'stage2_completed' 才推进到 'completed'。
+            article.final_rank_confidence = 0.8
             if article.processing_status == ProcessingStatus.STAGE2_COMPLETED:
                 article.transition_to(ProcessingStatus.COMPLETED)
+
+        articles.sort(
+            key=lambda article: (
+                article.final_rank_score
+                if article.final_rank_score is not None
+                else float("-inf")
+            ),
+            reverse=True,
+        )
+        for idx, article in enumerate(articles):
+            article.final_rank_percentile = (
+                ((total_count - idx) / total_count) * 100 if total_count > 0 else 0
+            )
 
         await db.commit()
 
@@ -1922,7 +1954,7 @@ async def _generate_top20_async(
     async with get_db_context() as db:
         # 获取领域
         domain_result = await db.execute(
-            select(Domain).where(Domain.id == domain_id)
+            select(Domain).where(Domain.id == domain_id).with_for_update()
         )
         domain = domain_result.scalar_one_or_none()
 
@@ -1934,11 +1966,6 @@ async def _generate_top20_async(
                 "top20_count": 0,
             }
 
-        # Clear the previous Top20 markers for this domain -- ALL of them,
-        # not just the ones fetched within today's window. The old code
-        # cleared by a fetched_at range, so every day added a fresh set of 20
-        # flags on top of the older ones (a domain accumulated 84 flagged
-        # articles whose daily_rank repeated 4-5 times).
         await db.execute(
             update(Article)
             .where(
@@ -1948,6 +1975,12 @@ async def _generate_top20_async(
                 )
             )
             .values(is_top20=False, daily_rank=None)
+        )
+        await db.execute(
+            delete(Top20Snapshot).where(
+                Top20Snapshot.domain_id == domain_id,
+                Top20Snapshot.score_date == target_date.date(),
+            )
         )
 
         # 合格文章（已完成评分，非重复，未删除，且属于目标评分日）
@@ -2006,10 +2039,20 @@ async def _generate_top20_async(
                 "message": "No qualified articles for Top20",
             }
 
-        # 标记Top20并设置排名
+        generated_at = datetime.now(UTC)
         for rank, article in enumerate(top_articles, start=1):
             article.is_top20 = True
             article.daily_rank = rank
+            db.add(
+                Top20Snapshot(
+                    domain_id=domain_id,
+                    article_id=article.id,
+                    score_date=target_date.date(),
+                    daily_rank=rank,
+                    final_score=article.final_rank_score,
+                    generated_at=generated_at,
+                )
+            )
 
         await db.commit()
 
@@ -2025,7 +2068,9 @@ async def _generate_top20_async(
 
 
 @celery_app.task(name="app.tasks.scoring_tasks.daily_scoring_workflow")
-def daily_scoring_workflow(domain_id: int, date: str | None = None) -> dict[str, Any]:
+def daily_scoring_workflow(
+    domain_id: int, date: str | None = None, force: bool = False
+) -> dict[str, Any]:
     """
     每日评分工作流 - 按顺序执行完整评分流程。
 
@@ -2060,7 +2105,7 @@ def daily_scoring_workflow(domain_id: int, date: str | None = None) -> dict[str,
             # Step 2: 为文章生成 embedding（幂等，已有则跳过）
             generate_article_embeddings.si(domain_id, date),
             # Step 3: Stage1 cosine similarity 评分
-            score_stage1_task.si(domain_id, date),
+            score_stage1_task.si(domain_id, date, force),
             # Step 4: Stage2 LLM 评分
             score_stage2_task.si(domain_id, date),
             # Step 5: 分数聚合

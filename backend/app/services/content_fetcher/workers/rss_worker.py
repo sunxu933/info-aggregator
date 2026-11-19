@@ -6,6 +6,7 @@ comprehensive error handling and retry logic.
 """
 
 import asyncio
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -164,7 +165,12 @@ class RSSWorker:
     ) -> list[ArticleData] | None:
         """对 feed 里正文过短的条目回源抓原文全文。
 
-        阈值 500 字符: 纯 feed 摘要通常 < 400 字; 全文很少短于这个数。
+        两级流程:
+        1. 回源 feed 条目链接页, rich_html 模式提取 (保留图片/格式)。
+        2. 聚合导读源 (如 AIHOT/36kr 快讯) 页面可能仍是"导读 + 外链原文",
+           从补抓到的 content 中解析"阅读原文"外链, 若外链域名不同于当前源
+           则继续回源外链页取真正的原文 (取最长者)。
+
         单条失败静默跳过（保留 feed 摘要, 不能因为补抓失败丢掉整篇文章）。
         """
         if not articles:
@@ -184,21 +190,48 @@ class RSSWorker:
         filled = 0
         for a in short:
             try:
+                best_content = a.content or ""
+                best_url = a.url
+
+                # 第一级: 回源 feed 条目页 (rich_html 保留图片与格式)
                 resp = await client.get(
                     a.url,
                     headers={"User-Agent": "Mozilla/5.0 (compatible; InfoAggregator/1.0)"},
                 )
-                if resp.status_code != 200 or len(resp.text) < 1000:
-                    continue
-                parsed = await parser.parse(a.url, resp.text)
-                if (
-                    parsed
-                    and parsed.content
-                    and len(parsed.content) > max(len(a.content or ""), 500)
-                ):
-                    a.content = parsed.content
-                    if parsed.published_at and not a.published_at:
-                        a.published_at = parsed.published_at
+                if resp.status_code == 200 and len(resp.text) >= 1000:
+                    parsed = await parser.parse(a.url, resp.text, rich_html=True)
+                    if parsed and parsed.content and len(parsed.content) > len(best_content):
+                        best_content = parsed.content
+                        if parsed.published_at and not a.published_at:
+                            a.published_at = parsed.published_at
+
+                # 第二级: 聚合源跳转 —— content 里含外链原文 (常见锚文本:
+                # 阅读原文/原文链接/Read more/via), 且外链域名 ≠ 当前源域名时继续抓
+                outbound = self._find_outbound_original_link(best_content, a.url)
+                if outbound and len(best_content) < 2000:
+                    try:
+                        resp2 = await client.get(
+                            outbound,
+                            headers={"User-Agent": "Mozilla/5.0 (compatible; InfoAggregator/1.0)"},
+                        )
+                        if resp2.status_code == 200 and len(resp2.text) >= 1000:
+                            parsed2 = await parser.parse(outbound, resp2.text, rich_html=True)
+                            if (
+                                parsed2
+                                and parsed2.content
+                                and len(parsed2.content) > len(best_content)
+                            ):
+                                best_content = parsed2.content
+                                a.url = outbound
+                                if parsed2.title:
+                                    a.title = parsed2.title
+                                if parsed2.published_at and not a.published_at:
+                                    a.published_at = parsed2.published_at
+                    except Exception as exc:  # noqa: BLE001
+                        self._logger.debug(f"outbound backfill failed {outbound}: {exc}")
+
+                if len(best_content) > len(a.content or ""):
+                    a.content = best_content
                     filled += 1
             except Exception as exc:  # noqa: BLE001 - 补抓失败保留摘要即可
                 self._logger.debug(f"content backfill failed for {a.url}: {exc}")
@@ -206,6 +239,45 @@ class RSSWorker:
         if filled:
             self._logger.info(f"RSS content backfill: {filled}/{len(short)} 短文已回源补全")
         return articles
+
+    def _find_outbound_original_link(self, content_html: str, source_url: str) -> str | None:
+        """从 (聚合源) 正文里解析"真正的原文"外链。
+
+        判据: <a href> 为 http(s) 完整链接、域名与当前文章域名不同、
+        锚文本含"阅读原文/原文链接/Read more/via/出处"等信号。
+        返回第一个命中的链接 (相对地址跳过)。
+        """
+        from urllib.parse import urlparse
+
+        if not content_html or "<a" not in content_html:
+            return None
+        anchors = re.findall(
+            r'<a[^>]+href=["\'](https?://[^"\']+)["\'][^>]*>([\s\S]{0,120}?)</a>',
+            content_html, re.I,
+        )
+        try:
+            own_host = urlparse(source_url).hostname or ""
+        except Exception:
+            own_host = ""
+        signal_words = ("阅读原文", "原文链接", "原文", "read more", "via", "出处", "来源")
+        for href, anchor in anchors:
+            anchor_l = anchor.lower()
+            try:
+                host = urlparse(href).hostname or ""
+            except Exception:
+                continue
+            if host and own_host and host != own_host:
+                if any(w in anchor_l for w in signal_words) or "阅读原文" in anchor:
+                    return href
+        # 无锚文本信号时: 取第一个不同域名的链接 (聚合页正文通常只有一个出站链接)
+        for href, anchor in anchors:
+            try:
+                host = urlparse(href).hostname or ""
+            except Exception:
+                continue
+            if host and own_host and host != own_host:
+                return href
+        return None
 
     async def fetch_feed(
         self,

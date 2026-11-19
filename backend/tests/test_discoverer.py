@@ -818,7 +818,7 @@ class TestSourceDiscovererValidateAndStore:
 
         call_count = 0
 
-        async def mock_find(url: str):
+        async def mock_find(url: str, domain_id: int | None = None):
             nonlocal call_count
             call_count += 1
             if url == "https://dup.com":

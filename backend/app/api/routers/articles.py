@@ -23,6 +23,7 @@ from app.core.authz import not_deleted_articles, require_domain_owner
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.source import Source
+from app.models.top20_snapshot import Top20Snapshot
 from app.models.user import User
 from app.schemas.article import (
     ArticleListResponse,
@@ -82,8 +83,8 @@ def _article_to_response_dict(article: Article) -> "dict[str, Any]":
             "p1_raw_score", "p1_raw_confidence",
             "p2_reference_count", "p2_reference_quality",
             "p2_citation_score", "p2_cross_link_score",
-            "p2_depth_score", "p2_uniqueness_score",
-            "p2_raw_score", "p2_raw_confidence",
+            "p2_depth_score", "p2_uniqueness_score", "p2_relevance_score",
+            "p2_raw_score", "p2_raw_confidence", "score_date",
             "final_rank_score", "final_rank_confidence", "final_rank_percentile",
             "is_top20", "daily_rank", "hidden_by_feedback",
             "human_relevance_score", "human_quality_score",
@@ -118,6 +119,62 @@ def _user_article_scope(user_id: "str | UUID") -> ColumnElement[bool]:
     return Article.source_id.in_(
         select(Source.id).where(Source.user_id == user_id)
     )
+async def _read_top20_snapshot(
+    session: AsyncSession,
+    user: User,
+    domain_id: int | None,
+    score_date: date,
+    domain_name: str | None,
+) -> Top20Response | None:
+    query = (
+        select(Top20Snapshot)
+        .join(Article, Article.id == Top20Snapshot.article_id)
+        .options(selectinload(Top20Snapshot.article).selectinload(Article.source))
+        .where(
+            Top20Snapshot.score_date == score_date,
+            _user_article_scope(user.id),
+            not_deleted_articles(),
+            Article.hidden_by_feedback.is_not(True),
+        )
+        .order_by(Top20Snapshot.daily_rank)
+    )
+    if domain_id is not None:
+        query = query.where(Top20Snapshot.domain_id == domain_id)
+    snapshots = list((await session.execute(query)).scalars().all())
+    if not snapshots:
+        return None
+
+    items = []
+    for snapshot in snapshots:
+        article = snapshot.article
+        published_at, estimated = display_published_at(article)
+        items.append(
+            Top20Item(
+                rank=snapshot.daily_rank,
+                article_id=article.id,
+                title=display_title(article),
+                title_original=article.title,
+                translated=bool(article.title_zh),
+                url=article.url,
+                source_name=article.source.name if article.source else "Unknown",
+                published_at=published_at,
+                published_at_estimated=estimated,
+                final_score=round(snapshot.final_score, 4),
+                percentile=round(article.final_rank_percentile or 0, 2),
+                excerpt=display_excerpt(article),
+                **policy_fields(article),
+            )
+        )
+    return Top20Response(
+        domain_id=domain_id,
+        domain_name=domain_name or "All Domains",
+        score_date=score_date,
+        items=items,
+        total_articles=len(items),
+        generated_at=max(snapshot.generated_at for snapshot in snapshots),
+    )
+
+
 async def get_article_or_404(
     article_id: int,
     session: AsyncSession,
@@ -260,6 +317,17 @@ async def get_global_top20(
         # volume). require_domain_owner 404s for domains the caller does not own.
         domain = await require_domain_owner(domain_id, session, current_user)
 
+    if score_date:
+        snapshot = await _read_top20_snapshot(
+            session,
+            current_user,
+            domain_id,
+            score_date,
+            domain.name if domain else None,
+        )
+        if snapshot is not None:
+            return snapshot
+
     # Set date filter (optional): the scoring day, not the fetch time.
     date_condition: ColumnElement[bool]
     if score_date:
@@ -298,8 +366,7 @@ async def get_global_top20(
     if domain_id is not None:
         base_conditions.append(Article.domain_id == domain_id)
 
-    # Get top 20 articles — 条目查询额外要求 is_top20（榜单是打分任务产出的
-    # Top20 集合，不是分数前 20 的重新计算）。
+    # 全局榜按最终分排序；daily_rank 只在各自领域内有意义。
     query = (
         select(Article)
         .options(selectinload(Article.source))
@@ -309,7 +376,7 @@ async def get_global_top20(
                 Article.is_top20.is_(True),
             )
         )
-        .order_by(func.coalesce(Article.daily_rank, 9999).asc(), desc(Article.final_rank_score))
+        .order_by(desc(Article.final_rank_score), desc(Article.id))
         .limit(20)
     )
     query = query.where(_user_article_scope(current_user.id))
@@ -378,6 +445,17 @@ async def get_top20(
     """
     # Verify the caller owns this domain before revealing anything about it.
     domain = await require_domain_owner(domain_id, session, current_user)
+
+    if score_date:
+        snapshot = await _read_top20_snapshot(
+            session,
+            current_user,
+            domain_id,
+            score_date,
+            domain.name if domain else None,
+        )
+        if snapshot is not None:
+            return snapshot
 
     # Set date filter (optional): the scoring day, not the fetch time.
     date_condition: ColumnElement[bool]

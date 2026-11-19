@@ -827,8 +827,8 @@ class TestPromoteDiscovery:
         )
         source = result.scalar_one()
         assert source.authority_score == 50.0
-        assert source.quality_score == 0.5
-        assert source.status == "pending"
+        assert source.quality_score is None
+        assert source.status == "active"
         assert source.is_active is True
         assert source.source_type == "blog"
         assert source.discovery_method == "web_crawl"
@@ -1865,7 +1865,7 @@ class TestPromoteDiscoveryFullSuccessPath:
         assert source.authority_score == 72.0
         assert source.authority_confidence == 0.85
         assert source.quality_score == 0.75
-        assert source.status == "pending"
+        assert source.status == "active"
         assert source.is_active is True
 
         # Verify discovery is promoted
@@ -1911,7 +1911,7 @@ class TestPromoteDiscoveryFullSuccessPath:
         )
         source = result.scalar_one()
         assert source.authority_score == 50.0
-        assert source.quality_score == 0.5
+        assert source.quality_score is None
 
 
 @pytest.mark.asyncio

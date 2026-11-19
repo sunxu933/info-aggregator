@@ -23,8 +23,8 @@ actually uses.
 Trade-offs
 ----------
 * No persistence across beat restarts — every restart re-evaluates cron
-  expressions from "now".  This is acceptable for the dev/single-process
-  use case this project targets; cron triggers naturally catch up.
+  expressions from "now". Celery does not replay missed cron ticks by itself;
+  the application provides explicit catch-up markers for daily/maintenance jobs.
 * No multi-beat coordination — only one beat process should run, and the
   in-memory store is per-process.  Standard Celery advice anyway.
 

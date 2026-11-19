@@ -1,5 +1,5 @@
 export default definePageConfig({
-  navigationBarTitleText: '精选内容',
+  navigationBarTitleText: '秒知零一',
   enablePullDownRefresh: true,
   onReachBottomDistance: 100
 })

@@ -47,7 +47,7 @@ async def test_trigger_scoring_success(db_session: AsyncSession, client: AsyncCl
             title=f"Article {i}",
             url=f"https://techblog.com/article-{i}",
             fetched_at=now - timedelta(hours=i),
-            processing_status="fetched",
+            processing_status="pending",
         )
         for i in range(5)
     ]
@@ -478,7 +478,9 @@ async def test_get_quality_stats(db_session: AsyncSession, client: AsyncClient):
         db_session.add(article)
     await db_session.commit()
 
-    response = await client.get(f"/api/v1/quality/stats/{domain.id}?date=2024-01-15")
+    response = await client.get(
+        f"/api/v1/quality/stats/{domain.id}?date={now.strftime('%Y-%m-%d')}"
+    )
 
     assert response.status_code == 200
     data = response.json()
@@ -520,7 +522,7 @@ async def test_list_unscored_articles(db_session: AsyncSession, client: AsyncCli
             title=f"Unscored {i}",
             url=f"https://politicalnews.com/unscored-{i}",
             fetched_at=now - timedelta(hours=i),
-            processing_status="fetched",
+            processing_status="pending",
         )
         for i in range(3)
     ]
@@ -548,7 +550,7 @@ async def test_list_unscored_articles(db_session: AsyncSession, client: AsyncCli
 
     # Verify all items are unscored
     for item in data["items"]:
-        assert item["processing_status"] == "fetched"
+        assert item["processing_status"] == "pending"
 
 
 @pytest.mark.asyncio
@@ -963,7 +965,7 @@ async def test_batch_scoring_trigger(db_session: AsyncSession, client: AsyncClie
             title=f"Domain1 Article {i}",
             url=f"https://multisource.com/d1-{i}",
             fetched_at=now - timedelta(hours=i),
-            processing_status="fetched",
+            processing_status="pending",
         )
         article2 = Article(
             source_id=source.id,
@@ -971,7 +973,7 @@ async def test_batch_scoring_trigger(db_session: AsyncSession, client: AsyncClie
             title=f"Domain2 Article {i}",
             url=f"https://multisource.com/d2-{i}",
             fetched_at=now - timedelta(hours=i),
-            processing_status="fetched",
+            processing_status="pending",
         )
         db_session.add_all([article1, article2])
     await db_session.commit()

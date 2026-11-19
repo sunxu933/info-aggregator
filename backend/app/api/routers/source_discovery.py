@@ -302,10 +302,14 @@ async def promote_discovery(
         fetch_strategy=discovery.fetch_strategy,
         source_type=discovery.source_type,
         discovery_method=discovery.discovery_method,
-        authority_score=discovery.authority_estimate or 50.0,
+        authority_score=(
+            discovery.authority_estimate
+            if discovery.authority_estimate is not None
+            else 50.0
+        ),
         authority_confidence=discovery.confidence,
-        quality_score=discovery.quality_estimate or 0.5,
-        status="pending",
+        quality_score=discovery.quality_estimate,
+        status="active",
         is_active=True,
     )
 

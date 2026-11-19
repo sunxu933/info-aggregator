@@ -24,7 +24,7 @@ os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
 
 env = os.environ.copy()
 env["PYTHONPATH"] = str(BACKEND_DIR)
-# .env 含中文注释, 强制 UTF-8 模式避免 GBK 解码崩溃
+# 统一源码/日志 UTF-8；.env 仍需保持 ASCII 以兼容 starlette Config
 env["PYTHONUTF8"] = "1"
 
 

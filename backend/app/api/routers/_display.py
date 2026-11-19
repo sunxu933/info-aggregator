@@ -6,6 +6,8 @@
 
 from typing import Any
 
+from app.utils.timeutils import isoformat_utc
+
 
 def display_published_at(article: Any) -> tuple[str | None, bool]:
     """返回 (展示用时间 ISO 字符串, 是否为"收录时间"估算)。
@@ -28,11 +30,11 @@ def display_published_at(article: Any) -> tuple[str | None, bool]:
     """
     published = getattr(article, "published_at", None)
     if published is not None:
-        return published.isoformat(), False
+        return isoformat_utc(published), False
 
     fetched = getattr(article, "fetched_at", None)
     if fetched is not None:
-        return fetched.isoformat(), True
+        return isoformat_utc(fetched), True
 
     return None, False
 
@@ -53,7 +55,7 @@ def time_fields(article: Any) -> dict[str, Any]:
     return {
         "published_at": ts,
         "published_at_estimated": estimated,
-        "fetched_at": fetched.isoformat() if fetched is not None else None,
+        "fetched_at": isoformat_utc(fetched),
     }
 
 

@@ -1,18 +1,23 @@
 import { useRef, useState } from 'react'
-import { Text, View } from '@tarojs/components'
+import { ScrollView, Text, View } from '@tarojs/components'
 import Taro, { useDidShow, usePullDownRefresh, useReachBottom } from '@tarojs/taro'
+import ArticleCard from '../../components/ArticleCard'
 import StateView from '../../components/StateView'
 import { api } from '../../services/api'
 import { ensureSession, redirectToLogin } from '../../services/auth'
 import { errorMessage } from '../../services/request'
 import { readCache, writeCache } from '../../services/storage'
 import type { Article, PolicyFacets } from '../../types/api'
-import { openArticle } from '../../utils/navigation'
-import { formatRelative } from '../../utils/date'
+import { getArticleId } from '../../utils/article'
+import { mergeUniqueById } from '../../utils/merge'
 import './index.css'
 
 const PAGE_SIZE = 20
 type PolicyCache = { facets: PolicyFacets; items: Article[]; total: number }
+
+function cacheKey(owner: string, region: string | null, docType: string | null): string {
+  return `${owner}.policy.${region ?? 'all'}.${docType ?? 'all'}`
+}
 
 export default function PolicyPage() {
   const [ready, setReady] = useState(false)
@@ -28,42 +33,46 @@ export default function PolicyPage() {
   const requestId = useRef(0)
   const initialized = useRef(false)
 
-  const cacheId = `policy.${region ?? 'all'}.${docType ?? 'all'}`
-
-  function applyCache(owner: string, r: string | null, d: string | null) {
-    const cache = readCache<PolicyCache>(`${owner}.${cacheId}`)
-    if (cache?.data) {
-      setFacets(cache.data.facets)
-      setItems(cache.data.items)
-      setTotal(cache.data.total)
-    }
+  function applyCache(owner: string, nextRegion: string | null, nextType: string | null) {
+    const cache = readCache<PolicyCache>(cacheKey(owner, nextRegion, nextType))
+    setFacets(cache?.data.facets || null)
+    setItems(cache?.data.items || [])
+    setTotal(cache?.data.total || 0)
   }
 
-  async function load(reset: boolean, owner = userId, r = region, d = docType) {
+  async function load(
+    reset: boolean,
+    owner = userId,
+    nextRegion = region,
+    nextType = docType,
+    current = items
+  ) {
     const sequence = ++requestId.current
     if (reset) setLoading(true)
     else setLoadingMore(true)
     setError(null)
     try {
-      const facetsResponse = await api.policy.facets()
-      const page = await api.policy.list({
-        region: r ?? undefined,
-        docType: d ?? undefined,
-        skip: reset ? 0 : items.length,
-      })
+      const [facetsResponse, page] = await Promise.all([
+        facets ? Promise.resolve(facets) : api.policy.facets(),
+        api.policy.list({
+          region: nextRegion ?? undefined,
+          docType: nextType ?? undefined,
+          skip: reset ? 0 : current.length
+        })
+      ])
       if (sequence !== requestId.current) return
-      const nextItems = reset ? page.items : [...items, ...page.items]
-      const facetsData: PolicyFacets = facetsResponse || { regions: [], doc_types: [], authorities: [], domains: [] }
+      const nextItems = reset ? page.items : mergeUniqueById(current, page.items, getArticleId)
+      const facetsData = facetsResponse || { regions: [], doc_types: [], authorities: [], domains: [] }
       setFacets(facetsData)
       setItems(nextItems)
       setTotal(page.total ?? 0)
-      writeCache(`${owner}.${cacheId}`, {
-        data: { facets: facetsData, items: nextItems, total: page.total ?? 0 },
-        savedAt: new Date().toISOString()
+      writeCache<PolicyCache>(cacheKey(owner, nextRegion, nextType), {
+        facets: facetsData,
+        items: nextItems,
+        total: page.total ?? 0
       })
-    } catch (err) {
-      if (sequence !== requestId.current) return
-      setError(errorMessage(err))
+    } catch (cause) {
+      if (sequence === requestId.current) setError(errorMessage(cause))
     } finally {
       if (sequence === requestId.current) {
         setLoading(false)
@@ -73,12 +82,15 @@ export default function PolicyPage() {
   }
 
   usePullDownRefresh(async () => {
-    await load(true)
-    Taro.stopPullDownRefresh()
+    try {
+      await load(true)
+    } finally {
+      Taro.stopPullDownRefresh()
+    }
   })
 
   useReachBottom(() => {
-    if (!loading && !loadingMore && items.length < total) load(false)
+    if (!loading && !loadingMore && items.length < total) void load(false)
   })
 
   useDidShow(async () => {
@@ -87,68 +99,97 @@ export default function PolicyPage() {
     try {
       const user = await ensureSession()
       setUserId(user.id)
-      setReady(true)
       applyCache(user.id, region, docType)
+      setReady(true)
       await load(true, user.id, region, docType)
     } catch {
+      setLoading(false)
       redirectToLogin()
     }
   })
 
-  function pickRegion(value: string | null) {
-    setRegion(value)
-    load(true, userId, value, docType)
+  function changeFilter(nextRegion: string | null, nextType: string | null) {
+    if (nextRegion === region && nextType === docType) return
+    setRegion(nextRegion)
+    setDocType(nextType)
+    applyCache(userId, nextRegion, nextType)
+    void load(true, userId, nextRegion, nextType, [])
   }
 
-  function pickDocType(value: string | null) {
-    setDocType(value)
-    load(true, userId, region, value)
-  }
+  const hasFilters = region !== null || docType !== null
 
   return (
-    <View className='policy-page'>
-      <View className='pol-hero'>
-        <View className='pol-hero-title'>房地产政策 · 新政速览</View>
-        <View className='pol-hero-sub'>供给侧 / 改造更新 / 行业治理 / 调控工具 / 交易信贷</View>
-        <View className='pol-stats'>
-          <View className='pol-stat'><Text className='num'>{total}</Text><Text className='lbl'>在库政策</Text></View>
-          <View className='pol-stat'><Text className='num'>{facets?.regions?.length ?? 0}</Text><Text className='lbl'>覆盖地区</Text></View>
-          <View className='pol-stat'><Text className='num'>{facets?.doc_types?.length ?? 0}</Text><Text className='lbl'>文种</Text></View>
+    <View className='page'>
+      <View className='container'>
+        <View className='policy-hero'>
+          <Text className='policy-eyebrow'>POLICY RADAR</Text>
+          <Text className='policy-hero-title'>政策速览</Text>
+          <Text className='policy-hero-sub'>集中跟踪地区、文种与最新发布动态</Text>
+          <View className='policy-stats'>
+            <View className='policy-stat'><Text className='policy-stat-value'>{total}</Text><Text className='policy-stat-label'>当前结果</Text></View>
+            <View className='policy-stat'><Text className='policy-stat-value'>{facets?.regions.length ?? 0}</Text><Text className='policy-stat-label'>覆盖地区</Text></View>
+            <View className='policy-stat'><Text className='policy-stat-value'>{facets?.doc_types.length ?? 0}</Text><Text className='policy-stat-label'>政策文种</Text></View>
+          </View>
         </View>
-      </View>
 
-      <View className='chip-row'>
-        <View className={`chip ${region === null ? 'on' : ''}`} onClick={() => { setRegion(null); load(true, userId, null, docType) }}>全国</View>
-        {(facets?.regions ?? []).slice(0, 8).map((r) => (
-          <View key={r} className={`chip ${region === r ? 'on' : ''}`} onClick={() => { setRegion(r); load(true, userId, r, docType) }}>{r}</View>
-        ))}
-      </View>
-      <View className='chip-row chip-row-2nd'>
-        <View className={`chip small ${docType === null ? 'on' : ''}`} onClick={() => { setDocType(null); load(true, userId, region, null) }}>全部文种</View>
-        {(facets?.doc_types ?? []).slice(0, 6).map((d) => (
-          <View key={d} className={`chip small ${docType === d ? 'on' : ''}`} onClick={() => { setDocType(d); load(true, userId, region, d) }}>{d}</View>
-        ))}
-      </View>
-
-      <StateView loading={loading} error={error} empty={items.length === 0} emptyTitle='该筛选下暂无政策' onRetry={() => load(true)} />
-      {items.length > 0 && (
-        <View className='pol-list'>
-          {items.map((article) => (
-            <View key={article.id} className='pol-item' onClick={() => openArticle(article.id)}>
-              <View className='pol-tag-row'>
-                {(article.title.match(/(意见|通知|办法|条例|细则|方案|措施)/g) ?? []).slice(0, 1).map((tag) => (
-                  <Text key={tag} className='pol-tag red'>{tag}</Text>
-                ))}
-                {article.domain_name ? <Text className='pol-tag'>{article.domain_name}</Text> : null}
-              </View>
-              <View className='pol-title'>{article.title}</View>
-              <View className='pol-meta'>{formatRelative(article.published_at ?? article.fetched_at)}</View>
+        <View className='policy-filter' aria-label='政策筛选'>
+          <View className='policy-filter-heading'>
+            <Text>地区</Text>
+            {hasFilters && <Text className='policy-filter-reset' onClick={() => changeFilter(null, null)}>重置筛选</Text>}
+          </View>
+          <ScrollView scrollX enhanced showScrollbar={false} className='policy-filter-scroll'>
+            <View className='policy-filter-track'>
+              <View className={`policy-chip ${region === null ? 'policy-chip-active' : ''}`} hoverClass='pressable-hover' onClick={() => changeFilter(null, docType)}>全国</View>
+              {(facets?.regions || []).map((item) => (
+                <View key={item} className={`policy-chip ${region === item ? 'policy-chip-active' : ''}`} hoverClass='pressable-hover' onClick={() => changeFilter(item, docType)}>{item}</View>
+              ))}
             </View>
-          ))}
-          {loadingMore && <View className='loading-more'>加载中…</View>}
-          {items.length >= total && items.length > 0 && <View className='end-line'>已加载全部政策</View>}
+          </ScrollView>
+          <View className='policy-filter-heading policy-filter-type'>文种</View>
+          <ScrollView scrollX enhanced showScrollbar={false} className='policy-filter-scroll'>
+            <View className='policy-filter-track'>
+              <View className={`policy-chip ${docType === null ? 'policy-chip-active' : ''}`} hoverClass='pressable-hover' onClick={() => changeFilter(region, null)}>全部文种</View>
+              {(facets?.doc_types || []).map((item) => (
+                <View key={item} className={`policy-chip ${docType === item ? 'policy-chip-active' : ''}`} hoverClass='pressable-hover' onClick={() => changeFilter(region, item)}>{item}</View>
+              ))}
+            </View>
+          </ScrollView>
         </View>
-      )}
+
+        <View className='section-heading'>
+          <Text className='section-title'>政策文件</Text>
+          <Text className='section-note'>最新发布 · {total} 份</Text>
+        </View>
+
+        {!ready || (loading && items.length === 0) ? (
+          <StateView loading />
+        ) : error && items.length === 0 ? (
+          <StateView error={error} onRetry={() => load(true)} />
+        ) : items.length === 0 ? (
+          <StateView
+            empty
+            emptyTitle='没有符合条件的政策'
+            emptyDescription={hasFilters ? '当前组合较精确，可重置筛选查看全部政策。' : '政策采集与整理完成后会展示在这里。'}
+            actionText={hasFilters ? '重置筛选' : undefined}
+            onAction={hasFilters ? () => changeFilter(null, null) : undefined}
+          />
+        ) : (
+          <>
+            {error && (
+              <View className='notice notice-error'>
+                <Text>{error}</Text>
+                <Text className='notice-retry' onClick={() => load(items.length < total && !loading ? false : true)}>重试</Text>
+              </View>
+            )}
+            <View className='list-gap'>
+              {items.map((article) => <ArticleCard key={getArticleId(article)} article={article} />)}
+            </View>
+            <View className='list-footer'>
+              {loadingMore ? '正在加载更多…' : items.length < total ? '继续上拉加载更多' : `已显示全部 ${total} 份政策`}
+            </View>
+          </>
+        )}
+      </View>
     </View>
   )
 }

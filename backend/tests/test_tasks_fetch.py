@@ -598,9 +598,10 @@ class TestBatchFetchTask:
 
         assert result["success"] is True
         assert result["total_sources"] == 2
-        assert result["successful_fetches"] == 2
+        assert result["successful_fetches"] == 0
         assert result["failed_fetches"] == 0
-        assert result["total_articles"] == 8
+        assert result["total_articles"] == 0
+        assert result["completed_inline"] is False
 
     @pytest.mark.asyncio
     async def test_batch_fetch_by_source_ids(self, db_session):

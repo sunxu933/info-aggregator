@@ -59,6 +59,10 @@ class FetchTask(Base, IntegerIDMixin, TimestampMixin):
         nullable=True,
     )
 
+    dispatch_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, unique=True
+    )
+
     # Task configuration
     task_type: Mapped[str] = mapped_column(
         String(50),

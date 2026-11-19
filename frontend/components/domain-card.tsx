@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { Pencil, Trash2 } from 'lucide-react'
+import { parseApiDate } from '@/lib/time'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -126,7 +127,7 @@ export function DomainCard({ domain, onEdit, onDelete }: DomainCardProps) {
               )}
               {domain.created_at && (
                 <div className="text-muted-foreground text-xs">
-                  创建于 {new Date(domain.created_at).toLocaleDateString('zh-CN')}
+                  创建于 {parseApiDate(domain.created_at).toLocaleDateString('zh-CN')}
                 </div>
               )}
             </div>

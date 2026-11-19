@@ -777,30 +777,24 @@ class TestSetStage2Weights:
     """Test stage 2 weight modification."""
 
     def test_set_stage2_weights(self, aggregator: ScoreAggregator) -> None:
-        """Test setting custom stage 2 weights."""
-        aggregator.set_stage2_weights(
-            depth=0.6, uniqueness=0.2, relevance=0.2
-        )
+        aggregator.set_stage2_weights(depth=0.6, uniqueness=0.2, relevance=0.2)
 
-        assert abs(aggregator.s2_depth_w - 0.6) < 0.001
-        assert abs(aggregator.s2_uniqueness_w - 0.2) < 0.001
-        assert abs(aggregator.s2_relevance_w - 0.2) < 0.001
+        assert aggregator.s2_depth_w == pytest.approx(0.45)
+        assert aggregator.s2_uniqueness_w == pytest.approx(0.15)
+        assert aggregator.s2_relevance_w == pytest.approx(0.15)
 
     def test_set_stage2_weights_normalization(
         self, aggregator: ScoreAggregator
     ) -> None:
-        """Test that stage 2 weights are normalized to sum to 1.0."""
-        aggregator.set_stage2_weights(
-            depth=7, uniqueness=2, relevance=1
-        )
+        aggregator.set_stage2_weights(depth=7, uniqueness=2, relevance=1)
 
         total = aggregator.s2_depth_w + aggregator.s2_uniqueness_w + aggregator.s2_relevance_w
-        assert abs(total - 1.0) < 0.001
+        assert total == pytest.approx(0.75)
+        assert total + aggregator.STAGE2_TIMELINESS_RETENTION + aggregator.STAGE2_HEURISTIC_RETENTION == pytest.approx(1.0)
 
     def test_set_stage2_weights_affects_aggregation(
         self, aggregator: ScoreAggregator
     ) -> None:
-        """Test that changing stage 2 weights affects aggregation."""
         article = {
             "depth_score": 1.0,
             "uniqueness_score": 0.0,
@@ -809,37 +803,29 @@ class TestSetStage2Weights:
             "p1_importance_score": 0.5,
         }
 
-        aggregator.set_stage2_weights(
-            depth=1.0, uniqueness=0.0, relevance=0.0
-        )
+        aggregator.set_stage2_weights(depth=1.0, uniqueness=0.0, relevance=0.0)
         score_high_depth = aggregator.aggregate_stage2(article)
-
-        aggregator.set_stage2_weights(
-            depth=0.0, uniqueness=1.0, relevance=0.0
-        )
+        aggregator.set_stage2_weights(depth=0.0, uniqueness=1.0, relevance=0.0)
         score_high_uniqueness = aggregator.aggregate_stage2(article)
 
         assert score_high_depth > score_high_uniqueness
 
     def test_set_stage2_weights_large_values(self) -> None:
-        """Test stage 2 weights with very large values are normalized correctly."""
         agg = ScoreAggregator()
         agg.set_stage2_weights(depth=2000, uniqueness=1000, relevance=500)
 
         total = agg.s2_depth_w + agg.s2_uniqueness_w + agg.s2_relevance_w
-        assert abs(total - 1.0) < 0.001
-        # 2000/3500 ≈ 0.5714, 1000/3500 ≈ 0.2857, 500/3500 ≈ 0.1429
-        assert abs(agg.s2_depth_w - (2000 / 3500)) < 0.001
-        assert abs(agg.s2_uniqueness_w - (1000 / 3500)) < 0.001
-        assert abs(agg.s2_relevance_w - (500 / 3500)) < 0.001
+        assert total == pytest.approx(0.75)
+        assert agg.s2_depth_w == pytest.approx(0.75 * 2000 / 3500)
+        assert agg.s2_uniqueness_w == pytest.approx(0.75 * 1000 / 3500)
+        assert agg.s2_relevance_w == pytest.approx(0.75 * 500 / 3500)
 
     def test_set_stage2_weights_zero_value_excluded(self) -> None:
-        """Test stage 2 weights with one zero value normalizes remaining two."""
         agg = ScoreAggregator()
         agg.set_stage2_weights(depth=0.0, uniqueness=0.4, relevance=0.6)
 
         total = agg.s2_depth_w + agg.s2_uniqueness_w + agg.s2_relevance_w
-        assert abs(total - 1.0) < 0.001
-        assert abs(agg.s2_depth_w - 0.0) < 0.001
-        assert abs(agg.s2_uniqueness_w - 0.4) < 0.001
-        assert abs(agg.s2_relevance_w - 0.6) < 0.001
+        assert total == pytest.approx(0.75)
+        assert agg.s2_depth_w == 0.0
+        assert agg.s2_uniqueness_w == pytest.approx(0.3)
+        assert agg.s2_relevance_w == pytest.approx(0.45)

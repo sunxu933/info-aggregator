@@ -16,6 +16,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -25,7 +26,10 @@ from app.models.base import Base, IntegerIDMixin, TimestampMixin
 DISCOVERY_STATUS = ("pending", "validated", "promoted", "rejected")
 
 # Discovery method constants
-DISCOVERY_METHODS = ("seed", "link_diffusion", "web_crawl", "rss_directory", "manual")
+DISCOVERY_METHODS = (
+    "seed", "link_diffusion", "web_crawl", "rss_directory",
+    "search_supplement", "manual",
+)
 
 # ---------------------------------------------------------------------------
 # Promotion thresholds
@@ -104,7 +108,6 @@ class SourceDiscovery(Base, IntegerIDMixin, TimestampMixin):
     url: Mapped[str] = mapped_column(
         String(500),
         nullable=False,
-        unique=True,
     )
     rss_url: Mapped[str | None] = mapped_column(
         String(500),
@@ -175,6 +178,9 @@ class SourceDiscovery(Base, IntegerIDMixin, TimestampMixin):
 
     # Indexes
     __table_args__ = (
+        UniqueConstraint(
+            "domain_id", "url", name="uq_source_discoveries_domain_url"
+        ),
         Index("ix_source_discoveries_discovery_method", "discovery_method"),
         Index("ix_source_discoveries_is_promoted_confidence", "is_promoted", "confidence"),
         Index("ix_source_discoveries_url", "url"),

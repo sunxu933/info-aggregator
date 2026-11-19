@@ -17,6 +17,7 @@ from app.models.scoring_feedback import ScoringFeedback
 from app.models.source import Source
 from app.models.source_discovery import SourceDiscovery
 from app.models.source_link import SourceLink
+from app.models.top20_snapshot import Top20Snapshot
 from app.models.user import User
 from app.models.user_interest_signal import UserInterestSignal
 
@@ -40,5 +41,6 @@ __all__ = [
     "DomainFeedbackAggregation",
     "MonitoringSnapshot",
     "MonitoringAlert",
+    "Top20Snapshot",
     "UserInterestSignal",
 ]

@@ -34,7 +34,7 @@ export default function ArticleCard({ article, showRank = false }: Props) {
   const source = article.source_name || article.source?.name
 
   return (
-    <View className='article-card card' hoverClass='article-card-hover' onClick={() => openArticle(id)}>
+    <View className='article-card card' hoverClass='article-card-hover' aria-label={`阅读文章：${article.title}`} onClick={() => openArticle(id)}>
       {showRank && rank !== null && (
         <View className={`article-rank ${rank <= 3 ? 'article-rank-top' : ''}`}>
           <Text>{rank}</Text>
@@ -47,9 +47,10 @@ export default function ArticleCard({ article, showRank = false }: Props) {
         )}
         <View className='article-meta'>
           {source && <Text className='article-source'>{source}</Text>}
+          {source && time.relative && <Text className='article-meta-divider'>·</Text>}
           {time.relative && (
             <Text className={`article-time article-time-${time.freshness}`}>
-              {time.label} · {time.relative}
+              {time.relative}
             </Text>
           )}
           {score !== null && (
@@ -57,7 +58,7 @@ export default function ArticleCard({ article, showRank = false }: Props) {
               {scoreLabel(score)} {score.toFixed(2)}
             </Text>
           )}
-          {article.is_top20 && <Text className='article-top20'>Top20</Text>}
+          {article.is_top20 && !showRank && <Text className='article-top20'>Top20</Text>}
         </View>
         {article.has_policy_fields && (
           <View className='article-policy'>

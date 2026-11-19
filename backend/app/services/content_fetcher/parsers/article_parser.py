@@ -64,13 +64,21 @@ class ArticleParser:
         """Initialize the article parser."""
         self._logger = logger
 
-    async def parse(self, url: str, html: str | None = None) -> ArticleData | None:
+    async def parse(
+        self,
+        url: str,
+        html: str | None = None,
+        *,
+        rich_html: bool = False,
+    ) -> ArticleData | None:
         """
         Parse article content from URL or HTML.
 
         Args:
             url: Article URL
             html: Optional HTML content (if already fetched)
+            rich_html: True 时正文提取为**带格式的 HTML**（保留图片/链接/表格/标题层级）,
+                用于站内详情页快照展示; False (默认) 输出纯文本（下游翻译/评分用）。
 
         Returns:
             ArticleData object or None
@@ -83,21 +91,43 @@ class ArticleParser:
         # N7 (2026-11-06): trafilatura 抽取 + 多次 BeautifulSoup 解析是纯 CPU
         # 密集操作 (单篇几十到几百毫秒), 全部丢进线程池 —— 此前在事件循环里
         # 同步执行, web_worker 并发抓 100 篇时整条事件循环被长时间占满。
-        return await asyncio.to_thread(self._parse_sync, url, html)
+        return await asyncio.to_thread(self._parse_sync, url, html, rich_html)
 
-    def _parse_sync(self, url: str, html: str) -> ArticleData | None:
+    def _parse_sync(self, url: str, html: str, rich_html: bool = False) -> ArticleData | None:
         """Blocking implementation of :meth:`parse` (runs in a thread)."""
         try:
             # Extract main content
-            content = trafilatura.extract(
-                html,
-                include_comments=False,
-                include_tables=True,
-            )
+            if rich_html:
+                # 详情页快照模式: 带格式 HTML (图片/链接/表格/标题层级)
+                content = trafilatura.extract(
+                    html,
+                    include_comments=False,
+                    include_tables=True,
+                    include_images=True,
+                    include_links=True,
+                    output_format="html",
+                )
+            else:
+                content = trafilatura.extract(
+                    html,
+                    include_comments=False,
+                    include_tables=True,
+                )
 
             if not content:
                 self._logger.debug(f"No content extracted from {url}")
                 return None
+
+            # rich_html 模式额外提取正文容器内首图 (lazy-load 常把它放正文外,
+            # trafilatura extract 可能丢图 —— 从原始 HTML 的 og:image / 首个大图兜底)
+            cover_image = None
+            if rich_html:
+                cover_image = self._extract_cover_image(html)
+                if cover_image and "<img" not in content:
+                    content = (
+                        f'<figure class="article-cover"><img src="{cover_image}" '
+                        f'alt=""/></figure>\n' + content
+                    )
 
             # Extract metadata
             metadata = self.extract_metadata(html, url)
@@ -138,6 +168,7 @@ class ArticleParser:
                     "canonical_url": canonical,
                     "word_count": len(content.split()),
                     "language": metadata.get("language"),
+                    "cover_image": cover_image,
                     "raw_metadata": metadata,
                 },
             )
@@ -145,6 +176,20 @@ class ArticleParser:
         except Exception as e:
             self._logger.error(f"Error parsing article {url}: {e}")
             return None
+
+    def _extract_cover_image(self, html: str) -> str | None:
+        """从原始 HTML 提取头图: og:image → twitter:image → 正文首个 <img>。"""
+        m = re.search(
+            r'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]+'
+            r'content=["\']([^"\']+)["\']',
+            html, re.I,
+        )
+        if m:
+            return urljoin("about:blank", m.group(1)) if m.group(1).startswith("http") else m.group(1)
+        m = re.search(r"<img[^>]+src=[\"']([^\"']+\.(?:jpg|jpeg|png|webp))[\"']", html, re.I)
+        if m:
+            return m.group(1)
+        return None
 
     def extract_metadata(self, html: str, base_url: str) -> dict[str, Any]:
         """

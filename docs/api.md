@@ -6,7 +6,7 @@
 
 - **Base URL:** `http://localhost:8000/api/v1`
 - **API 版本:** v1
-- **认证方式:** JWT (MVP 阶段可选)
+- **认证方式:** Bearer JWT 或登录接口下发的 HttpOnly 会话 cookie；业务接口均需登录
 - **响应格式:** JSON
 - **字符编码:** UTF-8
 
@@ -44,9 +44,9 @@
 
 ## 认证
 
-> **注意:** MVP 阶段无需认证。生产环境请启用 JWT。
+> 除注册、登录、公开健康摘要外，业务接口均需认证。浏览器使用登录接口下发的 HttpOnly cookie；API 客户端可使用 Bearer token。
 
-### 获取访问令牌 (未来实现)
+### 获取访问令牌
 
 ```http
 POST /api/v1/auth/login
@@ -63,7 +63,14 @@ Content-Type: application/json
 {
   "access_token": "eyJ0eXAiOiJKV1QiLCJhbGc...",
   "token_type": "bearer",
-  "expires_in": 86400
+  "user": {
+    "id": "uuid",
+    "username": "admin",
+    "email": "admin@example.com",
+    "role": "admin",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:00:00Z"
+  }
 }
 ```
 
@@ -78,7 +85,7 @@ Authorization: Bearer eyJ0eXAiOiJKV1QiLCJhbGc...
 
 ### GET /health
 
-检查服务健康状态。
+返回进程存活状态；数据库、Redis 和任务管道的详细检查由监控接口提供。
 
 **请求:**
 ```http
@@ -89,9 +96,8 @@ GET /health
 ```json
 {
   "status": "healthy",
-  "database": "connected",
-  "redis": "connected",
-  "timestamp": "2024-01-15T10:30:00Z"
+  "app": "info-aggregator",
+  "environment": "production"
 }
 ```
 

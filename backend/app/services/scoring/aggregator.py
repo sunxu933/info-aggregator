@@ -270,16 +270,16 @@ class ScoreAggregator:
         """
         return {
             "stage1": {
-                "relevance": article.get("p1_relevance_score", 0.5),
-                "timeliness": article.get("p1_timeliness_score", 0.5),
-                "heuristic": article.get("p1_importance_score", 0.5),
+                "relevance": _first_not_none(article.get("p1_relevance_score"), 0.5),
+                "timeliness": _first_not_none(article.get("p1_timeliness_score"), 0.5),
+                "heuristic": _first_not_none(article.get("p1_importance_score"), 0.5),
                 "aggregated": self.aggregate_stage1(article),
             },
             "stage2": {
-                "depth": article.get("depth_score", 0.5),
-                "uniqueness": article.get("uniqueness_score", 0.5),
-                "relevance": article.get("p2_relevance_score", 0.5),
-                "aggregated": self.aggregate_stage2(article) if article.get("depth_score") else None,
+                "depth": _first_not_none(article.get("depth_score"), 0.5),
+                "uniqueness": _first_not_none(article.get("uniqueness_score"), 0.5),
+                "relevance": _first_not_none(article.get("p2_relevance_score"), 0.5),
+                "aggregated": self.aggregate_stage2(article) if self._has_stage2(article) else None,
             },
             "final": {
                 "score": self.calculate_final(article),
@@ -324,8 +324,11 @@ class ScoreAggregator:
             relevance: 相关性权重
         """
         total = depth + uniqueness + relevance
-        self.s2_depth_w = depth / total
-        self.s2_uniqueness_w = uniqueness / total
-        self.s2_relevance_w = relevance / total
+        if total <= 0:
+            raise ValueError("Stage 2 weights must have a positive sum")
+        scale = 0.75 / total
+        self.s2_depth_w = depth * scale
+        self.s2_uniqueness_w = uniqueness * scale
+        self.s2_relevance_w = relevance * scale
         logger.info(f"Stage 2 weights updated: depth={self.s2_depth_w:.2f}, "
                    f"uniqueness={self.s2_uniqueness_w:.2f}, relevance={self.s2_relevance_w:.2f}")

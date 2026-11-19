@@ -232,3 +232,19 @@ async def test_logout_clears_session_cookie(auth_client: AsyncClient):
 
     resp = await auth_client.get("/api/v1/auth/me")
     assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_admin_endpoint_accepts_session_cookie(auth_client: AsyncClient):
+    await auth_client.post(
+        "/api/v1/auth/register",
+        json={"username": "cookieadmin", "email": "cookieadmin@example.com",
+              "password": "S3curePass!x"},
+    )
+    login = await auth_client.post(
+        "/api/v1/auth/login",
+        json={"username": "cookieadmin", "password": "S3curePass!x"},
+    )
+    assert login.status_code == 200
+    response = await auth_client.get("/api/v1/admin/stats")
+    assert response.status_code == 200, response.text

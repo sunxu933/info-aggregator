@@ -9,10 +9,10 @@
 按 UTC 日计数，Redis 键 ``translation:daily:<YYYY-MM-DD>``。
 """
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 
 from app.core.config import settings
 from app.db.base import get_db_context
@@ -106,8 +106,16 @@ async def translate_pending_articles(
                         Article.translation_checked == False,  # noqa: E712
                         Article.is_deleted == False,  # noqa: E712
                         Article.is_duplicate == False,  # noqa: E712
+                        or_(
+                            Article.translation_attempted_at.is_(None),
+                            Article.translation_attempted_at
+                            <= datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1),
+                        ),
                     )
-                    .order_by(Article.id)
+                    .order_by(
+                        Article.translation_attempted_at.asc().nullsfirst(),
+                        Article.id,
+                    )
                     # 扫描范围比翻译数大得多：确认一篇中文只要一次 UPDATE，
                     # 而翻译一篇要花一次 LLM 调用（成本差一个数量级）。
                     # 扫描倍数放大到能一轮消化掉存量中文 —— 实测 8000 篇中文
@@ -168,30 +176,46 @@ async def translate_pending_articles(
 
     translated = 0
     failed = 0
-    for aid, title, excerpt in todo:
-        try:
-            result = await translate_article(title or "", excerpt, client=llm)
-        except Exception as exc:
-            failed += 1
-            logger.warning(f"Translation failed for article {aid}: {exc}")
-            continue
+    try:
+        for aid, title, excerpt in todo:
+            try:
+                result = await translate_article(title or "", excerpt, client=llm)
+            except Exception as exc:
+                failed += 1
+                logger.warning(f"Translation failed for article {aid}: {exc}")
+                async with get_db_context() as db:
+                    await db.execute(
+                        update(Article)
+                        .where(Article.id == aid)
+                        .values(
+                            translation_attempted_at=datetime.now(UTC).replace(tzinfo=None),
+                            translation_retry_count=func.coalesce(
+                                Article.translation_retry_count, 0
+                            ) + 1,
+                        )
+                    )
+                    await db.commit()
+                continue
 
-        async with get_db_context() as db:
-            await db.execute(
-                update(Article)
-                .where(Article.id == aid)
-                .values(
-                    title_zh=result["title"],
-                    excerpt_zh=result["excerpt"] or None,
-                    translated_at=datetime.now(UTC).replace(tzinfo=None),
-                    translation_source_lang=result["source_lang"],
-                    translation_checked=True,
+            async with get_db_context() as db:
+                await db.execute(
+                    update(Article)
+                    .where(Article.id == aid)
+                    .values(
+                        title_zh=result["title"],
+                        excerpt_zh=result["excerpt"] or None,
+                        translated_at=datetime.now(UTC).replace(tzinfo=None),
+                        translation_source_lang=result["source_lang"],
+                        translation_checked=True,
+                        translation_attempted_at=datetime.now(UTC).replace(tzinfo=None),
+                    )
                 )
-            )
-            await db.commit()
-        translated += 1
+                await db.commit()
+            translated += 1
+    finally:
+        await llm.close()
 
-    await _bump_daily_count(redis_client, translated)
+    await _bump_daily_count(redis_client, translated + failed)
 
     logger.info(
         f"Translated {translated} articles "
@@ -203,7 +227,7 @@ async def translate_pending_articles(
         "translated": translated,
         "failed": failed,
         "skipped": decided_chinese,
-        "daily_used": used + translated,
+        "daily_used": used + translated + failed,
         "daily_limit": budget,
     }
 

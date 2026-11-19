@@ -282,15 +282,14 @@ class ContentFetcher:
 
         return fetch_results
 
-    async def _unmark_dedup_url(self, url: str) -> None:
-        """入库失败时回滚该 URL 的去重 seen 标记（补偿，尽力而为）。
-
-        引用链: ContentFetcher.deduplicator (CrossSourceDeduplicator)
-        → .hash_dedup (HashDeduplicator) → .unmark_url()。
-        补偿本身失败不能掩盖原始入库错误，只记日志。
-        """
+    async def _unmark_dedup_url(
+        self, url: str, content: str | None = None, domain_id: int | None = None
+    ) -> None:
+        dedup = self.deduplicator.hash_dedup.for_domain(domain_id)
         try:
-            await self.deduplicator.hash_dedup.unmark_url(url)
+            await dedup.unmark_url(url)
+            if content:
+                await dedup.unmark_content(content)
         except Exception as e:
             self._logger.warning(f"Failed to unmark dedup seen-key for {url}: {e}")
 
@@ -363,14 +362,18 @@ class ContentFetcher:
                         # store_article 把异常吞成 None（返回 None = 入库失败）：
                         # 必须回滚去重阶段写入的 Redis seen 标记，否则该 URL
                         # 在 7 天 TTL 内一直被判重复，文章永久丢失。
-                        await self._unmark_dedup_url(article_data.url)
+                        await self._unmark_dedup_url(
+                            article_data.url, article_data.content, article_data.domain_id
+                        )
                     else:
                         stored_count += 1
                 except Exception as e:
                     self._logger.error(f"Error storing article: {e}")
                     total_errors.append(str(e))
                     # 入库抛异常同样回滚 seen 标记（补偿）
-                    await self._unmark_dedup_url(article_data.url)
+                    await self._unmark_dedup_url(
+                            article_data.url, article_data.content, article_data.domain_id
+                        )
 
             return {
                 "domain_id": domain_id,

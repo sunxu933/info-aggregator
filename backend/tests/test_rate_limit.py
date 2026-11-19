@@ -7,6 +7,8 @@ limiter and tiny limits to prove the middleware + decorator stack actually
 enforces 429 responses and emits the standard headers.
 """
 
+from pathlib import Path
+
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -21,6 +23,7 @@ def _build_app(default_limit: str, sensitive_limit: str) -> FastAPI:
         default_limits=[default_limit],
         enabled=True,
         headers_enabled=True,
+        config_filename=str(Path(__file__).resolve().parents[1] / "ratelimit.env"),
     )
     app = FastAPI()
     app.state.limiter = limiter

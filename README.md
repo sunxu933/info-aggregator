@@ -1,4 +1,4 @@
-﻿# 智能资讯聚合平台
+# 智能资讯聚合平台
 
 基于AI的智能资讯聚合与分析平台，自动发现信源、采集内容、筛选每日高质量文章。
 
@@ -8,14 +8,14 @@
 - 📡 **内容采集**: 支持RSS/网页爬取，四层去重机制
 - 🎯 **两阶段评分**: 廉价启发式筛选 + LLM深度分析
 - 📊 **Top20筛选**: 每日输出最高质量的20篇文章
-- 🔄 **反馈闭环**: 人工反馈 → 模型评估 → 参数调优
+- 🔄 **反馈闭环**: 人工反馈 → 分数校准 → 模型误差统计
 
 ## 技术栈
 
 ### 后端
 - **Python 3.11+** + **FastAPI** - 高性能异步Web框架
 - **SQLAlchemy 2.0** - 现代化ORM，支持async/await
-- **PostgreSQL** + **pgvector** - 向量数据库支持语义搜索
+- **PostgreSQL** + **pgvector** - 向量存储、相关性评分与去重
 - **Redis** - 缓存和任务队列
 - **Alembic** - 数据库迁移管理
 
@@ -93,7 +93,7 @@ python -m venv venv
 source venv/bin/activate  # Windows: venv\Scripts\activate
 
 # 安装依赖
-pip install -r requirements/dev.txt
+pip install -r requirements/requirements.txt
 
 # 运行数据库迁移
 alembic upgrade head

@@ -65,7 +65,10 @@ class SourceManager:
 
         # Check for duplicate URL
         existing = await self.session.execute(
-            select(Source).where(Source.url == url)
+            select(Source).where(
+                Source.url == url,
+                Source.domain_id == source_data.get("domain_id"),
+            )
         )
         if existing.scalar_one_or_none():
             raise ValueError(f"Source with URL {url} already exists")
@@ -76,6 +79,8 @@ class SourceManager:
             rss_url=source_data.get("rss_url"),
             source_type=source_data.get("source_type", "rss"),
             domain_id=source_data.get("domain_id"),
+            user_id=source_data.get("user_id"),
+            fetch_strategy=source_data.get("fetch_strategy", "rss"),
             discovery_method=source_data.get("discovery_method"),
             discovery_metadata=source_data.get("discovery_metadata"),
             discovery_confidence=source_data.get("discovery_confidence"),

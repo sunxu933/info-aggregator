@@ -21,10 +21,11 @@ from app.models.user_interest_signal import UserInterestSignal
 @pytest.mark.asyncio
 async def test_track_article_click(client: AsyncClient, db_session: AsyncSession):
     """article_click 信号落行。"""
-    resp = await client.post(
-        "/api/v1/interests/track",
-        json={"signal_type": "article_click", "article_id": 1},
-    )
+    with patch("app.core.authz.require_article_access", new=AsyncMock()):
+        resp = await client.post(
+            "/api/v1/interests/track",
+            json={"signal_type": "article_click", "article_id": 1},
+        )
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"success": True}
 
@@ -133,24 +134,14 @@ async def test_recommendations_returns_llm_suggestions(
         {"name": "低空经济", "description": "已被忽略过", "keywords": {}, "rationale": "x"},
     ], ensure_ascii=False)
 
-    class _FakeResponse:
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict:
-            return {"choices": [{"message": {"content": llm_payload}}]}
-
+    mock_llm = MagicMock()
+    mock_llm.chat = AsyncMock(return_value=llm_payload)
+    mock_llm.close = AsyncMock()
     with patch(
         "app.services.interest_service._resolve_api_key", return_value="test-key"
     ), patch(
-        "app.services.interest_service.httpx.AsyncClient"
-    ) as mock_client_cls:
-        mock_client = MagicMock()
-        mock_client.post = AsyncMock(return_value=_FakeResponse())
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=None)
-        mock_client_cls.return_value = mock_client
-
+        "app.services.llm_scoring.factory.create_llm_client", return_value=mock_llm
+    ):
         resp = await client.get("/api/v1/interests/recommendations")
 
     assert resp.status_code == 200, resp.text

@@ -215,61 +215,54 @@ class CrossSourceDeduplicator:
         return representative
 
     async def _url_dedup(self, articles: list[ArticleData]) -> list[ArticleData]:
-        """Layer 1: URL hash deduplication."""
         unique_articles = []
-        seen_in_batch: set[str] = set()
-
-        # Check all URLs in batch
-        urls = [a.url for a in articles]
-        duplicate_status = await self.hash_dedup.batch_check_urls(urls)
+        seen_in_batch: set[tuple[int | None, str]] = set()
+        duplicate_status: dict[tuple[int | None, str], bool] = {}
+        for scope in {article.domain_id for article in articles}:
+            group = [article for article in articles if article.domain_id == scope]
+            statuses = await self.hash_dedup.for_domain(scope).batch_check_urls(
+                [article.url for article in group]
+            )
+            duplicate_status.update(
+                {(scope, url): is_duplicate for url, is_duplicate in statuses.items()}
+            )
 
         for article in articles:
-            # batch_check_urls() returns a {url: bool} mapping. Reading it by key
-            # instead of zipping over .values() keeps every status attached to
-            # the article it belongs to: the old zip silently mis-paired the
-            # statuses and truncated the tail of the batch when the same URL
-            # appeared twice -- exactly the case this layer exists for.
-            already_seen = duplicate_status.get(article.url, False)
-            if already_seen or article.url in seen_in_batch:
+            key = (article.domain_id, article.url)
+            already_seen = duplicate_status.get(key, False)
+            if already_seen or key in seen_in_batch:
                 continue
 
-            seen_in_batch.add(article.url)
+            seen_in_batch.add(key)
             unique_articles.append(article)
-            # Mark as seen
-            await self.hash_dedup.mark_url_seen(article.url)
+            await self.hash_dedup.for_domain(article.domain_id).mark_url_seen(
+                article.url
+            )
 
         return unique_articles
 
     async def _content_dedup(self, articles: list[ArticleData]) -> list[ArticleData]:
-        """Layer 2: Content hash deduplication."""
         unique_articles = []
-        seen_content_hashes: set[str] = set()
+        seen_content_hashes: set[tuple[int | None, str]] = set()
 
         for article in articles:
             if not article.content:
-                # Keep articles without content
                 unique_articles.append(article)
                 continue
 
-            content_hash = self.hash_dedup.generate_content_hash(article.content)
-
-            if content_hash in seen_content_hashes:
-                self._logger.debug(f"Content hash duplicate (in batch): {article.url}")
+            scoped_dedup = self.hash_dedup.for_domain(article.domain_id)
+            content_hash = scoped_dedup.generate_content_hash(article.content)
+            key = (article.domain_id, content_hash)
+            if key in seen_content_hashes:
                 continue
 
-            # Cross-batch / cross-source check. The Redis content-hash index was
-            # written by mark_content_seen() but never read, so content that had
-            # already been stored in an earlier run was never detected as a
-            # duplicate.
-            if await self.hash_dedup.check_content_duplicate(article.content):
-                self._logger.debug(f"Content hash duplicate (redis): {article.url}")
-                seen_content_hashes.add(content_hash)
+            if await scoped_dedup.check_content_duplicate(article.content):
+                seen_content_hashes.add(key)
                 continue
 
             unique_articles.append(article)
-            seen_content_hashes.add(content_hash)
-            # Mark in Redis
-            await self.hash_dedup.mark_content_seen(article.content)
+            seen_content_hashes.add(key)
+            await scoped_dedup.mark_content_seen(article.content)
 
         return unique_articles
 

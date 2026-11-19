@@ -17,7 +17,7 @@ interface AuthState {
 
 interface AuthContextValue extends AuthState {
   login: (user: AuthUser) => void
-  logout: () => void
+  logout: () => Promise<void>
 }
 
 const AuthContext = React.createContext<AuthContextValue | undefined>(undefined)
@@ -89,11 +89,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setState({ user, loading: false })
   }, [])
 
-  const logout = React.useCallback(() => {
-    // 通知后端清会话 cookie (fire-and-forget, 失败不影响本地登出)
-    void apiClient.auth.logout()
-    localStorage.removeItem(USER_KEY)
-    setState({ user: null, loading: false })
+  const logout = React.useCallback(async () => {
+    try {
+      await apiClient.auth.logout()
+    } finally {
+      localStorage.removeItem(USER_KEY)
+      setState({ user: null, loading: false })
+    }
   }, [])
 
   const value = React.useMemo<AuthContextValue>(

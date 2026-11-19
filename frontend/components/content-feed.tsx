@@ -44,6 +44,8 @@ export function ContentFeed({
         ...(domainId ? { domain_id: domainId } : {}),
         min_score: minScore,
         ...(isTop20Only ? { is_top20: true } : {}),
+        // 最新资讯优先: 按发布时间倒排 (质量分仍作入场门槛)
+        sort: 'time',
         skip: (page - 1) * pageSize,
         limit: pageSize,
       }),

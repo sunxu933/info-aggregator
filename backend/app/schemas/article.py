@@ -4,9 +4,10 @@ Article-related Pydantic schemas for request/response validation.
 
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from app.schemas.common import TimestampSchema
+from app.utils.timeutils import isoformat_utc
 
 
 class ArticleBase(BaseModel):
@@ -92,7 +93,7 @@ class Phase2Scores(BaseModel):
     uniqueness_score: float | None = Field(
         None, ge=0, le=1, description="LLM content-uniqueness score", alias="p2_uniqueness_score"
     )
-    relevance_score: float | None = Field(
+    p2_relevance_score: float | None = Field(
         None,
         ge=0,
         le=1,
@@ -225,6 +226,12 @@ class ArticleResponse(
     # source_name is added at serialization time via model_serializer
     source_name: str | None = Field(None, description="Source name")
 
+    @field_serializer(
+        "published_at", "fetched_at", "human_reviewed_at", when_used="json"
+    )
+    def serialize_article_time(self, value: datetime | None) -> str | None:
+        return isoformat_utc(value)
+
 
 class ArticleListResponse(BaseModel):
     """Schema for article list response."""
@@ -263,6 +270,10 @@ class Top20Item(PolicyFields):
     final_score: float = Field(..., description="Final score")
     percentile: float = Field(..., description="Percentile rank")
     excerpt: str | None = Field(None, description="Article excerpt")
+
+    @field_serializer("published_at", when_used="json")
+    def serialize_top20_time(self, value: datetime | None) -> str | None:
+        return isoformat_utc(value)
 
 
 class Top20Response(BaseModel):

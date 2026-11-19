@@ -294,7 +294,7 @@ async def list_policy_documents(
         .join(Source, Source.id == Article.source_id)
         .where(*conditions)
         .order_by(order, desc(Article.id))
-        .limit(2000)  # 粗筛后的候选上限（政策域目前几百条）
+
     )
     rows = result.all()
 
@@ -402,7 +402,6 @@ async def list_policy_facets(
                     Article.title,
                 )
                 .where(*base)
-                .limit(2000)
             )
         ).all()
     )

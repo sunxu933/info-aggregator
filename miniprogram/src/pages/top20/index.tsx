@@ -82,20 +82,22 @@ export default function Top20Page() {
     <View className='page'>
       <View className='container'>
         <View className='hero'>
-          <Text className='eyebrow'>DAILY SIGNAL</Text>
+          <Text className='eyebrow'>每日信号</Text>
           <Text className='hero-title'>每日 Top20</Text>
-          <Text className='hero-subtitle'>两阶段评分聚合，每天值得优先阅读的内容</Text>
+          <Text className='hero-subtitle'>从当日评分中选出优先阅读的 20 篇内容</Text>
         </View>
 
         <DomainScroller domains={domains} value={domainId} onChange={changeDomain} />
 
         <View className='top20-toolbar card'>
-          <View>
+          <View className='top20-toolbar-copy'>
             <Text className='top20-toolbar-label'>榜单日期</Text>
-            <Text className='top20-toolbar-note'>按评分日查询，不是文章发布日期</Text>
+            <Text className='top20-toolbar-note'>按内容评分日查询</Text>
           </View>
           <Picker mode='date' value={date} end={toLocalDate()} onChange={(event) => changeDate(event.detail.value)}>
-            <View className='top20-date'>{date}</View>
+            <View className='top20-date' hoverClass='pressable-hover' aria-label={`选择榜单日期，当前 ${date}`}>
+              <Text>{date}</Text><Text className='top20-date-arrow'>⌄</Text>
+            </View>
           </Picker>
         </View>
 
@@ -108,6 +110,8 @@ export default function Top20Page() {
             empty
             emptyTitle='这一天还没有榜单'
             emptyDescription='榜单需要完成评分与 Top20 生成后才会出现，可切换其他日期或领域。'
+            actionText={date !== toLocalDate() ? '回到今天' : undefined}
+            onAction={date !== toLocalDate() ? () => changeDate(toLocalDate()) : undefined}
           />
         ) : (
           <>

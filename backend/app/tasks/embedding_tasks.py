@@ -137,7 +137,7 @@ async def _generate_embeddings_async(
                 )
             )
 
-        result = await db.execute(query)
+        result = await db.execute(query.limit(1000))
         articles = result.scalars().all()
 
         if not articles:

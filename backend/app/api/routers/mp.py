@@ -50,6 +50,26 @@ def openid_from_cloud_headers(request: Request) -> str:
     return ""
 
 
+async def _owner_account(db: AsyncSession) -> User | None:
+    """取"平台所有者"账号 —— 小程序首次登录要绑定的目标。
+
+    所有者账号必须还没绑定过 openid（已绑定的说明这台手机已经用过了，
+    不该被后来的陌生 openid 顶掉）。MP_OWNER_USERNAME 为空时不做绑定。
+    """
+    username = (settings.mp_owner_username or "").strip()
+    if not username:
+        return None
+    owner = (
+        await db.execute(select(User).where(User.username == username))
+    ).scalar_one_or_none()
+    if owner is None:
+        logger.warning("mp login: 所有者账号 %s 不存在, 改为新建独立账号", username)
+        return None
+    if owner.openid:
+        return None
+    return owner
+
+
 class WxLoginPayload(BaseModel):
     code: str = Field(..., min_length=1, max_length=128)
 
@@ -148,6 +168,36 @@ async def wx_login_alias(
         await db.execute(select(User).where(User.openid == openid))
     ).scalar_one_or_none()
     if user is None:
+        # 首次微信登录: 绑定到平台所有者账号。
+        #
+        # 本平台是单人多终端的自用系统 —— 手机端与 PC 端应看到同一批领域/信源/
+        # 文章。若给微信另建一个空账号, 它拥有 0 个信源, 信息流/领域列表会是空的
+        # (内容按 Source.user_id 归属隔离)。所以这里把 openid 挂到所有者账号上,
+        # 手机登录后与 PC 端 admin 看到完全一致的数据。
+        #
+        # 所有者账号由 MP_OWNER_USERNAME 指定 (默认 admin); 只有在它尚未绑定
+        # 任何 openid 时才绑定, 避免覆盖已绑定的账号。
+        owner = await _owner_account(db)
+        if owner is not None:
+            owner.openid = openid
+            try:
+                await db.commit()
+            except Exception:
+                await db.rollback()
+            else:
+                await db.refresh(owner)
+                logger.info("mp login: 微信 openid 已绑定到账号 %s", owner.username)
+                access_token = create_access_token(subject=str(owner.id))
+                return {
+                    "access_token": access_token,
+                    "token_type": "bearer",
+                    "user": {
+                        "id": str(owner.id),
+                        "username": owner.username,
+                        "role": owner.role,
+                    },
+                }
+
         user = User(
             username=f"wx_{openid[:12]}_{secrets.token_hex(4)}",
             email=f"wx_{openid[:16]}@mp.local",

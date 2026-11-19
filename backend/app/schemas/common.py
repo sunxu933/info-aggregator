@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 
 class TimestampSchema(BaseModel):
@@ -16,6 +16,12 @@ class TimestampSchema(BaseModel):
     updated_at: datetime = Field(description="Last update timestamp")
 
     model_config = ConfigDict(from_attributes=True)
+
+    @field_serializer("created_at", "updated_at", when_used="json")
+    def serialize_timestamps(self, value: datetime) -> str:
+        from app.utils.timeutils import isoformat_utc
+
+        return isoformat_utc(value) or ""
 
 
 class UUIDSchema(BaseModel):

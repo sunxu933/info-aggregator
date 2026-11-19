@@ -6,7 +6,7 @@ info-aggregator 全栈无窗口一键启动 (Windows 原生).
   2. backend uvicorn                  :8000
   3. celery worker (fetch/discovery) -- 消费队列
   4. celery beat                      -- 定时调度
-  5. frontend next dev                :3000
+  5. frontend next start              :3000
 
 每个进程都 detach + CREATE_NO_WINDOW, 不弹窗; PID 写入 logs/*.pid,
 停止用 scripts/stop_all.py。

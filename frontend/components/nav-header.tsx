@@ -23,9 +23,12 @@ export function NavHeader() {
     return null
   }
 
-  function handleLogout() {
-    logout()
-    router.push('/login')
+  async function handleLogout() {
+    try {
+      await logout()
+    } finally {
+      router.push('/login')
+    }
   }
 
   const isSettings = pathname === '/settings' || pathname.startsWith('/settings')

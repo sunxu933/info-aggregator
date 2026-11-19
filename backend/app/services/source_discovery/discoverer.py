@@ -1,4 +1,4 @@
-﻿"""
+"""
 Main Source Discoverer orchestrates all discovery strategies.
 
 Coordinates multiple discovery strategies to find new information sources,
@@ -431,7 +431,7 @@ class SourceDiscoverer:
                     continue
 
                 # Check for duplicates
-                existing = await self._find_existing_discovery(result.url)
+                existing = await self._find_existing_discovery(result.url, domain_id)
 
                 if existing:
                     # Update existing discovery if newer data is better
@@ -485,7 +485,10 @@ class SourceDiscoverer:
 
         # Check if source already exists
         existing = await self._session.execute(
-            select(Source).where(Source.url == discovery.url)
+            select(Source).where(
+                Source.url == discovery.url,
+                Source.domain_id == discovery.domain_id,
+            )
         )
         if existing.scalar_one_or_none():
             logger.warning(f"Source already exists for URL: {discovery.url}")
@@ -861,7 +864,7 @@ class SourceDiscoverer:
                 logger.info(f"Auto-detected RSS feed for {url} -> {rss_url}")
 
         # Check for existing discovery
-        existing = await self._find_existing_discovery(url)
+        existing = await self._find_existing_discovery(url, domain_id)
 
         if existing:
             # Update if new confidence is higher
@@ -885,18 +888,14 @@ class SourceDiscoverer:
             )
             return "duplicate"
 
-    async def _find_existing_discovery(self, url: str) -> SourceDiscovery | None:
-        """
-        Find existing discovery by URL.
-
-        Args:
-            url: URL to search for
-
-        Returns:
-            Existing SourceDiscovery or None
-        """
+    async def _find_existing_discovery(
+        self, url: str, domain_id: int | None = None
+    ) -> SourceDiscovery | None:
+        conditions = [SourceDiscovery.url == url]
+        if domain_id is not None:
+            conditions.append(SourceDiscovery.domain_id == domain_id)
         result = await self._session.execute(
-            select(SourceDiscovery).where(SourceDiscovery.url == url)
+            select(SourceDiscovery).where(*conditions)
         )
         return result.scalar_one_or_none()
 

@@ -398,8 +398,9 @@ async def check_deepseek() -> dict[str, Any]:
     # 从来没真正发过请求，一直直接返回"未配置"（2026-11-05 实测）。
     # 同文件里的 check_minimax 用的是 ``settings.embedding_api_key``，
     # 那个是对的。
-    # settings 已覆盖环境变量 (pydantic-settings 优先读环境变量), 无需 os.getenv 兜底
-    api_key = settings.scoring_api_key or settings.deepseek_api_key
+    from app.services.llm_scoring.factory import LLMProvider, _provider_api_key
+
+    api_key = _provider_api_key(LLMProvider.DEEPSEEK)
     if not api_key:
         return warn("DeepSeek API key 未配置")
     return await _probe_http(

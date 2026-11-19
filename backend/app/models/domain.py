@@ -3,7 +3,7 @@ Domain model for information categorization.
 
 Represents knowledge domains or topics for organizing information sources.
 """
-from sqlalchemy import ForeignKey, Index, String, Text
+from sqlalchemy import ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -17,10 +17,10 @@ class Domain(Base, IntegerIDMixin, TimestampMixin, VectorMixin):
 
     Attributes:
         id: Serial primary key
-        name: Unique domain name
+        name: Domain name, unique within its owner
         description: Detailed description of the domain
         keywords: JSONB field for domain keywords/tags
-        embedding: Vector embedding for semantic search (768 dimensions)
+        embedding: Vector embedding used for relevance scoring (768 dimensions)
         status: Domain status (active, inactive, archived)
         created_at: Timestamp when domain was created
         updated_at: Timestamp when domain was last updated
@@ -38,7 +38,6 @@ class Domain(Base, IntegerIDMixin, TimestampMixin, VectorMixin):
 
     name: Mapped[str] = mapped_column(
         String(100),
-        unique=True,
         nullable=False,
     )
     description: Mapped[str | None] = mapped_column(
@@ -106,6 +105,7 @@ class Domain(Base, IntegerIDMixin, TimestampMixin, VectorMixin):
 
     # Indexes
     __table_args__ = (
+        UniqueConstraint("user_id", "name", name="uq_domains_user_name"),
         Index("ix_domains_status", "status"),
         Index("ix_domains_keywords", "keywords", postgresql_using="gin"),
     )

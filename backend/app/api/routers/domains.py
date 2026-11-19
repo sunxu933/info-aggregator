@@ -145,7 +145,10 @@ async def create_domain(
     """
     # Check for duplicate name
     existing = await session.execute(
-        select(Domain).where(Domain.name == domain.name)
+        select(Domain).where(
+            Domain.name == domain.name,
+            Domain.user_id == current_user.id,
+        )
     )
     if existing.scalar_one_or_none():
         raise HTTPException(
@@ -266,7 +269,10 @@ async def update_domain(
     # Check for duplicate name if name is being updated
     if domain.name and domain.name != db_domain.name:
         existing = await session.execute(
-            select(Domain).where(Domain.name == domain.name)
+            select(Domain).where(
+            Domain.name == domain.name,
+            Domain.user_id == current_user.id,
+        )
         )
         if existing.scalar_one_or_none():
             raise HTTPException(
@@ -274,22 +280,37 @@ async def update_domain(
                 detail=f"Domain with name '{domain.name}' already exists",
             )
 
-    # Update fields
     update_data = domain.model_dump(exclude_unset=True)
+    semantic_changed = any(
+        field in update_data and getattr(db_domain, field) != update_data[field]
+        for field in ("name", "description", "keywords")
+    )
     for field, value in update_data.items():
         setattr(db_domain, field, value)
+    if semantic_changed:
+        db_domain.embedding = None
 
     try:
         await session.commit()
     except IntegrityError as exc:
-        # 并发改名踩唯一约束: 预检已排除"与自身同名"，这里是与其他域撞名
-        # 的竞态分支，回滚后返回与预检一致的 409 文案。
         await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Domain with name '{domain.name}' already exists",
         ) from exc
     await session.refresh(db_domain)
+
+    if semantic_changed:
+        try:
+            from app.tasks.embedding_tasks import generate_domain_center_embedding
+
+            broker_delay(generate_domain_center_embedding, db_domain.id)
+        except Exception as exc:
+            logger.warning(
+                "Domain %s embedding was invalidated but rebuild could not be queued: %s",
+                db_domain.id,
+                exc,
+            )
 
     return DomainResponse.model_validate(db_domain)
 

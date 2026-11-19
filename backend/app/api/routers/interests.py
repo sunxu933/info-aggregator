@@ -70,6 +70,10 @@ async def track(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="article_click 信号必须带 article_id",
         )
+    if payload.signal_type == "article_click" and payload.article_id is not None:
+        from app.core.authz import require_article_access
+
+        await require_article_access(payload.article_id, db, current_user)
     user_id: UUID = current_user.id
     await record_signal(
         db,

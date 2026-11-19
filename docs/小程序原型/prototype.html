@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 资讯聚合 · 小程序高保真原型</title>
+<style>
+  :root {
+    --brand-red: #E63946;
+    --brand-red-dark: #C1121F;
+    --header-dark: #16181D;
+    --ink: #1A1A1E;
+    --ink-2: #5A5F6A;
+    --ink-3: #9AA0AC;
+    --card: #FFFFFF;
+    --bg: #F4F5F7;
+    --line: #ECEEF2;
+    --green: #16A34A; --green-bg: #E8F7EE;
+    --blue: #2563EB; --blue-bg: #E8EFFD;
+    --amber: #D97706; --amber-bg: #FCF1DF;
+    --gray: #6B7280; --gray-bg: #EFF1F4;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: "PingFang SC", "MiSans", "Microsoft YaHei", sans-serif;
+    background: #23252B;
+    padding: 40px 24px 80px;
+    color: var(--ink);
+  }
+  h1.page-title { color: #fff; font-size: 22px; text-align: center; margin-bottom: 6px; }
+  p.page-sub { color: #8A8F99; text-align: center; font-size: 13px; margin-bottom: 36px; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, 375px);
+    gap: 48px 40px;
+    justify-content: center;
+  }
+  .phone-wrap { width: 375px; }
+  .phone-label {
+    text-align: center; color: #E8E9EC; font-size: 15px; font-weight: 600;
+    margin-bottom: 14px; letter-spacing: 1px;
+  }
+  .phone-label small { display: block; color: #7C818B; font-weight: 400; font-size: 11px; margin-top: 4px; letter-spacing: 0; }
+  .phone {
+    width: 375px; height: 812px;
+    background: var(--bg);
+    border-radius: 44px;
+    border: 10px solid #0D0E10;
+    overflow: hidden;
+    position: relative;
+    box-shadow: 0 24px 60px rgba(0,0,0,.5);
+    display: flex; flex-direction: column;
+  }
+  .statusbar {
+    height: 34px; background: var(--header-dark); color: #fff;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 20px 0 26px; font-size: 12px; flex-shrink: 0;
+  }
+  .statusbar .icons { display: flex; gap: 5px; align-items: center; }
+  .content { flex: 1; overflow: hidden; position: relative; background: var(--bg); }
+  .tabbar {
+    height: 64px; background: #fff; border-top: 1px solid var(--line);
+    display: flex; flex-shrink: 0;
+  }
+  .tab-item {
+    flex: 1; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 3px; font-size: 10px; color: var(--ink-3);
+  }
+  .tab-item.active { color: var(--brand-red); font-weight: 600; }
+  .tab-icon { width: 22px; height: 22px; border-radius: 7px; position: relative; }
+  .i-home { background: linear-gradient(135deg, #E63946, #C1121F); }
+  .i-home.dim { background: #C9CDD6; }
+  .i-top  { background: conic-gradient(from 200deg, #F4A261, #E76F51); }
+  .i-top.dim { background: #C9CDD6; }
+  .i-pol  { background: #1D3557; }
+  .i-pol.dim { background: #C9CDD6; }
+  .i-find { background: #457B9D; }
+  .i-find.dim { background: #C9CDD6; }
+  .i-me   { background: #ADB5BD; border-radius: 50%; }
+
+  /* ===== 通用头部（资讯媒体感：深色头 + 红标） ===== */
+  .app-header {
+    background: var(--header-dark); color: #fff;
+    padding: 10px 16px 0; flex-shrink: 0;
+  }
+  .brand-row { display: flex; align-items: center; gap: 8px; padding-bottom: 10px; }
+  .brand-dot { width: 22px; height: 22px; border-radius: 6px; background: var(--brand-red);
+    display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 13px; color: #fff; }
+  .brand-name { font-size: 17px; font-weight: 700; letter-spacing: .5px; }
+  .brand-tag { font-size: 9px; background: rgba(230,57,70,.18); color: #FF8A94;
+    padding: 2px 6px; border-radius: 4px; font-weight: 600; }
+  .header-right { margin-left: auto; display: flex; gap: 14px; color: #B9BEC7; font-size: 17px; }
+
+  .chips { display: flex; gap: 8px; overflow: hidden; padding-bottom: 10px; }
+  .chip {
+    padding: 5px 13px; border-radius: 16px; font-size: 13px; color: #C9CDD6;
+    background: rgba(255,255,255,.08); white-space: nowrap; flex-shrink: 0;
+  }
+  .chip.on { background: var(--brand-red); color: #fff; font-weight: 600; }
+  .chip.ghost-white { background: rgba(255,255,255,.14); color: #fff; }
+
+  /* ===== 卡片 ===== */
+  .feed { padding: 12px 14px 90px; display: flex; flex-direction: column; gap: 12px; overflow: hidden; height: 100%; }
+  .art-card {
+    background: var(--card); border-radius: 14px; padding: 14px;
+    box-shadow: 0 1px 4px rgba(20,24,40,.06);
+  }
+  .art-title { font-size: 16px; font-weight: 700; line-height: 1.45; color: var(--ink); }
+  .meta-row { display: flex; align-items: center; gap: 8px; margin-top: 9px; font-size: 11px; color: var(--ink-3); flex-wrap: wrap; }
+  .badge { padding: 2px 8px; border-radius: 6px; font-size: 10.5px; font-weight: 600; }
+  .b-fresh { background: var(--green-bg); color: var(--green); }
+  .b-fresh3 { background: var(--blue-bg); color: var(--blue); }
+  .b-fresh7 { background: var(--amber-bg); color: var(--amber); }
+  .b-old { background: var(--gray-bg); color: var(--gray); }
+  .b-top { background: #FDECEC; color: var(--brand-red); }
+  .score { color: var(--ink-3); }
+  .score b { font-weight: 700; }
+  .art-summary { margin-top: 8px; font-size: 13px; line-height: 1.6; color: var(--ink-2);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .art-actions { margin-top: 10px; display: flex; align-items: center; gap: 18px;
+    border-top: 1px solid var(--line); padding-top: 9px; font-size: 12px; color: var(--ink-2); }
+  .art-actions .act { display: flex; align-items: center; gap: 4px; }
+  .thumb { width: 84px; height: 84px; border-radius: 10px; flex-shrink: 0;
+    background: linear-gradient(135deg, #D8DEE9, #B9C2D0); }
+
+  /* 榜单 */
+  .rank-item { display: flex; gap: 12px; background: var(--card); border-radius: 14px;
+    padding: 13px 14px; align-items: flex-start; box-shadow: 0 1px 4px rgba(20,24,40,.06); }
+  .rank-no { width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 15px; }
+  .r1 { background: var(--brand-red); color: #fff; }
+  .r2 { background: #F4A261; color: #fff; }
+  .r3 { background: #E9C46A; color: #fff; }
+  .rn { background: var(--gray-bg); color: var(--ink-2); }
+  .rank-main { flex: 1; min-width: 0; }
+  .rank-title { font-size: 15px; font-weight: 600; line-height: 1.4; }
+  .rank-meta { margin-top: 6px; display: flex; gap: 8px; align-items: center; font-size: 11px; color: var(--ink-3); }
+
+  /* 政策 */
+  .pol-hero {
+    margin: 12px 14px; border-radius: 14px; padding: 16px; color: #fff;
+    background: linear-gradient(135deg, #1D3557, #14263D);
+  }
+  .pol-hero .t { font-size: 17px; font-weight: 700; }
+  .pol-hero .s { font-size: 12px; margin-top: 6px; color: #A8BDD6; }
+  .pol-stats { display: flex; gap: 10px; margin-top: 12px; }
+  .pol-stat { flex: 1; background: rgba(255,255,255,.08); border-radius: 10px; padding: 10px; text-align: center; }
+  .pol-stat b { font-size: 20px; }
+  .pol-stat span { display: block; font-size: 10px; color: #A8BDD6; margin-top: 2px; }
+  .pol-item { background: var(--card); border-radius: 12px; padding: 13px 14px;
+    box-shadow: 0 1px 4px rgba(20,24,40,.06); }
+  .pol-tag-row { display: flex; gap: 6px; margin-bottom: 7px; }
+  .pol-tag { font-size: 10px; padding: 2px 8px; border-radius: 5px; background: #EDF1F7; color: #33507A; font-weight: 600; }
+  .pol-tag.red { background: #FDECEC; color: var(--brand-red); }
+  .pol-title { font-size: 14.5px; font-weight: 600; line-height: 1.45; }
+  .pol-meta { margin-top: 6px; font-size: 11px; color: var(--ink-3); }
+
+  /* 发现 */
+  .search-box { margin: 12px 14px; background: #fff; border-radius: 20px; padding: 10px 16px;
+    display: flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: 13px;
+    box-shadow: 0 1px 4px rgba(20,24,40,.06); }
+  .search-box .ph { flex: 1; }
+  .search-btn { color: var(--brand-red); font-weight: 600; }
+  .sec-title { padding: 4px 16px 8px; font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+  .sec-title::before { content: ""; width: 4px; height: 14px; background: var(--brand-red); border-radius: 2px; }
+  .rec-card { margin: 0 14px 12px; background: var(--card); border-radius: 14px; padding: 14px;
+    box-shadow: 0 1px 4px rgba(20,24,40,.06); }
+  .rec-head { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 15px; }
+  .rec-head .spark { color: var(--brand-red); }
+  .rec-why { margin-top: 6px; font-size: 12px; color: var(--ink-2); line-height: 1.5; }
+  .rec-btns { margin-top: 10px; display: flex; gap: 8px; }
+  .btn-main { flex: 1; background: var(--brand-red); color: #fff; text-align: center;
+    padding: 8px; border-radius: 9px; font-size: 13px; font-weight: 600; }
+  .btn-ghost { flex: 1; border: 1px solid var(--line); color: var(--ink-2); text-align: center;
+    padding: 8px; border-radius: 9px; font-size: 13px; }
+  .cat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 0 14px 12px; }
+  .cat-cell { background: var(--card); border-radius: 12px; padding: 13px 8px; text-align: center;
+    box-shadow: 0 1px 4px rgba(20,24,40,.06); }
+  .cat-cell .ic { width: 34px; height: 34px; margin: 0 auto 6px; border-radius: 10px; }
+  .cat-cell .nm { font-size: 12px; font-weight: 600; }
+  .cat-cell .ct { font-size: 10px; color: var(--ink-3); margin-top: 2px; }
+
+  /* 详情 */
+  .detail-body { background: #fff; height: 100%; overflow: hidden; }
+  .d-head { padding: 14px 18px 0; }
+  .d-title { font-size: 20px; font-weight: 800; line-height: 1.45; }
+  .d-meta { margin-top: 10px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-3); flex-wrap: wrap; }
+  .d-author { display: flex; align-items: center; gap: 8px; margin-top: 14px;
+    background: #F7F8FA; border-radius: 12px; padding: 10px 12px; }
+  .d-avatar { width: 34px; height: 34px; border-radius: 50%; background: var(--header-dark); color: #fff;
+    display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+  .d-author .nm { font-size: 13px; font-weight: 600; }
+  .d-author .fl { font-size: 11px; color: var(--ink-3); margin-top: 1px; }
+  .d-body-text { padding: 14px 18px 80px; font-size: 15.5px; line-height: 1.85; color: #2A2E35; }
+  .d-body-text p { margin-bottom: 14px; }
+  .d-body-text h3 { font-size: 16.5px; margin: 18px 0 10px; }
+  .action-bar {
+    position: absolute; bottom: 0; left: 0; right: 0; background: #fff;
+    border-top: 1px solid var(--line); display: flex; align-items: center;
+    padding: 10px 16px 22px; gap: 10px;
+  }
+  .ab-link { flex: 1; background: var(--header-dark); color: #fff; text-align: center;
+    padding: 10px; border-radius: 12px; font-size: 14px; font-weight: 600; }
+  .ab-fb { width: 46px; height: 40px; border-radius: 10px; background: var(--gray-bg);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font-size: 9px; color: var(--ink-2); gap: 1px; }
+  .ab-fb.good { background: var(--green-bg); color: var(--green); }
+  .ab-share { width: 46px; height: 40px; border-radius: 10px; background: var(--gray-bg);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font-size: 9px; color: var(--ink-2); gap: 1px; }
+
+  /* 我的 */
+  .me-hero { background: var(--header-dark); padding: 26px 18px 30px; color: #fff; }
+  .me-row { display: flex; align-items: center; gap: 14px; }
+  .me-avatar { width: 56px; height: 56px; border-radius: 50%; background: var(--brand-red);
+    display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 800; }
+  .me-name { font-size: 18px; font-weight: 700; }
+  .me-sub { font-size: 11px; color: #9AA3B2; margin-top: 4px; }
+  .me-stats { display: flex; margin-top: 18px; background: rgba(255,255,255,.07); border-radius: 14px; padding: 13px 0; }
+  .me-stat { flex: 1; text-align: center; }
+  .me-stat b { font-size: 19px; }
+  .me-stat span { display: block; font-size: 10px; color: #9AA3B2; margin-top: 3px; }
+  .me-group { background: var(--card); border-radius: 14px; margin: 14px; overflow: hidden; }
+  .me-cell { display: flex; align-items: center; gap: 10px; padding: 14px 15px;
+    border-bottom: 1px solid var(--line); font-size: 14px; }
+  .me-cell:last-child { border-bottom: none; }
+  .me-cell .ic { width: 30px; height: 30px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font-size: 14px; }
+  .me-cell .arrow { margin-left: auto; color: var(--ink-3); }
+
+  .pulse { position: absolute; top: 12px; right: 16px; display: flex; align-items: center; gap: 5px;
+    font-size: 10px; color: #9AA3B2; }
+  .pulse .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+</style>
+</head>
+<body>
+
+<h1 class="page-title">AI 资讯聚合 · 微信小程序 高保真原型</h1>
+<p class="page-sub">资讯媒体感视觉 · 5 Tab · 微信静默登录 · 深色模式适配（原型为浅色主形态）</p>
+
+<div class="grid">
+
+<!-- ============ 1. 首页 ============ -->
+<div class="phone-wrap">
+  <div class="phone-label">Tab 1 · 首页<small>今日精选 · 领域切换 · 下拉刷新 · 触底翻页</small></div>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="icons">📶 🔋</span></div>
+    <div class="app-header">
+      <div class="brand-row">
+        <div class="brand-dot">AI</div>
+        <div class="brand-name">AI 资讯精选</div>
+        <div class="brand-tag">两阶段评分</div>
+        <div class="header-right">🔍 ＋</div>
+      </div>
+      <div class="chips">
+        <div class="chip on">全部领域</div>
+        <div class="chip ghost-white">AI企业应用</div>
+        <div class="chip ghost-white">AI热点资讯</div>
+        <div class="chip ghost-white">房产科技</div>
+        <div class="chip ghost-white">房地产政策</div>
+      </div>
+    </div>
+    <div class="content">
+      <div class="feed">
+        <div class="art-card">
+          <div class="art-title">当AI不再「夸夸其谈」：决策模型爆红，物理世界需要端侧「快判断」</div>
+          <div class="meta-row">
+            <span>36氪</span><span class="badge b-fresh3">发布 2 天前</span>
+            <span class="score">评分 <b style="color:var(--green)">0.80</b> 良好</span>
+            <span class="badge b-top">Top20</span>
+          </div>
+          <div class="art-actions">
+            <span class="act">🔗 阅读原文</span><span class="act">👍 有用</span><span class="act">↗ 分享</span>
+          </div>
+        </div>
+        <div class="art-card">
+          <div style="display:flex; gap:12px;">
+            <div style="flex:1; min-width:0;">
+              <div class="art-title" style="font-size:15px;">海南出台城市更新条例 以法治引领避免"千城一面"</div>
+              <div class="meta-row"><span>住房城乡建设部</span><span class="badge b-fresh">今天</span></div>
+            </div>
+            <div class="thumb"></div>
+          </div>
+          <div class="art-actions"><span class="act">🔗 阅读原文</span><span class="act">👍 有用</span></div>
+        </div>
+        <div class="art-card">
+          <div class="art-title">多控制模式的智能家居系统设计：基于STM32与语音识别</div>
+          <div class="meta-row">
+            <span>电子发烧友</span><span class="badge b-fresh">今天</span>
+            <span class="score">评分 <b style="color:var(--amber)">0.60</b> 中等</span>
+          </div>
+          <div class="art-summary">随着物联网技术的发展，智能家居的需求不断增加，但仍存在设备兼容性差和成本高等问题……</div>
+          <div class="art-actions"><span class="act">🔗 阅读原文</span><span class="act">↗ 分享</span></div>
+        </div>
+        <div class="art-card">
+          <div class="art-title">Anthropic 招股书披露的 33 个事实 | 晚点小数据</div>
+          <div class="meta-row">
+            <span>晚点LatePost</span><span class="badge b-old">发布 9 天前</span>
+            <span class="score">评分 <b style="color:var(--blue)">0.78</b> 中等+</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tabbar">
+      <div class="tab-item active"><div class="tab-icon i-home"></div>首页</div>
+      <div class="tab-item"><div class="tab-icon i-top dim"></div>Top20</div>
+      <div class="tab-item"><div class="tab-icon i-pol dim"></div>政策</div>
+      <div class="tab-item"><div class="tab-icon i-find dim"></div>发现</div>
+      <div class="tab-item"><div class="tab-icon i-me dim"></div>我的</div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 2. Top20 ============ -->
+<div class="phone-wrap">
+  <div class="phone-label">Tab 2 · Top20 榜单<small>评分聚合 · 前三名高亮 · 域切换</small></div>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="icons">📶 🔋</span></div>
+    <div class="app-header">
+      <div class="brand-row">
+        <div class="brand-dot">AI</div>
+        <div class="brand-name">每日 Top20</div>
+        <div class="header-right">📅 11-08 ▾</div>
+      </div>
+      <div class="chips">
+        <div class="chip on">全部领域</div>
+        <div class="chip ghost-white">AI企业应用</div>
+        <div class="chip ghost-white">房地产政策</div>
+        <div class="chip ghost-white">房产科技</div>
+      </div>
+    </div>
+    <div class="content">
+      <div style="padding: 12px 14px 4px;">
+        <div style="background: linear-gradient(135deg, #FDECEC, #FFF5F5); border-radius: 12px; padding: 10px 14px; font-size: 12px; color: var(--brand-red-dark); display:flex; align-items:center; gap:6px;">
+          🔥 两阶段评分聚合 · 今日已更新 · 覆盖 4 个领域
+        </div>
+      </div>
+      <div class="feed" style="padding-top: 8px; gap: 10px;">
+        <div class="rank-item">
+          <div class="rank-no r1">1</div>
+          <div class="rank-main">
+            <div class="rank-title">当AI不再「夸夸其谈」：决策模型爆红，物理世界需要端侧「快判断」</div>
+            <div class="rank-meta"><span>36氪</span><span class="badge b-fresh3">2 天前</span><span class="score"><b style="color:var(--green)">0.80</b></span></div>
+          </div>
+        </div>
+        <div class="rank-item">
+          <div class="rank-no r2">2</div>
+          <div class="rank-main">
+            <div class="rank-title">海南出台城市更新条例 以法治引领避免"千城一面"</div>
+            <div class="rank-meta"><span>住建部</span><span class="badge b-fresh">今天</span><span class="score"><b style="color:var(--green)">0.79</b></span></div>
+          </div>
+        </div>
+        <div class="rank-item">
+          <div class="rank-no r3">3</div>
+          <div class="rank-main">
+            <div class="rank-title">腾讯混元 Hy4 正式发布，首次引入视觉与电脑操作能力</div>
+            <div class="rank-meta"><span>TechWeb</span><span class="badge b-fresh">今天</span><span class="score"><b style="color:var(--amber)">0.73</b></span></div>
+          </div>
+        </div>
+        <div class="rank-item">
+          <div class="rank-no rn">4</div>
+          <div class="rank-main">
+            <div class="rank-title">卡兹克开源折腾一年的 Agent 自动化系统 Agent-Autoloop</div>
+            <div class="rank-meta"><span>数字生命卡兹克</span><span class="badge b-fresh">今天</span><span class="score"><b>0.71</b></span></div>
+          </div>
+        </div>
+        <div class="rank-item">
+          <div class="rank-no rn">5</div>
+          <div class="rank-main">
+            <div class="rank-title">OpenAI 发布 Images 2.6，生成提速 50% 并新增 GIF 能力</div>
+            <div class="rank-meta"><span>AIHOT</span><span class="badge b-fresh">今天</span><span class="score"><b>0.69</b></span></div>
+          </div>
+        </div>
+        <div class="rank-item">
+          <div class="rank-no rn">6</div>
+          <div class="rank-main">
+            <div class="rank-title">DeepSeek V4 首次正式上线：Agent 分数 28.7，追平国际一线</div>
+            <div class="rank-meta"><span>机器之心</span><span class="badge b-fresh3">昨天</span><span class="score"><b>0.68</b></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tabbar">
+      <div class="tab-item"><div class="tab-icon i-home dim"></div>首页</div>
+      <div class="tab-item active"><div class="tab-icon i-top"></div>Top20</div>
+      <div class="tab-item"><div class="tab-icon i-pol dim"></div>政策</div>
+      <div class="tab-item"><div class="tab-icon i-find dim"></div>发现</div>
+      <div class="tab-item"><div class="tab-icon i-me dim"></div>我的</div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 3. 政策 ============ -->
+<div class="phone-wrap">
+  <div class="phone-label">Tab 3 · 政策速览<small>独立 Tab · 地区/文种筛选 · 时政刚需</small></div>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="icons">📶 🔋</span></div>
+    <div class="app-header">
+      <div class="brand-row">
+        <div class="brand-dot">AI</div>
+        <div class="brand-name">房地产政策</div>
+        <div class="header-right">⚙ 筛选</div>
+      </div>
+      <div class="chips">
+        <div class="chip on">全国</div>
+        <div class="chip ghost-white">北京</div>
+        <div class="chip ghost-white">上海</div>
+        <div class="chip ghost-white">海南</div>
+        <div class="chip ghost-white">广西</div>
+      </div>
+    </div>
+    <div class="content">
+      <div class="pol-hero">
+        <div class="t">房地产政策 · 新政速览</div>
+        <div class="s">供给侧 / 改造更新 / 行业治理 / 调控工具 / 交易信贷</div>
+        <div class="pol-stats">
+          <div class="pol-stat"><b>18</b><span>本月新政</span></div>
+          <div class="pol-stat"><b>6</b><span>覆盖地区</span></div>
+          <div class="pol-stat"><b>5</b><span>今日更新</span></div>
+        </div>
+      </div>
+      <div class="sec-title">最新发布</div>
+      <div class="feed" style="padding-top: 0; gap: 10px;">
+        <div class="pol-item">
+          <div class="pol-tag-row"><span class="pol-tag red">新政</span><span class="pol-tag">城市更新</span><span class="pol-tag">海南</span></div>
+          <div class="pol-title">海南出台城市更新条例 以法治引领避免"千城一面"</div>
+          <div class="pol-meta">海南省住房和城乡建设厅 · 发布 22 小时前 · 2027-01-01 起施行</div>
+        </div>
+        <div class="pol-item">
+          <div class="pol-tag-row"><span class="pol-tag">调控工具</span><span class="pol-tag">公积金</span><span class="pol-tag">山西</span></div>
+          <div class="pol-title">各城市公积金贷款政策通知</div>
+          <div class="pol-meta">山西省住房和城乡建设厅 · 发布 3 天前</div>
+        </div>
+        <div class="pol-item">
+          <div class="pol-tag-row"><span class="pol-tag red">新政</span><span class="pol-tag">改造更新</span><span class="pol-tag">北京</span></div>
+          <div class="pol-title">北京市出台商品住房销售新政 "所见即所得"</div>
+          <div class="pol-meta">北京市住建委 · 发布 4 天前 · 政策解读已同步</div>
+        </div>
+        <div class="pol-item">
+          <div class="pol-tag-row"><span class="pol-tag">行业治理</span><span class="pol-tag">物业服务</span></div>
+          <div class="pol-title">研究显示：AI 或将取代下环节能瓶的能力，无法提升整体生产力</div>
+          <div class="pol-meta">行业研究 · 发布 5 天前</div>
+        </div>
+      </div>
+    </div>
+    <div class="tabbar">
+      <div class="tab-item"><div class="tab-icon i-home dim"></div>首页</div>
+      <div class="tab-item"><div class="tab-icon i-top dim"></div>Top20</div>
+      <div class="tab-item active"><div class="tab-icon i-pol"></div>政策</div>
+      <div class="tab-item"><div class="tab-icon i-find dim"></div>发现</div>
+      <div class="tab-item"><div class="tab-icon i-me dim"></div>我的</div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 4. 发现 ============ -->
+<div class="phone-wrap">
+  <div class="phone-label">Tab 4 · 发现<small>搜索 · LLM 推荐领域 · 领域宫格</small></div>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="icons">📶 🔋</span></div>
+    <div class="app-header">
+      <div class="brand-row">
+        <div class="brand-dot">AI</div>
+        <div class="brand-name">发现</div>
+        <div class="header-right">🔔</div>
+      </div>
+    </div>
+    <div class="content">
+      <div class="search-box"><span>🔍</span><span class="ph">搜索标题、摘要与正文…</span><span class="search-btn">搜索</span></div>
+
+      <div class="sec-title">猜你想关注</div>
+      <div class="rec-card">
+        <div class="rec-head"><span class="spark">✦</span>低空经济与 UAM</div>
+        <div class="rec-why">依据：近两周搜索关键词高度集中于低空经济、UAM 与 eVTOL，形成明确的产业聚合倾向。</div>
+        <div class="rec-btns"><div class="btn-main">一键订阅领域</div><div class="btn-ghost">不感兴趣</div></div>
+      </div>
+      <div class="rec-card">
+        <div class="rec-head"><span class="spark">✦</span>具身智能与机器人</div>
+        <div class="rec-why">依据：搜索词中出现具身智能，与低空飞行器同属智能体硬件方向。</div>
+        <div class="rec-btns"><div class="btn-main">一键订阅领域</div><div class="btn-ghost">不感兴趣</div></div>
+      </div>
+
+      <div class="sec-title">全部领域</div>
+      <div class="cat-grid">
+        <div class="cat-cell"><div class="ic i-home"></div><div class="nm">AI企业应用</div><div class="ct">1093 篇</div></div>
+        <div class="cat-cell"><div class="ic i-find"></div><div class="nm">AI热点资讯</div><div class="ct">392 篇</div></div>
+        <div class="cat-cell"><div class="ic i-pol"></div><div class="nm">房地产政策</div><div class="ct">584 篇</div></div>
+        <div class="cat-cell"><div class="ic i-top"></div><div class="nm">房产科技</div><div class="ct">1255 篇</div></div>
+        <div class="cat-cell"><div class="ic i-me"></div><div class="nm">低空经济</div><div class="ct">12 篇</div></div>
+        <div class="cat-cell"><div class="ic" style="background:var(--line); color:var(--ink-3); font-size:18px;">＋</div><div class="nm">推荐更多</div><div class="ct">基于行为</div></div>
+      </div>
+    </div>
+    <div class="tabbar">
+      <div class="tab-item"><div class="tab-icon i-home dim"></div>首页</div>
+      <div class="tab-item"><div class="tab-icon i-top dim"></div>Top20</div>
+      <div class="tab-item"><div class="tab-icon i-pol dim"></div>政策</div>
+      <div class="tab-item active"><div class="tab-icon i-find"></div>发现</div>
+      <div class="tab-item"><div class="tab-icon i-me dim"></div>我的</div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 5. 文章详情 ============ -->
+<div class="phone-wrap">
+  <div class="phone-label">文章详情页<small>富文本正文 · 底部固定操作栏 · 反馈即埋点</small></div>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="icons">📶 🔋</span></div>
+    <div class="detail-body">
+      <div class="app-header" style="padding-bottom:12px;">
+        <div class="brand-row" style="padding-bottom:0;">
+          <div style="font-size:18px;">←</div>
+          <div class="brand-name" style="font-size:15px;">文章详情</div>
+          <div class="header-right">⋯</div>
+        </div>
+      </div>
+      <div class="d-head">
+        <div class="d-title">当AI不再「夸夸其谈」：决策模型爆红，物理世界需要端侧「快判断」</div>
+        <div class="meta-row">
+          <span class="badge b-fresh3">发布 2 天前</span>
+          <span class="score">评分 <b style="color:var(--green)">0.80</b> 良好</span>
+          <span class="badge b-top">Top20 · 第 1 位</span>
+        </div>
+        <div class="d-author">
+          <div class="d-avatar">36</div>
+          <div><div class="nm">36氪</div><div class="fl">AI企业应用 · 深度 0.82 · 相关性 0.88</div></div>
+        </div>
+      </div>
+      <div class="d-body-text">
+        <p>9月中旬，一家名叫 TypeSafeAI 的初创公司发布了一款叫 Jev 的模型。它不写文章，不聊天，甚至不输出一段完整的句子。它做的事只有一件：把输入放入预设的选项，返回一个是/否、一个评分、一个概率。</p>
+        <h3>决策模型为什么突然爆红</h3>
+        <p>就是这样一款"不会说话"的模型，上线数周用户破百万，财富 500 强中约三分之一的企业开始使用，24 天内估值从 2 亿美元飙到 75 亿美元。它带动了一个新词——Jevons Paradox。</p>
+        <h3>端侧的「快判断」</h3>
+        <p>物理世界需要的是毫秒级的判断，而不是长篇的推理。这正是小模型 + 端侧部署的价值所在……</p>
+      </div>
+      <div class="action-bar">
+        <div class="ab-link">阅读原文</div>
+        <div class="ab-fb good">👍<span>有用</span></div>
+        <div class="ab-fb">👎<span>无用</span></div>
+        <div class="ab-share">↗<span>分享</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 6. 我的 ============ -->
+<div class="phone-wrap">
+  <div class="phone-label">Tab 5 · 我的<small>微信静默登录 · 收藏/反馈 · 推送开关</small></div>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="icons">📶 🔋</span></div>
+    <div class="me-hero">
+      <div class="me-row">
+        <div class="me-avatar">微</div>
+        <div>
+          <div class="me-name">微信用户_8842</div>
+          <div class="me-sub">已通过微信登录 · 2026-11-08 加入</div>
+        </div>
+      </div>
+      <div class="me-stats">
+        <div class="me-stat"><b>206</b><span>已读文章</span></div>
+        <div class="me-stat"><b>18</b><span>收藏</span></div>
+        <div class="me-stat"><b>6</b><span>反馈</span></div>
+        <div class="me-stat"><b>4</b><span>关注领域</span></div>
+      </div>
+    </div>
+    <div class="me-group">
+      <div class="me-cell"><div class="ic" style="background:#E8F7EE; color:var(--green);">★</div>我的收藏<span class="arrow">›</span></div>
+      <div class="me-cell"><div class="ic" style="background:var(--blue-bg); color:var(--blue);">✎</div>我的反馈历史<span class="arrow">›</span></div>
+      <div class="me-cell"><div class="ic" style="background:var(--amber-bg); color:var(--amber);">⚡</div>关注领域管理<span class="arrow">›</span></div>
+    </div>
+    <div class="me-group">
+      <div class="me-cell"><div class="ic" style="background:#FDECEC; color:var(--brand-red);">🔔</div>每日精选推送<div class="arrow">开关 ›</div></div>
+      <div class="me-cell"><div class="ic" style="background:var(--gray-bg); color:var(--ink-2);">🌙</div>深色模式（跟随微信）<span class="arrow">›</span></div>
+      <div class="me-cell"><div class="ic" style="background:var(--gray-bg); color:var(--ink-2);">💬</div>意见反馈<span class="arrow">›</span></div>
+      <div class="me-cell"><div class="ic" style="background:var(--gray-bg); color:var(--ink-2);">ℹ</div>关于 · v1.0.0<span class="arrow">›</span></div>
+    </div>
+    <div class="tabbar">
+      <div class="tab-item"><div class="tab-icon i-home dim"></div>首页</div>
+      <div class="tab-item"><div class="tab-icon i-top dim"></div>Top20</div>
+      <div class="tab-item"><div class="tab-icon i-pol dim"></div>政策</div>
+      <div class="tab-item"><div class="tab-icon i-find dim"></div>发现</div>
+      <div class="tab-item active"><div class="tab-icon i-me"></div>我的</div>
+    </div>
+  </div>
+</div>
+
+</div>
+</body>
+</html>

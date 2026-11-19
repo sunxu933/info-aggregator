@@ -54,10 +54,6 @@ export function InterestRecs() {
         description: res.message,
         duration: 6000,
       })
-      trackInterest('rec_accepted', {
-        detail: { name: s.name },
-        dedupeKey: `rec:${s.name}`,
-      })
       setLocalDismissed((prev) => [...prev, s.name])
       // 新域进入领域列表
       void queryClient.invalidateQueries({ queryKey: ['home-domains'] })
