@@ -62,6 +62,53 @@ function isHtmlContent(content?: string | null): boolean {
   return /<(img|figure|h[1-3]|table|ul|ol|strong|em|blockquote)\b/i.test(content)
 }
 
+/** 按出现顺序抽取正文快照里的外链图片 */
+function extractImageUrls(html?: string | null): string[] {
+  if (!html) return []
+  const urls: string[] = []
+  const re = /<img\b[^>]*?src\s*=\s*(["'])([^"']+)\1[^>]*>/gi
+  let m: RegExpExecArray | null
+  while ((m = re.exec(html)) !== null) {
+    if (/^https?:\/\//i.test(m[2]) && !urls.includes(m[2])) urls.push(m[2])
+  }
+  return urls
+}
+
+type ZhBlock = { kind: 'text'; value: string } | { kind: 'img'; value: string }
+
+const CAPTION_RE = /^\s*(图片|照片|图像|配图|图片来源|图片说明|图[:：]|Image|Photo|Fig)/i
+
+/**
+ * 译文是纯文本 (翻译时剥掉了 HTML, <img> 丢失) —— 把原文快照里的图片
+ * 回插到译文中: 译文里"图片：…"这类说明段落上方插对应图片 (原文里图总是
+ * 紧挨着说明文字), 剩余图片均匀铺在段落之间。对已缓存的旧译文同样生效,
+ * 不需要重新翻译。
+ */
+function mergeImagesIntoZh(paragraphs: string[], images: string[]): ZhBlock[] {
+  const blocks: ZhBlock[] = paragraphs.map((p) => ({ kind: 'text', value: p }))
+  if (images.length === 0) return blocks
+
+  let imgIdx = 0
+  // 先按锚点插: 说明段落上方
+  for (let i = 0; i < blocks.length && imgIdx < images.length; i++) {
+    if (blocks[i].kind === 'text' && CAPTION_RE.test(blocks[i].value)) {
+      blocks.splice(i, 0, { kind: 'img', value: images[imgIdx++] })
+      i++ // 跳过刚插入的 img
+    }
+  }
+  // 剩余图片均匀铺: 分 (剩余+1) 段, 每段边界后插一张
+  const leftover = images.length - imgIdx
+  if (leftover > 0) {
+    const step = Math.max(1, Math.floor(blocks.length / (leftover + 1)))
+    for (let k = leftover; k >= 1; k--) {
+      const pos = Math.min(blocks.length, step * k)
+      blocks.splice(pos, 0, { kind: 'img', value: images[imgIdx++] })
+    }
+  }
+  return blocks
+}
+
+
 /** 白名单净化快照 HTML: 只保留安全标签/属性, 图片仅允许 http(s) 外链 */
 function sanitizeRichHtml(html: string): string {
   let out = html
@@ -152,6 +199,11 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
 
   const originalParagraphs = useMemo(() => htmlToParagraphs(detail?.content), [detail?.content])
   const zhParagraphs = useMemo(() => htmlToParagraphs(contentZh), [contentZh])
+  // 译文回插原文图片 (翻译剥 HTML 丢图, 见 mergeImagesIntoZh 注释)
+  const zhBlocks = useMemo(
+    () => mergeImagesIntoZh(zhParagraphs, extractImageUrls(detail?.content)),
+    [zhParagraphs, detail?.content]
+  )
   const isChineseArticle = useMemo(
     () =>
       !!detail &&
@@ -282,11 +334,23 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
 
               {contentZh && showZh && zhParagraphs.length > 0 ? (
                 <div className="space-y-4">
-                  {zhParagraphs.map((p, i) => (
-                    <p key={`zh-${i}`} className="leading-7">
-                      {p}
-                    </p>
-                  ))}
+                  {zhBlocks.map((block, i) =>
+                    block.kind === 'img' ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        key={`zh-img-${i}`}
+                        src={block.value}
+                        loading="lazy"
+                        alt=""
+                        className="max-w-full rounded-lg"
+                        style={{ height: 'auto', margin: '8px 0' }}
+                      />
+                    ) : (
+                      <p key={`zh-${i}`} className="leading-7">
+                        {block.value}
+                      </p>
+                    )
+                  )}
                   <p className="pt-2 text-xs text-muted-foreground">
                     以上为 AI 中文翻译，语义以原文为准。
                   </p>

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Button, Text, Textarea, View } from '@tarojs/components'
+import { Button, Image, Text, Textarea, View } from '@tarojs/components'
 import Taro, { useRouter, useShareAppMessage } from '@tarojs/taro'
 import StateView from '../../components/StateView'
 import { api } from '../../services/api'
@@ -7,7 +7,7 @@ import { ensureSession, redirectToLogin } from '../../services/auth'
 import { isFavorited, toggleFavorite as toggleLocalFavorite } from '../../services/favorites'
 import { errorMessage } from '../../services/request'
 import type { Article } from '../../types/api'
-import { articleParagraphs, estimatedReadingMinutes, getArticleScore } from '../../utils/article'
+import { articleParagraphs, estimatedReadingMinutes, extractImageUrls, getArticleScore, mergeImagesIntoParagraphs } from '../../utils/article'
 import { articleTime, formatAbsolute } from '../../utils/date'
 import { openOriginal } from '../../utils/navigation'
 import './index.css'
@@ -91,6 +91,10 @@ export default function ArticlePage() {
 
   const paragraphs = useMemo(() => articleParagraphs(article?.content), [article?.content])
   const zhParagraphs = useMemo(() => articleParagraphs(contentZh), [contentZh])
+  // 译文/原文的纯文本视图都剥掉了 HTML (<img> 丢失) —— 从原文快照抽图回插
+  const originalImages = useMemo(() => extractImageUrls(article?.content), [article?.content])
+  const zhBlocks = useMemo(() => mergeImagesIntoParagraphs(zhParagraphs, originalImages), [zhParagraphs, originalImages])
+  const originalBlocks = useMemo(() => mergeImagesIntoParagraphs(paragraphs, originalImages), [paragraphs, originalImages])
   const needsTranslate = !!(article?.content_zh === undefined || article.content_zh === null) && paragraphs.length > 0
 
   /** 按需正文翻译: 首次调 LLM (服务端缓存), 之后打开秒出。load 后立即调用, 不依赖 article state */
@@ -242,9 +246,33 @@ export default function ArticlePage() {
                 </Button>
               )}
               {contentZh && showZh && zhParagraphs.length > 0 ? (
-                zhParagraphs.map((paragraph, index) => <Text className='article-paragraph' key={`zh-${index}-${paragraph.slice(0, 16)}`}>{paragraph}</Text>)
-              ) : paragraphs.length > 0 ? (
-                paragraphs.map((paragraph, index) => <Text className='article-paragraph' key={`${index}-${paragraph.slice(0, 16)}`}>{paragraph}</Text>)
+                zhBlocks.map((block, index) =>
+                  block.kind === 'img' ? (
+                    <Image
+                      className='article-image'
+                      key={`zh-img-${index}`}
+                      src={block.value}
+                      mode='widthFix'
+                      lazyLoad
+                    />
+                  ) : (
+                    <Text className='article-paragraph' key={`zh-${index}-${block.value.slice(0, 16)}`}>{block.value}</Text>
+                  )
+                )
+              ) : originalBlocks.length > 0 ? (
+                originalBlocks.map((block, index) =>
+                  block.kind === 'img' ? (
+                    <Image
+                      className='article-image'
+                      key={`orig-img-${index}`}
+                      src={block.value}
+                      mode='widthFix'
+                      lazyLoad
+                    />
+                  ) : (
+                    <Text className='article-paragraph' key={`${index}-${block.value.slice(0, 16)}`}>{block.value}</Text>
+                  )
+                )
               ) : article.excerpt ? (
                 <Text className='article-paragraph'>{article.excerpt}</Text>
               ) : (

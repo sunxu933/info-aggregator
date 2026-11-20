@@ -50,6 +50,51 @@ export function articleParagraphs(content?: string | null): string[] {
     .filter(Boolean)
 }
 
+/** 按出现顺序抽取正文快照里的外链图片 (仅 http(s), 去重) */
+export function extractImageUrls(content?: string | null): string[] {
+  if (!content?.trim()) return []
+  const urls: string[] = []
+  const re = /<img\b[^>]*?src\s*=\s*(["'])([^"']+)\1[^>]*>/gi
+  let match: RegExpExecArray | null
+  while ((match = re.exec(content)) !== null) {
+    if (/^https?:\/\//i.test(match[2]) && !urls.includes(match[2])) urls.push(match[2])
+  }
+  return urls
+}
+
+export type ContentBlock = { kind: 'text'; value: string } | { kind: 'img'; value: string }
+
+const CAPTION_RE = /^(图片|照片|图像|配图|图片来源|图片说明|图[:：]|Image|Photo|Fig)/i
+
+/**
+ * 把原文快照里的图片回插到纯文本段落流中。
+ *
+ * 译文 (content_zh) 是纯文本 —— 翻译时剥掉了 HTML, <img> 会丢失; 原文的纯文本
+ * 视图同样剥掉了 HTML。这里按「图片：…」说明段落作锚点把图插回说明上方
+ * (原文里图总是紧挨说明文字), 剩余图片在段落间均匀铺开。
+ */
+export function mergeImagesIntoParagraphs(paragraphs: string[], images: string[]): ContentBlock[] {
+  const blocks: ContentBlock[] = paragraphs.map((p) => ({ kind: 'text', value: p }))
+  if (images.length === 0) return blocks
+
+  let imgIdx = 0
+  for (let i = 0; i < blocks.length && imgIdx < images.length; i++) {
+    if (blocks[i].kind === 'text' && CAPTION_RE.test(blocks[i].value)) {
+      blocks.splice(i, 0, { kind: 'img', value: images[imgIdx++] })
+      i++
+    }
+  }
+  const leftover = images.length - imgIdx
+  if (leftover > 0) {
+    const step = Math.max(1, Math.floor(blocks.length / (leftover + 1)))
+    for (let k = leftover; k >= 1; k--) {
+      const pos = Math.min(blocks.length, step * k)
+      blocks.splice(pos, 0, { kind: 'img', value: images[imgIdx++] })
+    }
+  }
+  return blocks
+}
+
 export function estimatedReadingMinutes(article: Article): number | null {
   if (typeof article.word_count === 'number' && article.word_count > 0) {
     return Math.max(1, Math.ceil(article.word_count / 400))

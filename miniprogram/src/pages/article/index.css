@@ -180,6 +180,14 @@
   margin-bottom: 0;
 }
 
+/* 正文快照回插图 (见 utils/article.ts mergeImagesIntoParagraphs) */
+.article-image {
+  display: block;
+  width: 100%;
+  margin-bottom: 28rpx;
+  border-radius: 12rpx;
+}
+
 .article-source-footer {
   display: flex;
   flex-direction: column;
