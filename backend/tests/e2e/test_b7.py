@@ -857,10 +857,25 @@ class TestAdminTasksSummaryAndMaintenance:
     async def test_reset_stuck_tasks_rejects_out_of_range_hours(
         self, client: AsyncClient
     ) -> None:
-        """hours must be within [1, 24] -> out-of-range is a 422."""
-        # 0 is below the ge=1 bound.
-        resp_low = await client.post(
+        """hours must be within [0, 24] -> out-of-range is a 422.
+
+        0 是**合法**下界, 不是越界: admin.py 的 docstring 写明了
+        "hours: Hours threshold (0 = 立即清理所有非终态任务)" —— 那是把僵尸
+        running/pending 一次扫干净的运维动作 (2026-11-19 的 157 条僵尸
+        pending 就是这么清的)。越界指负数(低于 ge=0)与 >24(高于 le=24)。
+
+        旧版本这条用例断言 0 应当 422, 与实现的 ge=0 冲突, 从首个提交起
+        就是红的 —— 实现的 ge=0 才是有意为之的那一侧。
+        """
+        # 0 合法: 立即清理所有非终态任务。
+        resp_zero = await client.post(
             f"{ADMIN_BASE}/maintenance/reset-stuck-tasks", params={"hours": 0}
+        )
+        assert resp_zero.status_code == 200
+        assert resp_zero.json()["hours_threshold"] == 0
+        # -1 is below the ge=0 bound.
+        resp_low = await client.post(
+            f"{ADMIN_BASE}/maintenance/reset-stuck-tasks", params={"hours": -1}
         )
         assert resp_low.status_code == 422
         # 25 is above the le=24 bound.

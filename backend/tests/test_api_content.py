@@ -10,7 +10,7 @@ Covers:
 - GET /api/v1/content/stats/overview - content statistics
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
@@ -198,7 +198,7 @@ class TestListItems:
         db_session.add(source)
         await db_session.flush()
 
-        base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
         articles = [
             _seed_article(
                 db_session, source.id, domain.id, "Older",

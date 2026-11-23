@@ -191,7 +191,6 @@ class RSSWorker:
         for a in short:
             try:
                 best_content = a.content or ""
-                best_url = a.url
 
                 # 第一级: 回源 feed 条目页 (rich_html 保留图片与格式)
                 resp = await client.get(

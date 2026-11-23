@@ -250,10 +250,28 @@ class TestGetDomainsStats:
 class TestGetSystemHealth:
     """Test GET /api/v1/admin/health."""
 
+    @patch("app.api.routers.admin._worker_status")
     async def test_healthy_system(
-        self, client: AsyncClient, db_session: AsyncSession
+        self,
+        worker_status: MagicMock,
+        client: AsyncClient,
+        db_session: AsyncSession,
     ) -> None:
-        """Return healthy status when system is fine."""
+        """Return healthy status when system is fine.
+
+        `_worker_status()` reads the REAL Redis broker and the REAL celery
+        queues, so a backlog on the developer's machine turns this into
+        "Tasks queued but unconsumed" and the endpoint answers "warning".
+        A unit test must not depend on the live stack's queue depth, so the
+        worker status is pinned here.
+        """
+        worker_status.return_value = {
+            "broker_reachable": True,
+            "workers": ["fetch@test"],
+            "queued": {"celery": 0, "fetch": 0, "discovery": 0, "scoring": 0},
+            "always_eager": False,
+        }
+
         domain = _seed_domain(db_session, "Healthy", "active")
         db_session.add(domain)
         await db_session.commit()
@@ -729,9 +747,15 @@ class TestResetStuckTasks:
     async def test_hours_parameter_validation(
         self, client: AsyncClient
     ) -> None:
-        """Validate hours parameter constraints (1-24)."""
+        """Validate hours parameter constraints ([0, 24]).
+
+        0 是**合法**下界: admin.py 的 docstring 写明
+        "hours: Hours threshold (0 = 立即清理所有非终态任务)" —— 那是一次性
+        把僵尸 running/pending 扫干净的运维动作。越界指负数与 >24。
+        旧断言要求 0 返回 422, 与实现的 ge=0 冲突, 从首个提交起就是红的。
+        """
         response = await client.post(
-            "/api/v1/admin/maintenance/reset-stuck-tasks?hours=0"
+            "/api/v1/admin/maintenance/reset-stuck-tasks?hours=-1"
         )
         assert response.status_code == 422
 

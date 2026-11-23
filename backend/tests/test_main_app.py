@@ -9,9 +9,8 @@ Heavy dependencies (init_db, close_db, close_redis, settings, api_router)
 are mocked so the tests run without database, Redis, or real routers.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
-
 import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import APIRouter, FastAPI
