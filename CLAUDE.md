@@ -93,12 +93,21 @@ info-aggregator/
 
 | 组件 | 位置 | 端口 |
 |------|------|------|
-| PostgreSQL 16 + pgvector | **Windows 原生服务** | 5433 |
+| **生产库** PostgreSQL 16 + pgvector | **腾讯云 CVM** `134.175.247.82` | 5432 |
+| 本地库(生产库的**副本**,不是生产库) | **Windows 原生服务** `postgresql-x64-16` | 5433 |
 | Redis (Memurai 4.1.8, Redis 7.2 API 兼容) | **Windows 原生服务**,`D:\Memurai` | 6379 |
 | Backend / Celery worker / beat | Windows 原生 Python(`backend/venv`) | 8000 |
 | Frontend | Windows 原生 Node | 3000 |
+| 微信小程序后端 | 腾讯云**云托管容器** `info-api`(EnvId `prod-d1grtu8x05f40fe5b`) | 平台托管 |
 
 `docker/docker-compose.yml` 只剩数据层定义,**本机没有 docker 命令**,应用进程不要走容器。
+
+> **2026-11-19 更正**:数据库从 Neon 迁到自有 CVM(Neon 额度耗尽)。
+> 本机 5433 的 PG **从那天起只是生产库的一份副本**(迁库时的 dump 快照),
+> 不是生产库本身。`backend/.env` 的 `DATABASE_URL` 才是唯一真源。
+>
+> **2026-11-23 更正**:CVM 实例自 11-22 17:45 起完全不可达(全端口不通),
+> 本机栈已切回 5433 副本运行(见下方「2026-11-23 CVM 失联」一节)。
 
 > **2026-10-29 更正**:WSL 里其实**一直跑着**本项目旧 compose 的两个容器 ——
 > `info-postgres`(映射 **5433**,与生产库同端口)和 `info-redis`(映射 6380,从没被用过)。
@@ -246,7 +255,7 @@ alembic downgrade -1                                # 回滚
 
 | 变量 | 用途 |
 |------|------|
-| `DATABASE_URL` | PostgreSQL 连接(含 pgvector),当前 `localhost:5433` |
+| `DATABASE_URL` | PostgreSQL 连接(含 pgvector)。**唯一真源是 `backend/.env`**;生产库是 CVM `134.175.247.82:5432`,本机 `127.0.0.1:5433` 只是副本。用 `scripts/db_endpoint.py switch local\|cvm` 切换 |
 | `REDIS_URL` | Redis 连接,当前 `127.0.0.1:6379` |
 | `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` | Celery broker / result 后端 |
 | `SCORING_PROVIDER` / `SCORING_API_KEY` | LLM 评分提供商与密钥 |
@@ -1107,6 +1116,112 @@ error_message(见 2026-11-04 那条)、评分降级留下 error_message ——
 
 ---
 
+### 2026-11-23 CVM 失联 + 三条连锁根因(踩过,已修)
+
+**故障**:生产库所在的腾讯云 CVM `134.175.247.82` 自 **11-22 17:45** 起
+完全不可达 —— ping 100% 丢包,22/5432/80/443/8000/3000 全不通,而本机外网
+正常,所以是实例侧问题(关机/欠费/实例故障,需在腾讯云控制台人工开机)。
+
+**影响面**(当时实测):`POST /api/v1/auth/login` 500(认证要读 users 表)、
+`/api/v1/monitor/status` 500、`schedule_fetch_task` 每轮 `success:False`
+(`[WinError 1232] 不能访问网络位置`),采集与评分停摆约 24 小时。
+微信小程序走云托管容器 `info-api`,它的 `DATABASE_URL` 指向同一个 CVM,
+所以**小程序同样不可用**。
+
+这条链上暴露了三个各自独立的缺陷,一个比一个隐蔽:
+
+#### 1) 看门狗只查"某个 postgres 在跑",不查应用连的那个库
+
+`scripts/runtime_health.py` 与 `scripts/watchdog.py` 一直只探**本机 5433**。
+11-22 那天本机 PG 好好活着,于是看门狗连续 24 小时报 `all_ok=True`,
+**没有任何告警**,而应用连的是已经死掉的 CVM。
+
+**通则:要探的是"应用配置里那个端点",不是"某个同名服务"。**
+新增 `scripts/db_endpoint.py`(stdlib only,看门狗可无依赖导入):
+
+```powershell
+backend\venv\Scripts\python.exe scripts\db_endpoint.py status          # 当前端点 + 是否可用
+backend\venv\Scripts\python.exe scripts\db_endpoint.py probe --endpoint cvm   # "CVM 回来了吗"
+backend\venv\Scripts\python.exe scripts\db_endpoint.py switch local|cvm       # 切 .env(自动备份)
+backend\venv\Scripts\python.exe scripts\db_endpoint.py repair-role          # 补齐本机角色
+```
+
+`watchdog.py` 现在多一项 `check_database_endpoint()`:读 `backend/.env` 的
+`DATABASE_URL` → TCP 连 → 真的 `SELECT 1`。远端不通它修不了(本机没有
+SSH 也没有云 API 凭据),但它会**每 5 分钟在 `logs/watchdog.log` 留一条
+`database: FAIL (...)`**,把静默故障变成可见故障。实测:把 `DATABASE_URL`
+指向死 CVM 跑 `watchdog.py --once`,立刻 `all_ok=False`、退出码 1。
+
+> 探针里**绝不能打印口令**:`db_endpoint.py` 只输出 `host:port/db`,
+> 错误详情走 `_ascii_safe()` 过滤成 ASCII(数据库错误是中文系统 locale)。
+
+#### 2) 本机 PG 里从来没有 `infagg` 这个角色
+
+切回本机 5433 后仍然全 500,但**错误变了**:不是连不上,是
+`FATAL: 角色 "infagg" 不存在`。根因:11-19 迁 CVM 时用
+`backend/scripts/cvm_pg_setup.py` 建了 `infagg`(CVM 上才有),
+**本机集群的 owner 一直是 `sunxu`**,从没建过同名角色。
+`pg_hba.conf` 对 127.0.0.1 是 `trust`,但角色不存在照样被拒。
+
+**通则:换库端点 ≠ 换库。** 凭据、角色、扩展、授权要一起搬。
+`db_endpoint.py repair-role` 负责幂等补齐(建角色 + ALTER DATABASE OWNER +
+schema/表/序列授权 + 默认权限)。数据本身是好的(5095 篇 / 1852 源 / pgvector 在)。
+
+#### 3) alembic 版本图成环,`alembic upgrade head` 自 11-17 起全环境不可用
+
+**这是本次最隐蔽的一个**,而且和 CVM 故障无关(独立存在):
+
+`2026-11-17_a7b8c9d0e1f2_add_articles_content_zh.py` 是**复制模板**写出来的,
+沿用了 `2026-08-05_a7b8c9d0e1f2_add_feedback_article_user_unique.py` 的
+revision id(`a7b8c9d0e1f2`),`down_revision` 又和 `2026-11-08` 的
+`add_users_openid` 一样指向 `f6a7b8c9d0e1`。同一个 id 出现两次 → alembic
+版本图成环 → **`alembic upgrade head` 直接抛 `CycleDetected`**,
+所有环境都迁移不了。而云托管容器的 `deploy/cloud/migrate_once.py`
+按设计"迁移失败只写日志不阻断启动",所以这个故障可以静默很久。
+
+**修法**(不动任何数据库):把 **08-05** 那份改成未占用的 `a6b7c8d9e0f1`
+(`c1d2e3f4a5b6` 的 `down_revision` 跟着改),**11-17 那份保留 id
+`a7b8c9d0e1f2`** —— 因为生产库与本机库的 `alembic_version` 里记的就是这个值,
+而两者的 schema 都已到 11-17。于是链恢复成单线、链尾正好等于库里记的值,
+`alembic upgrade head` 变成**空操作**,一个数据库都不用动。
+
+**验证方式**(可复现):
+1. `alembic upgrade head` 在空库上从零跑通(exit 0);
+2. 空库建出的 schema 与生产库**逐列一致**(229 列全等);
+3. 生产库上 `alembic upgrade head` 报 "Nothing to do"、版本号不变。
+
+**通则:新增迁移必须保证 revision id 全局唯一、`down_revision` 构成单线。**
+`tests/test_alembic_revision_graph.py` 把这条钉死(重复 id / 悬空父节点 /
+分叉 / 链尾不唯一 / 真跑一遍 alembic 版本图解析 / 链尾必须等于生产库记录的
+`a7b8c9d0e1f2`)。**复制模板改迁移时,第一件事是换 revision id。**
+
+#### 4) 顺带修掉的既有问题
+
+- **「LLM 空分率」把「还没轮到评分」当成了「LLM 失败」**:
+  `orchestrator.py` 的分母是"24h 内 content>=100 字、非重复、非删除"的文章,
+  只要 `p1_raw_score` 为空就算一次空分 —— 而 `processing_status='pending'`
+  的文章是**刚抓进来还没被评分**(或被选文规则挡掉), 它不是失败。
+  实测当天 24h 窗口 29 篇里 4 篇 pending → 空分率 10.7% 压过 10% 阈值 →
+  critical → **整体监控状态被压成 "down"**,而这 4 篇没有一篇带
+  `error_message`,真正评分过的 25 篇全部成功。口径改为分母只统计
+  **处理过**的文章(`processing_status != 'pending'`),于是指标量的回到
+  "处理过但没出分"的比例 —— `stage1_completed` 且 p1_raw_score 为空
+  (阶段一被跳过)、`stage2_failed` 仍然算失败,真坏链路照样能被抓到。
+  `tests/test_monitor_llm_failure_rate.py` 锁住这条(旧口径下必然红)。
+- `tests/test_api_admin.py::TestGetSystemHealth::test_healthy_system` 依赖
+  **本机真实队列深度**:`/admin/health` 会读真实 Redis broker 与真实 celery
+  队列,开发机上一旦有积压就返回 "warning"(实测 fetch 队列 70 条),
+  单测因此飘红。已用 `@patch("app.api.routers.admin._worker_status")` 固定。
+- `reset-stuck-tasks` 的 `hours` 契约:`ge=0` 是**有意为之**
+  (`docstring` 写明"0 = 立即清理所有非终态任务"),但两处测试
+  (`tests/test_api_admin.py`、`tests/e2e/test_b7.py`)从首个提交起就断言
+  `hours=0 → 422`,与实现冲突、一直是红的。已按实现修正为 `[0, 24]`,
+  越界指负数与 >24。
+- `backend/.env` 里残留 3 行中文注释,违反"`.env` 必须纯 ASCII"的硬规矩
+  (已全部改成英文;现在全文 0 个非 ASCII 字节)。
+
+---
+
 ## 当前状态(2026-10-27 全量审计 + 修复后)
 
 ### 运行环境
@@ -1114,7 +1229,7 @@ error_message(见 2026-11-04 那条)、评分降级留下 error_message ——
 | 项 | 状态 |
 |---|---|
 | Redis | ✅ Windows 原生 **Memurai 4.1.8** 服务(`D:\Memurai`),`127.0.0.1:6379`(**旧的 6380 是失效的 netsh portproxy,已删除**) |
-| PostgreSQL | ✅ Windows 原生 16,`localhost:5433`,数据库与代码均为 Alembic head **`f6a7b8c9d0e1`**(Top20 快照、租户作用域唯一约束、翻译重试和抓取派发 ID 已应用) |
+| PostgreSQL | ⚠️ **生产库在腾讯云 CVM `134.175.247.82:5432`,自 2026-11-22 17:45 起不可达**(需在控制台人工开机)。本机 `127.0.0.1:5433` 是迁库时的**副本**(Alembic 版本 `a7b8c9d0e1f2`,即 11-17 链尾),本机栈现指向它运行 |
 | Backend / Celery / Frontend | ✅ 一键启动后全部在线,PID 写入 `logs/*.pid` |
 | 测试 | 最新优化及部署后 **3953 passed / 1 skipped / 0 failed**(7m58s),`ruff`、`mypy`、`tsc`、ESLint、20 个前端 E2E 均通过 |
 | 常驻内存 | 4 个真实进程 Private 合计 **3.07GB → 1.62GB(空闲)/2.12GB(稳态)**(重依赖懒加载后;稳态更高是因为 fetch worker 真的在用 sklearn/trafilatura) |

@@ -64,9 +64,14 @@ Windows (原生)
 │ Celery Worker ×2           │
 │ Celery Beat                │
 │ Frontend Next.js :3000     │
-│ PostgreSQL 16     :5433    │
+│ PostgreSQL 副本   :5433    │
 │ Memurai (Redis)   :6379    │
 └────────────────────────────┘
+         │
+         │  DATABASE_URL (backend/.env，唯一真源)
+         ▼
+腾讯云 CVM  134.175.247.82:5432   ← 生产库 PostgreSQL 16 + pgvector
+微信云托管容器 info-api            ← 小程序后端，同样连这个 CVM
 ```
 
 - 所有 Python 服务跑 **Windows 原生 Python**（`backend/venv`）。
@@ -75,7 +80,14 @@ Windows (原生)
   发行版被空闲拆除就会带走 Redis，形成"Redis 断 → 客户端断连 → 发行版被拆 →
   Redis 再无人拉起"的死循环。现在**整套栈不依赖 WSL**。
 - 连接地址没变（`127.0.0.1:6379`），应用侧零配置改动。
-- PostgreSQL 是 Windows 原生服务（pgvector 已安装）。
+- **2026-11-19 起生产库迁到腾讯云 CVM**（Neon 额度耗尽）。本机 `:5433` 的
+  PostgreSQL 只是生产库的一份**副本**（Windows 原生服务，pgvector 已安装），
+  不是生产库本身。
+- **2026-11-22 17:45 起 CVM 实例完全不可达**，本机栈已切回 `:5433` 副本
+  运行（`backend/.env` 的 `DATABASE_URL` 指向本机）。CVM 恢复后用
+  `backend\venv\Scripts\python.exe scripts\db_endpoint.py switch cvm` 切回。
+- **判断哪个库在用**：`scripts\db_endpoint.py status`（只输出 `host:port/db`，
+  绝不打印口令）；`scripts\db_endpoint.py probe --endpoint cvm` 可以问"CVM 回来了吗"。
 
 ## 日志位置
 
@@ -129,19 +141,24 @@ Redis/broker 不可达。检查 `scripts\start_redis.py --check`。
 
 ## 开机自启
 
-已注册两个计划任务（`scripts/register_watchdog_tasks.py`，幂等）：
+已注册计划任务（`scripts/register_watchdog_tasks.py`，幂等）：
 
 | 任务 | 触发 | 作用 |
 |------|------|------|
-| `InfoAggregatorWatchdog` | 每 5 分钟 | 体检 5433/6379/8000/3000 + celery 进程，谁死拉谁 |
-| `InfoAggregatorWatchdogLogon` | 用户登录时 | 同上 |
+| `InfoAggregatorWatchdog` | **开机** + 每 5 分钟 | 体检 6379/8000/3000 + celery 进程 + **应用配置里那个数据库端点**，谁死拉谁 |
 
-两者都以 `RunLevel=HighestAvailable` 运行（看门狗要 `Start-Service` 控制
-Memurai / PostgreSQL 服务），且**不随电池或空闲停摆**。
+- 以 **SYSTEM** 身份运行（`<UserId>S-1-5-18</UserId>`，不要写
+  `<LogonType>ServiceAccount</LogonType>`——那个值会被 schtasks 拒绝）。
+  原因是 S4U 在"开机且无人登录"时必然登录失败（0x8007052E）。
+- `InfoAggregatorWatchdogLogon` **已停用**：它在 SYSTEM 主任务面前纯属冗余，
+  而它的 LogonTrigger + S4U 每次开机都会留下一条 ERROR 日志（会被误当真故障）。
+- 2026-11-23 起看门狗新增**数据库端点检查**：以前只探本机 5433，
+  生产 CVM 挂了 24 小时它还报 all_ok=True。现在探的是
+  `backend/.env` 的 `DATABASE_URL`（远端不通时修不了，但每 5 分钟会在
+  `logs/watchdog.log` 留一条 `database: FAIL`）。
 
 卸载：
 
 ```powershell
 schtasks /Delete /TN InfoAggregatorWatchdog /F
-schtasks /Delete /TN InfoAggregatorWatchdogLogon /F
 ```
