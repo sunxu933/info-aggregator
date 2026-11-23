@@ -52,7 +52,7 @@ async def _run_business_metrics() -> dict[str, Any]:
 
     from sqlalchemy import func, select
 
-    from app.models.article import Article
+    from app.models.article import Article, ProcessingStatus
     from app.models.source import Source
 
     results: dict[str, Any] = {}
@@ -76,6 +76,17 @@ async def _run_business_metrics() -> dict[str, Any]:
             Article.is_deleted == False,  # noqa: E712
             Article.content.is_not(None),
             func.length(Article.content) >= 100,
+            # 只统计**评分链真正处理过**的文章。
+            # processing_status='pending' = 刚抓进来还没轮到评分(或被选文规则
+            # 挡掉), 它不是 LLM 失败 —— 把它算进分母, 这个指标量的就变成
+            # "队列还没消化完", 于是每来几篇抓取噪声就会报 critical。
+            # 实测 2026-11-23: 24h 窗口 29 篇里 4 篇是 pending, 空分率
+            # 10.7% 触发 critical 把整体状态压成 down; 而这 4 篇没有一篇带
+            # error_message, 真正被评分过的 25 篇全部打分成功。
+            # 口径修正后 = "处理过但没出分" 的比例, stage1 被跳过
+            # (stage1_completed 且 p1_raw_score 为空) 与 stage2_failed
+            # 仍然会被算成失败 —— 那才是 LLM 链路真的坏了。
+            Article.processing_status != ProcessingStatus.PENDING,
         )
         recent_r = await db.execute(
             select(func.count(Article.id)).where(*eligible_common)
