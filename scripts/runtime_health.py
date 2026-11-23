@@ -45,6 +45,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from db_endpoint import (  # noqa: E402
+    configured_url,
+    is_local,
+    probe_database,
+)
 from start_redis import (  # noqa: E402
     MEMURAI_SERVICE,
     redis_ping,
@@ -53,7 +58,7 @@ from start_redis import (  # noqa: E402
 
 # (port, what must own it, who must NOT own it)
 EXPECTED_PORTS: list[tuple[int, str, list[str]]] = [
-    (5433, "production PostgreSQL (Windows service)", ["info-postgres"]),
+    (5433, "local PostgreSQL copy (Windows service)", ["info-postgres"]),
     (6379, "Redis (Windows service Memurai)", []),
     (8000, "backend uvicorn", []),
     (3000, "frontend", []),
@@ -247,11 +252,33 @@ def main() -> int:
             f"held by {REDIS_OWNER}.exe"
         )
 
+    # The database the APPLICATION is configured to use. Checking "some
+    # postgres is listening" is not enough: on 2026-11-23 the production CVM
+    # (134.175.247.82:5432) was unreachable for ~24 hours while the local
+    # copy on 5433 stayed perfectly healthy -- every fetch round failed and
+    # nothing reported it. The endpoint under test must be the one in
+    # backend/.env, not whichever one happens to answer on localhost.
+    db_url = configured_url()
+    db_result = probe_database(db_url, timeout=8)
+    if not db_result["ok"]:
+        kind = "local" if db_url and is_local(db_url) else "remote"
+        findings.append(
+            f"the configured database ({db_result['endpoint']}, {kind}) is not "
+            f"usable: {db_result['detail']}"
+        )
+
     report = {
         "ports": ports_report,
         "processes": counts,
         "redis_ping": ping_reply,
         "redis_service": svc,
+        "database_endpoint": {
+            "endpoint": db_result["endpoint"],
+            "local": bool(db_url) and is_local(db_url),
+            "reachable": db_result["reachable"],
+            "ok": db_result["ok"],
+            "detail": db_result["detail"],
+        },
         "findings": findings,
     }
 
@@ -270,6 +297,12 @@ def main() -> int:
             flag = "" if budget is None or count <= budget else f"  OVER BUDGET ({budget})"
             print(f"  {role:<18} {count}{flag}")
         print(f"\n-- redis: PING {ping_reply}, service {svc}")
+        db = report["database_endpoint"]
+        print(
+            f"\n-- database: {db['endpoint']} "
+            f"({'local' if db['local'] else 'remote'}) "
+            f"reachable={db['reachable']} -> {db['detail']}"
+        )
         print("\n-- findings --")
         if findings:
             for item in findings:

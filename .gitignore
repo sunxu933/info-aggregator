@@ -46,6 +46,12 @@ ENV/
 .env.local
 .env.*.local
 *.env
+# Timestamped backups of backend/.env (scripts/db_endpoint.py switch writes one).
+# They carry the database password and do NOT match the "*.env" pattern above
+# because they end in "-<timestamp>", so they need their own rule -- otherwise
+# a backup can be committed by accident.
+backend/.env.bak-*
+backend/.env.*.bak-*
 # ...but ratelimit.env IS tracked: slowapi must not read the shared .env
 # (starlette opens it with the platform default encoding and a UTF-8 .env
 # with non-ASCII comments crashes the app on Chinese Windows).

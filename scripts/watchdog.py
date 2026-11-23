@@ -7,10 +7,16 @@ info-aggregator 应用栈看门狗 (Windows 原生; 只启动, 不杀进程).
 
   1. Redis (Memurai 服务)      127.0.0.1:6379  -> Windows 服务 Memurai
   2. PostgreSQL (Windows 服务) 127.0.0.1:5433  -> Windows 服务 postgresql-x64-16
-  3. backend uvicorn          127.0.0.1:8000  -> scripts/launch_backend.py
-  4. celery fetch/discovery   PID+命令行校验   -> scripts/launch_worker.py
-  5. celery beat              PID+命令行校验   -> scripts/launch_beat.py
-  6. frontend                 127.0.0.1:3000  -> scripts/launch_frontend.py
+  3. 应用真正连的那个数据库      backend/.env 的 DATABASE_URL -> 见下
+  4. backend uvicorn          127.0.0.1:8000  -> scripts/launch_backend.py
+  5. celery fetch/discovery   PID+命令行校验   -> scripts/launch_worker.py
+  6. celery beat              PID+命令行校验   -> scripts/launch_beat.py
+  7. frontend                 127.0.0.1:3000  -> scripts/launch_frontend.py
+
+**第 3 项是 2026-11-23 补上的**: 生产库在自有 CVM (134.175.247.82:5432) 上,
+而本机 5433 只是它的本地副本。11-22 17:45 起 CVM 完全不可达, 看门狗却因为
+"本机 5433 好好的"连续 24 小时报 all_ok=True, 采集全停也没有人知道。
+只查"某个 postgres 在跑"是不够的, 必须查**应用配置里那个**库。
 
 **本栈已完全不依赖 WSL**。Redis 于 2026-10-29 从 WSL 迁到 Windows 原生
 Memurai (D:\\Memurai); PostgreSQL 一直是 Windows 服务; 应用进程全是
@@ -89,6 +95,12 @@ from _celery_guard import (  # noqa: E402
     process_snapshot,
     prune_extra,
 )
+from db_endpoint import (  # noqa: E402
+    configured_url,
+    describe_target,
+    is_local,
+    probe_database,
+)
 from start_redis import (  # noqa: E402
     MEMURAI_SERVICE,
     redis_ping,
@@ -125,9 +137,19 @@ PORT_SERVICES: list[tuple[str, int, str, int]] = [
 CELERY_WORKER_ROLES = ("fetch", "discovery")
 
 
+def _ascii_safe(text: str) -> str:
+    """Replace non-ASCII characters so the log stays byte-safe on cp936.
+
+    Database errors come back in the server's own locale (PostgreSQL on a
+    Chinese Windows box answers in GBK-flavoured Chinese), and the log file
+    is contractually ASCII-only.
+    """
+    return text.encode("ascii", errors="replace").decode("ascii")
+
+
 def log(msg: str) -> None:
     """Append an ASCII-safe line to logs/watchdog.log and mirror to stdout."""
-    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
+    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {_ascii_safe(msg)}"
     try:
         if LOG_FILE.exists() and LOG_FILE.stat().st_size > LOG_ROTATE_BYTES:
             LOG_FILE.replace(LOG_FILE.with_name("watchdog.log.1"))
@@ -414,9 +436,9 @@ def check_postgres(state: dict[str, dict[str, float]], now: float) -> bool:
     night, so the service has to be checked like everything else.
     """
     if tcp_up(PG_PORT):
-        log("postgres: OK (port 5433)")
+        log("postgres: local copy OK (port 5433)")
         return True
-    log("postgres: DOWN (port 5433) -> starting the Windows service")
+    log("postgres: local copy DOWN (port 5433) -> starting the Windows service")
     restart_if_due("postgres", "__service__", state, now)
     try:
         # 计划任务拉起看门狗时 PATH 可能缺失, 裸 "powershell" 会直接
@@ -440,6 +462,45 @@ def check_postgres(state: dict[str, dict[str, float]], now: float) -> bool:
         log("postgres: recovered")
         return True
     log("postgres: still down after start attempt")
+    return False
+
+
+def check_database_endpoint(state: dict[str, dict[str, float]], now: float) -> bool:
+    """Check the database the APPLICATION is actually configured to use.
+
+    2026-11-23: the production CVM (134.175.247.82:5432) went unreachable at
+    17:45 and stayed that way for ~24 hours without a single alarm, because
+    the watchdog only probed the LOCAL PostgreSQL (127.0.0.1:5433) -- which
+    was perfectly healthy -- while the application was actually talking to
+    the dead CVM. Every fetch round failed with "cannot access network
+    location" and the monitoring dashboard showed a green database.
+
+    Probing the configured DATABASE_URL closes that hole. It cannot heal a
+    remote instance (no SSH, no cloud credentials on this box), so all it
+    does is make the outage visible in logs/watchdog.log every 5 minutes.
+    For a local endpoint the postgres service restart above is the fix.
+    """
+    url = configured_url()
+    if not url:
+        log("database: FAIL - DATABASE_URL is not configured")
+        return False
+
+    endpoint = describe_target(url)
+    result = probe_database(url, timeout=8)
+    if result["ok"]:
+        log(f"database: OK ({endpoint}, {result['detail']})")
+        return True
+
+    kind = "local" if is_local(url) else "remote"
+    log(f"database: FAIL ({endpoint}, {kind}) - {result['detail']}")
+    if kind == "local":
+        log("database: local endpoint unhealthy -> restarting the PG service")
+        restart_if_due("postgres", "__service__", state, now)
+    else:
+        log(
+            "database: remote endpoint unreachable - the watchdog cannot "
+            "restart it, the instance has to be brought back by hand"
+        )
     return False
 
 
@@ -507,6 +568,13 @@ def run_once() -> bool:
     with guard("redis"):
         if not check_redis(state, now):
             all_ok = False  # consumers can still start, but report honestly
+
+    # The database the application is CONFIGURED to use -- not merely "some
+    # postgres is running". A remote production instance that is down must
+    # not be masked by a healthy local copy.
+    with guard("database"):
+        if not check_database_endpoint(state, now):
+            all_ok = False
 
     for name, port, launcher, wait_s in PORT_SERVICES:
         with guard(name):
