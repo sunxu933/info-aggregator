@@ -1,7 +1,7 @@
 """Add score_date + p2_relevance_score to articles (S8 + S7)
 
 Revision ID: c1d2e3f4a5b6
-Revises: a7b8c9d0e1f2
+Revises: a6b7c8d9e0f1
 Create Date: 2026-10-28
 
 Why
@@ -31,7 +31,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = "c1d2e3f4a5b6"
-down_revision = "a7b8c9d0e1f2"
+down_revision = "a6b7c8d9e0f1"
 branch_labels = None
 depends_on = None
 
