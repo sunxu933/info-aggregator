@@ -17,6 +17,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import require_api_key
+from app.core.queues import BUSINESS_QUEUES
 from app.core.task_broker import broker_delay
 from app.db.base import get_db
 from app.models.article import Article
@@ -350,7 +351,10 @@ async def _worker_status(timeout: float = 3.0) -> dict[str, Any]:
         from redis.asyncio import from_url
 
         redis = from_url(settings.celery_broker_url, decode_responses=True, protocol=2)
-        for queue in ("celery", "fetch", "discovery", "scoring"):
+        # 探测全部业务队列: 漏掉任何一个, 那个队列的积压就永远看不见
+        # (2026-11-24: 漏了 default, 6 个定时任务的消息堆了两天没人管,
+        #  而 /admin/health 一直报 healthy)。
+        for queue in BUSINESS_QUEUES:
             info["queued"][queue] = await redis.llen(queue)
         await redis.aclose()
     except Exception as exc:  # noqa: BLE001

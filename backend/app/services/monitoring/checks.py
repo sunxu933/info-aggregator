@@ -20,6 +20,7 @@ import httpx
 from redis.asyncio import from_url
 
 from app.core.config import settings
+from app.core.queues import BUSINESS_QUEUES
 
 # ---------------------------------------------------------------------------
 # Thresholds
@@ -169,7 +170,7 @@ async def check_workers() -> dict[str, Any]:
                 # 队列清空的健康状态曾被误报成 worker 宕机 critical。只有
                 # "有消息在排队却无人消费"才是真宕机信号。
                 pending = 0
-                for q in ("celery", "fetch", "discovery", "scoring"):
+                for q in BUSINESS_QUEUES:
                     pending += int(await client.llen(q) or 0)
                 return unacked_count, latest_ts, pending
             finally:
@@ -341,7 +342,7 @@ async def check_queues(recent_dispatch_ts: float | None = None) -> tuple[dict[st
     Returns (result, most_recent_dispatch_ts). The timestamp is derived from
     the newest message id present in any queue when available.
     """
-    queues = ["celery", "fetch", "scoring", "discovery"]
+    queues = list(BUSINESS_QUEUES)
     try:
         async def _probe() -> dict[str, int]:
             client = from_url(settings.celery_broker_url, decode_responses=True, protocol=2)
