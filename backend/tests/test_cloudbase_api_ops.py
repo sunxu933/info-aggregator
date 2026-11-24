@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -218,3 +220,58 @@ def test_build_config_conf_carries_env_params_as_json(monkeypatch: pytest.Monkey
     assert json.loads(conf["EnvParams"]) == env
     assert conf["EnvId"] == "e" and conf["ServerName"] == "s"
     assert conf["Cpu"] == 1 and conf["MinNum"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 凭据来源与本地/生产隔离
+# ---------------------------------------------------------------------------
+
+def test_export_env_file_writes_values_to_file_only(tmp_path: Any) -> None:
+    """export-env 把密钥写进文件, 不进 stdout —— 需要生产凭据时用它自助获取。"""
+    env = {"DATABASE_URL": "postgresql+asyncpg://u:p@h:5432/d", "APP_ENV": "production"}
+    out = cbmod.export_env_file(env, tmp_path / "env.txt")
+    body = out.read_text(encoding="utf-8")
+    assert "DATABASE_URL=postgresql+asyncpg://u:p@h:5432/d" in body
+    assert "APP_ENV=production" in body
+
+
+def test_backend_env_points_at_local_copy_not_production() -> None:
+    """backend/.env 必须指向本地副本 —— 本地测试绝不能打到生产库。
+
+    2026-11-24 轮换了 CVM 生产库口令; 本机 backend/.env 仍指 127.0.0.1:5433
+    的副本, 所以本地开发与其他 agent 完全不受影响。这条要钉住, 免得哪天
+    有人把 .env 指向 134.175.247.82, 本地跑测试就会写生产库。
+    """
+    env_file = BACKEND_DIR / ".env"
+    if not env_file.exists():
+        pytest.skip("backend/.env 不存在（仓库里是 git-ignored 的本机配置）")
+    raw = env_file.read_text(encoding="utf-8")
+    m = re.search(r"^DATABASE_URL\s*=\s*(\S+)\s*$", raw, re.M)
+    assert m, "backend/.env 里没有 DATABASE_URL"
+    url = m.group(1)
+    assert "134.175.247.82" not in url, "backend/.env 指向了生产库"
+    assert "127.0.0.1" in url or "localhost" in url, "backend/.env 应指向本地副本"
+
+
+def test_tracked_files_contain_no_local_db_password() -> None:
+    """tracked 文件里不许出现 backend/.env 用的那个口令 —— 免得误提交。"""
+    env_file = BACKEND_DIR / ".env"
+    if not env_file.exists():
+        pytest.skip("backend/.env 不存在")
+    raw = env_file.read_text(encoding="utf-8")
+    m = re.search(r"^DATABASE_URL\s*=\s*\S+://[^:/@]+:([^@]+)@", raw, re.M)
+    if not m:
+        pytest.skip("backend/.env 的 DATABASE_URL 里没有口令")
+    password = m.group(1)
+    tracked = subprocess.run(
+        ["git", "-C", str(BACKEND_DIR.parent), "ls-files"],
+        capture_output=True, text=True, timeout=120, check=False).stdout.split()
+    for rel in tracked:
+        p = BACKEND_DIR.parent / rel
+        try:
+            if not p.is_file() or p.stat().st_size > 2_000_000:
+                continue
+            text = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        assert password not in text, f"口令出现在 tracked 文件里: {rel}"

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import tempfile
 import time
 from typing import Any
 
@@ -282,6 +283,13 @@ ALLOWED_CONF_KEYS = {
 }
 
 
+def export_env_file(env: dict[str, str], out_path: pathlib.Path) -> pathlib.Path:
+    """把 EnvParams 写成 .env 格式文件。密钥只进文件, 不进 stdout。"""
+    out_path.write_text(
+        "".join(f"{k}={v}\n" for k, v in sorted(env.items())), encoding="utf-8")
+    return out_path
+
+
 def _main() -> None:
     import sys
 
@@ -311,6 +319,19 @@ def _main() -> None:
         if drift:
             print("→ 服务级与版本级不一致, 容器仍用旧值; 跑 sync 才会生效")
 
+    elif cmd == "export-env":
+        """把服务级 EnvParams 导出成 .env 格式文件 —— 密钥不进 stdout。
+
+        用途: 需要生产库凭据时 (例如重跑 scripts/cvm_pg_setup.py), 不用到处找
+        口令文件, 直接导出成文件再由调用方 source。默认落在 %TEMP%。
+        """
+        env = cb.current_env_params()
+        out = (pathlib.Path(sys.argv[2]) if len(sys.argv) > 2
+               else pathlib.Path(tempfile.gettempdir())
+               / f"cloudbase_env_{cb.server_name}.env")
+        export_env_file(env, out)
+        print(f"wrote {out} ({len(env)} keys; values not printed)")
+
     elif cmd == "sync":
         env = cb.current_env_params()
         for pair in sys.argv[2:]:
@@ -321,7 +342,7 @@ def _main() -> None:
         print("verified   :", result["verified"])
 
     else:
-        print("usage: cloudbase_api.py [show|check|sync KEY=VALUE ...]")
+        print("usage: cloudbase_api.py [show|check|export-env [path]|sync KEY=VALUE ...]")
 
 
 if __name__ == "__main__":
