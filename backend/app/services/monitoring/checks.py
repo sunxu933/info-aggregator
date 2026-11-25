@@ -194,14 +194,34 @@ async def check_workers() -> dict[str, Any]:
         )
 
     age = _utcnow().timestamp() - latest_ts
-    if age > WORKER_HEARTBEAT_TIMEOUT.total_seconds():
+    stale = age > WORKER_HEARTBEAT_TIMEOUT.total_seconds()
+
+    # 「最近 N 分钟没有新消息投递」不是宕机: beat 的派发间隔本身就是 15~30
+    # 分钟, 低负载时段超过 10 分钟没有任何投递是常态。真正要抓的是
+    # 「队列里有消息在等, 却没有人来拿」 —— 那才是 worker 停滞。
+    # (实测 2026-11-25: 队列全空、任务正常执行, 仅因 34 分钟没有新投递
+    # 就报了双 critical, PC 端全站挂红幅。)
+    if pending_total == 0:
+        return ok(
+            alive_workers="active" if not stale else "idle",
+            unacked=unacked_count,
+            pending=pending_total,
+            last_consume_age_s=round(age, 0),
+            unacked_ts=latest_ts,
+            note=(
+                "队列空闲且最近无新投递 —— 正常低负载状态, 不代表 worker 宕机"
+                if stale else None
+            ),
+        )
+    if stale:
         return critical(
-            f"Worker 疑似停滞：{int(age/60)} 分钟前最后消费",
+            f"有 {pending_total} 条消息排队但 {int(age/60)} 分钟无人消费，worker 疑似停滞",
             unacked=unacked_count, last_consume_age_s=round(age, 0), unacked_ts=latest_ts,
         )
     return ok(
         alive_workers="active",
         unacked=unacked_count,
+        pending=pending_total,
         last_consume_age_s=round(age, 0),
         unacked_ts=latest_ts,
     )
@@ -222,8 +242,13 @@ async def check_beat_activity(recent_dispatch: float | None, queue_total: int) -
     if recent_dispatch is not None:
         age = _utcnow().timestamp() - recent_dispatch
         if age > BEAT_HEARTBEAT_TIMEOUT.total_seconds():
-            return critical(
-                f"Beat 疑似停滞：最近任务投递于 {int(age/60)} 分钟前",
+            # beat 没有心跳, 这里的时间戳其实是「最近一次消息投递」—— 与
+            # worker 探针同一个代理信号。低负载时段长时间不投递是常态,
+            # 只降到 warn: 真宕机会由「队列积压无人消费」(worker 探针) 和
+            # 数据新鲜度探针兜住。(实测: 同一时刻队列全空、任务照常执行,
+            # 本探针却报出 beat critical, 与 worker critical 叠成 overall=down。)
+            return warn(
+                f"最近 {int(age/60)} 分钟无任务投递（队列空时属正常低负载, 无法据此判定 beat 停滞）",
                 last_dispatch_age_s=round(age, 0),
             )
     return ok(last_dispatch_age_s=round(_utcnow().timestamp() - (recent_dispatch or _utcnow().timestamp()), 0))
@@ -374,6 +399,24 @@ async def check_queues(recent_dispatch_ts: float | None = None) -> tuple[dict[st
 # Layer 4: external dependency probes
 # ---------------------------------------------------------------------------
 
+def classify_probe_status(name: str, status_code: int, latency_ms: float) -> dict[str, Any]:
+    """把外部依赖的 HTTP 状态码归类成探针结果。
+
+    401/402/403 是**账户层故障**(密钥失效/余额不足): 2026-11-25 DeepSeek
+    余额耗尽一整天, 真实调用全部 402, 这个探针却一直返回 healthy ——
+    因为旧逻辑把"状态码 < 500"一律当正常。这些码必须直接判 down。
+    其余 4xx 是探针自身的请求问题(如探测报文不被接受), 降级即可。
+    """
+    if status_code < 400:
+        return ok(latency_ms=latency_ms, http_status=status_code)
+    if status_code in (401, 402, 403):
+        return critical(
+            f"{name} 认证/计费被拒（HTTP {status_code}）: API key 失效或账户余额不足",
+            latency_ms=latency_ms, http_status=status_code,
+        )
+    return warn(f"{name} 返回 HTTP {status_code}", latency_ms=latency_ms, http_status=status_code)
+
+
 async def _probe_http(name: str, method: str, url: str, headers: dict | None,
                       json_body: dict | None) -> dict[str, Any]:
     start = time.monotonic()
@@ -381,34 +424,42 @@ async def _probe_http(name: str, method: str, url: str, headers: dict | None,
         async with httpx.AsyncClient(timeout=EXTERNAL_TIMEOUT) as cx:
             resp = await cx.request(method, url, headers=headers, json=json_body)
         latency = round((time.monotonic() - start) * 1000, 1)
-        if resp.status_code < 500:
-            return ok(latency_ms=latency, http_status=resp.status_code)
-        return warn(f"{name} 返回 HTTP {resp.status_code}", latency_ms=latency, http_status=resp.status_code)
+        return classify_probe_status(name, resp.status_code, latency)
     except TimeoutError:
         return warn(f"{name} 探活超时（{int(EXTERNAL_TIMEOUT)}s）")
     except Exception as e:
         return warn(f"{name} 不可达: {type(e).__name__}", error=str(e))
 
 
-async def check_deepseek() -> dict[str, Any]:
-    """Probe DeepSeek (scoring) API with a minimal chat completion."""
-    # 必须用 ``settings``，不能用 ``os.getenv``。
-    #
-    # API key 是从 ``.env`` **加载进 settings 对象**的，环境变量本身并没有
-    # 导出 —— 所以 ``os.getenv("SCORING_API_KEY")`` 永远是 None，这个探针
-    # 从来没真正发过请求，一直直接返回"未配置"（2026-11-05 实测）。
-    # 同文件里的 check_minimax 用的是 ``settings.embedding_api_key``，
-    # 那个是对的。
-    from app.services.llm_scoring.factory import LLMProvider, _provider_api_key
+async def check_scoring_llm() -> dict[str, Any]:
+    """Probe the configured scoring LLM with a minimal chat completion.
 
-    api_key = _provider_api_key(LLMProvider.DEEPSEEK)
-    if not api_key:
-        return warn("DeepSeek API key 未配置")
+    探针跟随 settings.scoring_provider, 不再写死 DeepSeek —— 换提供商
+    (GLM/Kimi/DeepSeek) 时健康检查自动跟着走。旧逻辑把「HTTP < 500」
+    一律当健康, 余额耗尽 (402) 一整天都显示正常; classify_probe_status
+    已把 401/402/403 判 down。
+    """
+    from app.services.llm_scoring.factory import create_llm_client
+
+    try:
+        client = create_llm_client(settings.scoring_provider)
+    except ValueError as e:
+        return warn(f"评分 LLM ({settings.scoring_provider}) 未配置: {e}")
     return await _probe_http(
-        "DeepSeek", "POST", "https://api.deepseek.com/chat/completions",
-        headers={"Authorization": f"Bearer {api_key}"},
-        json_body={"model": "deepseek-chat", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1},
+        f"评分LLM({client.provider_name}/{client.model})",
+        "POST",
+        client.API_URL,
+        headers={"Authorization": f"Bearer {client.api_key}"},
+        json_body={
+            "model": client.model,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 1,
+        },
     )
+
+
+# 兼容别名: 旧调用方/日志里的名字
+check_deepseek = check_scoring_llm
 
 
 async def check_minimax() -> dict[str, Any]:

@@ -24,6 +24,36 @@ logger = get_logger(__name__)
 # 采集成功率的阈值在 app/services/monitoring/metrics.py（判定口径也在那里）。
 LLM_FAILURE_THRESHOLD = 0.10
 SOURCE_FAILURE_THRESHOLD = 0.20
+# 真实调用失败率的降级门槛与最小样本数（样本太少不判, 避免一两篇噪声报警）。
+LLM_CALL_FAIL_RATE_THRESHOLD = 0.5
+LLM_CALL_MIN_SAMPLES = 3
+
+
+async def _check_llm_call_health() -> dict[str, Any]:
+    from app.services.llm_scoring.health import llm_call_snapshot
+
+    snap = await llm_call_snapshot()
+    if snap.get("account_error"):
+        return C.critical(
+            f"LLM 账户异常（密钥失效或余额不足）: {snap['account_error']}",
+            ok_calls=snap.get("ok"), failed_calls=snap.get("failed"),
+            last_success=snap.get("last_success"),
+        )
+    ok_count = snap.get("ok")
+    fail_count = snap.get("failed")
+    if ok_count is None or fail_count is None:
+        return C.ok(note="LLM 调用计数不可用（Redis 不可达或尚无调用）")
+    total = ok_count + fail_count
+    if total >= LLM_CALL_MIN_SAMPLES:
+        fail_rate = fail_count / total
+        if fail_rate > LLM_CALL_FAIL_RATE_THRESHOLD:
+            return C.warn(
+                f"LLM 调用失败率 {fail_rate:.0%}（{fail_count}/{total}）",
+                ok_calls=ok_count, failed_calls=fail_count, last_success=snap.get("last_success"),
+            )
+    return C.ok(
+        ok_calls=ok_count, failed_calls=fail_count, last_success=snap.get("last_success"),
+    )
 
 
 async def _run_infrastructure() -> dict[str, Any]:
@@ -36,8 +66,9 @@ async def _run_infrastructure() -> dict[str, Any]:
 
 async def _run_external() -> dict[str, Any]:
     """Run external dependency probes concurrently."""
-    deepseek, minimax = await asyncio.gather(C.check_deepseek(), C.check_minimax())
-    return {"deepseek": deepseek, "minimax": minimax}
+    scoring, minimax = await asyncio.gather(C.check_scoring_llm(), C.check_minimax())
+    # key 用中性名: 评分 LLM 的提供商随 settings.scoring_provider 切换
+    return {"scoring_llm": scoring, "minimax": minimax}
 
 
 async def _run_business_metrics() -> dict[str, Any]:
@@ -111,6 +142,13 @@ async def _run_business_metrics() -> dict[str, Any]:
                 results["llm_failure_rate"] = C.ok(
                     value=round(null_rate, 4), threshold=LLM_FAILURE_THRESHOLD
                 )
+
+        # LLM 真实调用健康（余额/密钥/网络）。空分率只覆盖"评分管线处理过
+        # 的文章"，探针只验证连通性 —— 2026-11-25 余额耗尽时两者同时健康,
+        # 而所有真实调用已 402 了一整天。这里读 base.py 每次真实调用写入的
+        # Redis 计数: 账户层错误(401/402/403)直接判 down; 当日失败率高且
+        # 有足够样本时降级。
+        results["llm_call_health"] = await _check_llm_call_health()
 
         # Source failure rate. Use OR (de-duplicated) so a source that both
         # has high consecutive failures AND was never crawled is counted once.

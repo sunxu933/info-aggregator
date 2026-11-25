@@ -162,7 +162,8 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
           <div>
             <h3 className="text-base font-semibold mb-3">外部依赖</h3>
             <div className="flex flex-wrap gap-3">
-              <ServiceCard name="DeepSeek (评分)" icon={Zap} result={ext.deepseek} />
+              {/* 评分 LLM 的提供商随 settings.scoring_provider 切换 (GLM/DeepSeek/Kimi) */}
+              <ServiceCard name="评分 LLM" icon={Zap} result={ext.scoring_llm ?? ext.deepseek} />
               <ServiceCard name="MiniMax (嵌入)" icon={Zap} result={ext.minimax} />
             </div>
           </div>
