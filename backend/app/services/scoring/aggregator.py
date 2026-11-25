@@ -39,18 +39,19 @@ class ScoreAggregator:
     STAGE1_HEURISTIC_WEIGHT = 0.30
 
     # ===== 阶段二权重 =====
-    # 设计 6.3: 5 维直接加和 (主 3 维度各 0.25, 保留维度 0.20 + 0.05)
-    STAGE2_DEPTH_WEIGHT = 0.25
-    STAGE2_UNIQUENESS_WEIGHT = 0.25
-    STAGE2_RELEVANCE_WEIGHT = 0.25
+    # 2026-11-25 刻度统一: 阶段二只由 LLM 的三维构成 (深度/独特性/相关性精排),
+    # 各 1/3。旧公式的"保留时效 0.20 + 保留重要性 0.05"被移除 —— 时效性/重要性
+    # 已经在 p1 里, 而 final = 0.3*p1 + 0.7*p2, 保留权重等于把同一信号计两次
+    # (实测: p2 中位 0.427, 时效性贡献了其中 ~1/5)。
+    STAGE2_DEPTH_WEIGHT = 1.0 / 3.0
+    STAGE2_UNIQUENESS_WEIGHT = 1.0 / 3.0
+    STAGE2_RELEVANCE_WEIGHT = 1.0 / 3.0
+    STAGE2_TIMELINESS_RETENTION = 0.0
+    STAGE2_HEURISTIC_RETENTION = 0.0
 
     # ===== 最终聚合权重 =====
     FINAL_STAGE1_WEIGHT = 0.30
     FINAL_STAGE2_WEIGHT = 0.70
-
-    # ===== 阶段二中保留的阶段一维度权重 =====
-    STAGE2_TIMELINESS_RETENTION = 0.20
-    STAGE2_HEURISTIC_RETENTION = 0.05
 
     def __init__(
         self,
@@ -129,18 +130,18 @@ class ScoreAggregator:
 
     def aggregate_stage2(self, article: dict) -> float:
         """
-        聚合阶段二分数 (设计 6.3)
+        聚合阶段二分数 (2026-11-25 刻度统一后的口径)
 
-        权重 (5 维直接加和, 总和 1.0):
-        - 深度: 25%
-        - 独特性: 25%
-        - 相关性精排: 25%
-        - 保留时效性: 20%
-        - 保留启发式: 5%
+        权重 (三维均分, 总和 1.0):
+        - 深度: 1/3
+        - 独特性: 1/3
+        - 相关性精排: 1/3
+
+        旧公式里保留时效性 20% + 保留启发式 5% 的两项已移除 —— 那些信号
+        已经由 final = 0.3*p1 + 0.7*p2 中的 p1 部分携带, 保留它们等于双计。
 
         Args:
             article: 文章数据，应包含阶段二评分字段 (depth_score / uniqueness_score)
-                和阶段一保留字段 (p1_timeliness_score / p1_importance_score)
 
         Returns:
             阶段二聚合分数 (0-1)
@@ -152,31 +153,17 @@ class ScoreAggregator:
             article.get("relevance_score_stage2"),
         )
 
-        # 阶段一的时效性和启发式分数 (在阶段二中以 20% + 5% 形式保留)
-        timeliness = _first_not_none(
-            article.get("p1_timeliness_score"),
-            article.get("timeliness_score"),
-        )
-        heuristic = _first_not_none(
-            article.get("p1_importance_score"),
-            article.get("heuristic_score"),
-        )
-
         # 处理None值
         depth = depth if depth is not None else 0.5
         uniqueness = uniqueness if uniqueness is not None else 0.5
         relevance_s2 = relevance_s2 if relevance_s2 is not None else 0.5
-        timeliness = timeliness if timeliness is not None else 0.5
-        heuristic = heuristic if heuristic is not None else 0.5
 
-        # 5 维直接加和: depth(0.25) + uniqueness(0.25) + relevance(0.25)
-        #                 + timeliness(0.20) + heuristic(0.05) = 1.00
+        # 三维均分: depth(1/3) + uniqueness(1/3) + relevance(1/3) = 1.00
+        # (保留项权重为 0, 公式里不再出现)
         stage2_score = (
             depth * self.s2_depth_w
             + uniqueness * self.s2_uniqueness_w
             + relevance_s2 * self.s2_relevance_w
-            + timeliness * self.STAGE2_TIMELINESS_RETENTION
-            + heuristic * self.STAGE2_HEURISTIC_RETENTION
         )
 
         return float(max(0.0, min(1.0, stage2_score)))
@@ -326,7 +313,7 @@ class ScoreAggregator:
         total = depth + uniqueness + relevance
         if total <= 0:
             raise ValueError("Stage 2 weights must have a positive sum")
-        scale = 0.75 / total
+        scale = 1.0 / total  # 2026-11-25: 三维总和归一, 不再预留保留项的 0.25
         self.s2_depth_w = depth * scale
         self.s2_uniqueness_w = uniqueness * scale
         self.s2_relevance_w = relevance * scale

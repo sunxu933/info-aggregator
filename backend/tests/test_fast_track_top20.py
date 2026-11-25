@@ -94,11 +94,12 @@ class TestRefreshFastTrackTop20:
         assert result["success"] is True
 
     @pytest.mark.asyncio
-    async def test_fast_track_includes_stage1_only_articles(self) -> None:
-        """fast-track 必须开启 include_stage1_only。
+    async def test_fast_track_recomputes_timeliness(self) -> None:
+        """fast-track 必须按时效性重算排序。
 
-        否则当天刚抓到的政策文章（只有阶段一分数）进不了聚合，
-        final_rank_score 为空 → 永远进不了 Top20，"及时"就落空了。
+        p1_raw_score 存的是首次评分那天的时效性，昨天"今天发布"的文章
+        会一直压着今天新抓的政策。刻度统一后聚合只认精排过的文章
+        （不再有 include_stage1_only 口径）。
         """
         from app.tasks.scoring_tasks import _refresh_top20_for_domain
 
@@ -116,9 +117,7 @@ class TestRefreshFastTrackTop20:
         ), patch("app.tasks.scoring_tasks._generate_top20_async", _fake_top20):
             await _refresh_top20_for_domain(23, None)
 
-        assert seen.get("include_stage1_only") is True
-        # 快车道还要按时效性重算排序，否则昨天"今天发布"的文章会压着
-        # 今天新抓的政策（p1_raw_score 存的是首次评分那天的时效性）。
+        assert "include_stage1_only" not in seen      # 双刻度口径已移除
         assert seen.get("recompute_timeliness") is True
 
     @pytest.mark.asyncio
@@ -190,16 +189,16 @@ class TestRefreshFastTrackTop20:
 
 
 @pytest.mark.unit
-class TestAggregateStage1Only:
-    """聚合的 include_stage1_only 口径。
+class TestStage1OnlyLegacyCleanup:
+    """刻度统一 (2026-11-25): 只有阶段一分数的文章不再持有 final。
 
-    默认口径（False）只聚合跑过阶段二的文章 —— 历史行为不变。
-    开启后，只有阶段一分数的文章也进聚合（p2 用 0.5 兜底），
-    它们因此拿到 final_rank_score，才可能进 Top20。
+    旧口径曾给它们 final = p1 兜底, 与精排过的 0.3*p1+0.7*p2 不可比
+    (榜单前排=被 LLM 看过的而非更好的)。聚合现在每轮主动清掉这类
+    旧刻度残留 (stale_stage1_only_cleared), 迁移不依赖一次性脚本。
     """
 
     @staticmethod
-    async def _seed(db_session, domain_id: int, source_id: int, article_id: int) -> None:
+    async def _seed(db_session, domain_id: int, source_id: int, article_id: int):
         from app.models.article import Article
         from app.models.domain import Domain
         from app.models.source import Source
@@ -218,21 +217,21 @@ class TestAggregateStage1Only:
             )
         )
         await db_session.flush()
-        db_session.add(
-            Article(
-                id=article_id,
-                source_id=source_id,
-                domain_id=domain_id,
-                title="只有阶段一分数的政策",
-                url=f"https://example.com/policy/{article_id}",
-                content="内容",
-                processing_status="stage1_completed",
-                p1_raw_score=0.8,
-                p2_raw_score=None,
-                score_date=date_cls(2026, 11, 2),
-            )
+        article = Article(
+            id=article_id,
+            source_id=source_id,
+            domain_id=domain_id,
+            title="只有阶段一分数的政策",
+            url=f"https://example.com/policy/{article_id}",
+            content="内容",
+            processing_status="stage1_completed",
+            p1_raw_score=0.8,
+            p2_raw_score=None,
+            score_date=date_cls(2026, 11, 2),
         )
+        db_session.add(article)
         await db_session.commit()
+        return article
 
     @pytest.mark.asyncio
     async def test_default_excludes_stage1_only_articles(self, db_session) -> None:
@@ -254,28 +253,27 @@ class TestAggregateStage1Only:
         assert rows[0].final_rank_score is None
 
     @pytest.mark.asyncio
-    async def test_includes_stage1_only_when_enabled(self, db_session) -> None:
+    async def test_legacy_stage1_only_final_is_cleared(self, db_session) -> None:
         from sqlalchemy import select
 
         from app.models.article import Article
         from app.tasks.scoring_tasks import _aggregate_scores_async
 
-        await self._seed(db_session, 902, 9102, 9002)
+        seed = await self._seed(db_session, 902, 9102, 9002)
+        # 模拟旧刻度残留: 这篇文章带着 final = p1 的历史分
+        seed.final_rank_score = 0.8
+        await db_session.commit()
 
         with patch(
             "app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)
         ):
-            result = await _aggregate_scores_async(
-                902, "2026-11-02", include_stage1_only=True
-            )
+            result = await _aggregate_scores_async(902, "2026-11-02")
 
-        assert result["articles_updated"] == 1
+        assert result["articles_updated"] == 0           # 无精排候选
+        assert result["stale_stage1_only_cleared"] == 1  # 旧刻度残留被清
 
         rows = (await db_session.execute(select(Article))).scalars().all()
-        # fast-track 口径：p2 缺失时用 p1 代替 0.5 兜底 → final = p1
-        # （原来的 0.3*p1 + 0.5*0.7 = 0.59 会把所有这类文章压到同一水平，
-        #   排序几乎随机）
-        assert rows[0].final_rank_score == pytest.approx(0.8, rel=1e-3)
+        assert rows[0].final_rank_score is None
 
 
 @pytest.mark.unit
@@ -373,10 +371,14 @@ class TestOffTopicExclusion:
                 title="中共中央关于推进全面从严治党的决定",
                 url="https://example.com/policy/9003",
                 content="时政内容",
-                processing_status="stage1_completed",
+                # 刻度统一后聚合只认精排过的文章 (off_topic 硬排除作用在该集合上)
+                processing_status="stage2_completed",
                 p1_raw_score=0.9,
                 p1_relevance_score=0.2,
-                p2_raw_score=None,
+                p2_raw_score=0.9,
+                p2_depth_score=0.9,
+                p2_uniqueness_score=0.9,
+                p2_relevance_score=0.9,
                 score_date=date_cls(2026, 11, 2),
             ),
             Article(
@@ -386,10 +388,13 @@ class TestOffTopicExclusion:
                 title="关于优化房地产政策的通知",
                 url="https://example.com/policy/9004",
                 content="政策内容",
-                processing_status="stage1_completed",
+                processing_status="stage2_completed",
                 p1_raw_score=0.6,
                 p1_relevance_score=0.8,
-                p2_raw_score=None,
+                p2_raw_score=0.6,
+                p2_depth_score=0.6,
+                p2_uniqueness_score=0.6,
+                p2_relevance_score=0.6,
                 score_date=date_cls(2026, 11, 2),
             ),
         ])
@@ -398,9 +403,7 @@ class TestOffTopicExclusion:
         with patch(
             "app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)
         ):
-            result = await _aggregate_scores_async(
-                903, "2026-11-02", include_stage1_only=True
-            )
+            result = await _aggregate_scores_async(903, "2026-11-02")
 
         assert result["articles_updated"] == 1
 

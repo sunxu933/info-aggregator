@@ -535,17 +535,19 @@ class TestStage2ScoringAsync:
 
 @pytest.mark.unit
 class TestStage2ScoreDateWindow:
-    """阶段二选文的日期窗口。
+    """阶段二选文的滚动窗口 (2026-11-25 刻度统一)。
 
-    背景: 候选查询此前**不含任何日期条件**, 只是"该域全部 stage1_completed
-    文章按 p1 分数降序的前 N 篇"。后果是 LLM 日预算(默认 200 篇/天)被历史
-    高分老文章吃掉, 而当天抓的新文章永远排不进去 —— 实测 8 月的老文章精排
-    覆盖率 100%, 而 10-31 当天 0%; Top20 因此停在 score_date=10-29。
+    两个旧口径都产生过事故:
+    - 完全不限日期: LLM 日预算被历史高分老文章吃掉, 当天新文章 0% 精排
+      (实测 8 月老文章覆盖 100%, 10-31 当天 0%);
+    - 严格限定 score_date == 评分日: 配额没轮到的文章过日后**永远**失去
+      精排资格, 拿不到 final, 在榜单上永久缺席。
 
-    这里锁住三件事:
-    1. 选文严格限定在目标日 (与 stage1 写入、top20 读取同口径);
+    现在的口径 = 与 Top20 相同的滚动窗口 (score_date >= 目标日 - 7 天):
+    配额没轮到 → 下轮补上; 7 天后与榜单窗口一起自然过期。这里锁住:
+    1. 窗口内的候选按 p1 降序入选, 窗口外 (过旧/未来) 不选;
     2. 多域配额公平性: 候选少的域先处理, 不被大域吃光预算;
-    3. 日期窗口生效后, 窗口外的积压规模仍然可见 (可观测性)。
+    3. 窗口外的积压规模仍然可见 (可观测性)。
     """
 
     @staticmethod
@@ -563,10 +565,10 @@ class TestStage2ScoreDateWindow:
             score_date=score_date,
         )
 
-    async def test_candidates_are_limited_to_the_target_score_date(
+    async def test_candidates_are_limited_to_the_rolling_window(
         self, db_session: AsyncSession, sample_domain: Domain
     ) -> None:
-        """只有 score_date 等于目标日的文章才会进入候选。"""
+        """窗口内 (目标日 - 7 天 ~ 目标日) 的文章进入候选, 窗口外不选。"""
         from app.models.source import Source
 
         source = Source(
@@ -576,13 +578,16 @@ class TestStage2ScoreDateWindow:
         await db_session.flush()
 
         target = date(2026, 10, 29)
-        other = date(2026, 10, 27)
-        # 目标日 2 篇 (p1 分数较低), 窗口外 2 篇 (p1 分数更高)
+        in_window_old = date(2026, 10, 27)   # 目标日前 2 天: 窗口内
+        too_old = date(2026, 10, 10)         # 19 天前: 窗口外
+        future = date(2026, 10, 30)          # 未来: 窗口外
+        # 窗口内 3 篇 (含 p1 更低的), 窗口外 2 篇 (p1 更高也不选)
         db_session.add_all([
             self._make_article(source.id, sample_domain.id, target, 0.40, 1),
             self._make_article(source.id, sample_domain.id, target, 0.50, 2),
-            self._make_article(source.id, sample_domain.id, other, 0.99, 3),
-            self._make_article(source.id, sample_domain.id, other, 0.98, 4),
+            self._make_article(source.id, sample_domain.id, in_window_old, 0.30, 5),
+            self._make_article(source.id, sample_domain.id, too_old, 0.99, 3),
+            self._make_article(source.id, sample_domain.id, future, 0.98, 4),
         ])
         await db_session.commit()
 
@@ -610,9 +615,9 @@ class TestStage2ScoreDateWindow:
 
         assert result["success"] is True
         assert result["score_date"] == "2026-10-29"
-        # 只处理了目标日的 2 篇, 窗口外那两篇 p1 更高但没被选中
-        assert result["candidate_count"] == 2
-        assert result["articles_scored"] == 2
+        # 窗口内 3 篇都被选中; 窗口外 p1 更高的两篇没进
+        assert result["candidate_count"] == 3
+        assert result["articles_scored"] == 3
 
     async def test_all_domains_serves_small_domains_first(
         self, db_session: AsyncSession, sample_domain: Domain
@@ -677,9 +682,9 @@ class TestStage2ScoreDateWindow:
         db_session.add(source)
         await db_session.flush()
 
-        # 三篇都在旧日期, 目标日没有文章
+        # 三篇都在窗口外 (19 天前), 目标日与 7 天窗口内没有文章
         db_session.add_all([
-            self._make_article(source.id, sample_domain.id, date(2026, 10, 27), 0.9, i)
+            self._make_article(source.id, sample_domain.id, date(2026, 10, 10), 0.9, i)
             for i in range(3)
         ])
         await db_session.commit()
@@ -872,13 +877,17 @@ class TestGenerateTop20Async:
           * the previous day's flags are gone.
         """
         from app.models.source import Source
-        source = Source(
-            name="CrossDay Source",
-            url="https://crossday.example.com",
-            source_type="rss",
-            domain_id=sample_domain.id,
-        )
-        db_session.add(source)
+        # 7 个源: 单源上限 TOP20_MAX_PER_SOURCE=3, 7*3>=20 才能选满
+        sources = []
+        for k in range(7):
+            src = Source(
+                name=f"CrossDay Source {k}",
+                url=f"https://crossday.example.com/{k}",
+                source_type="rss",
+                domain_id=sample_domain.id,
+            )
+            db_session.add(src)
+            sources.append(src)
         await db_session.flush()
 
         today = datetime.now(UTC).replace(tzinfo=None)
@@ -892,7 +901,7 @@ class TestGenerateTop20Async:
                         title=f"Day{day_offset} Article {i}",
                         content="Content",
                         url=f"https://crossday.example.com/d{day_offset}-{i}",
-                        source_id=source.id,
+                        source_id=sources[i % 7].id,
                         domain_id=sample_domain.id,
                         final_rank_score=0.99 - i * 0.01,
                         fetched_at=day,
@@ -931,13 +940,17 @@ class TestGenerateTop20Async:
     async def test_generate_top20_clears_old_marks(self, db_session: AsyncSession, sample_domain: Domain) -> None:
         """Test Top20 generation clears previous day's marks and reassigns."""
         from app.models.source import Source
-        source = Source(
-            name="Test Source",
-            url="https://example.com",
-            source_type="rss",
-            domain_id=sample_domain.id,
-        )
-        db_session.add(source)
+        # 单源上限 TOP20_MAX_PER_SOURCE=3: 每篇独立一个源, 5 篇都能上榜
+        sources = []
+        for k in range(5):
+            src = Source(
+                name=f"Test Source {k}",
+                url=f"https://example.com/src-{k}",
+                source_type="rss",
+                domain_id=sample_domain.id,
+            )
+            db_session.add(src)
+            sources.append(src)
         await db_session.flush()
 
         old_date = datetime.now(UTC).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
@@ -947,7 +960,7 @@ class TestGenerateTop20Async:
                 title=f"Old Article {i}",
                 content="Content",
                 url=f"https://example.com/old-{i}",
-                source_id=source.id,
+                source_id=sources[i].id,
                 domain_id=sample_domain.id,
                 final_rank_score=0.8 - i * 0.05,
                 fetched_at=old_date,
@@ -985,13 +998,17 @@ class TestGenerateTop20Async:
     async def test_generate_top20_marks_articles(self, db_session: AsyncSession, sample_domain: Domain) -> None:
         """Test Top20 correctly marks and ranks articles."""
         from app.models.source import Source
-        source = Source(
-            name="Test Source",
-            url="https://example.com",
-            source_type="rss",
-            domain_id=sample_domain.id,
-        )
-        db_session.add(source)
+        # 单源上限 TOP20_MAX_PER_SOURCE=3: 每篇独立一个源, 才能选满 20
+        sources = []
+        for k in range(25):
+            src = Source(
+                name=f"Test Source {k}",
+                url=f"https://example.com/src-{k}",
+                source_type="rss",
+                domain_id=sample_domain.id,
+            )
+            db_session.add(src)
+            sources.append(src)
         await db_session.flush()
 
         articles = []
@@ -1000,7 +1017,7 @@ class TestGenerateTop20Async:
                 title=f"Article {i}",
                 content="Content",
                 url=f"https://example.com/{i}",
-                source_id=source.id,
+                source_id=sources[i].id,
                 domain_id=sample_domain.id,
                 final_rank_score=1.0 - i * 0.03,
                 fetched_at=datetime.now(UTC).replace(tzinfo=None),
@@ -1029,13 +1046,17 @@ class TestGenerateTop20Async:
     async def test_generate_top20_excludes_duplicates_and_deleted(self, db_session: AsyncSession, sample_domain: Domain) -> None:
         """Test Top20 excludes duplicate and deleted articles."""
         from app.models.source import Source
-        source = Source(
-            name="Test Source",
-            url="https://example.com",
-            source_type="rss",
-            domain_id=sample_domain.id,
-        )
-        db_session.add(source)
+        # 单源上限 TOP20_MAX_PER_SOURCE=3: 每篇独立一个源, 20 篇 valid 才能都上榜
+        sources = []
+        for k in range(25):
+            src = Source(
+                name=f"Test Source {k}",
+                url=f"https://example.com/src-{k}",
+                source_type="rss",
+                domain_id=sample_domain.id,
+            )
+            db_session.add(src)
+            sources.append(src)
         await db_session.flush()
 
         # Add high scoring but duplicate/deleted articles
@@ -1044,7 +1065,7 @@ class TestGenerateTop20Async:
                 title=f"Duplicate {i}",
                 content="Content",
                 url=f"https://example.com/dup-{i}",
-                source_id=source.id,
+                source_id=sources[i].id,
                 domain_id=sample_domain.id,
                 final_rank_score=0.99,  # High score
                 fetched_at=datetime.now(UTC).replace(tzinfo=None),
@@ -1060,7 +1081,7 @@ class TestGenerateTop20Async:
                 title=f"Valid {i}",
                 content="Content",
                 url=f"https://example.com/valid-{i}",
-                source_id=source.id,
+                source_id=sources[5 + i].id,
                 domain_id=sample_domain.id,
                 final_rank_score=0.7,
                 fetched_at=datetime.now(UTC).replace(tzinfo=None),
@@ -2150,23 +2171,24 @@ class TestStateMachineCandidateFilter:
         )
 
         assert result is not None and result["success"] is True
-        assert result["articles_updated"] == 3, (
-            f"应该聚合 3 篇 stage2_completed, "
-            f"实际处理 {result.get('articles_updated')} — "
-            f"如果 > 3 说明 candidate query 多选了不该选的文章"
+        # 刻度统一后 completed 也参与再聚合 (人工反馈校准/词表过滤需要刷新),
+        # 关键回归信号是 **不抛 IllegalTransition** (transition 有守卫):
+        assert result["articles_updated"] == 5, (
+            f"应该聚合 3 篇 stage2_completed + 2 篇 completed, "
+            f"实际处理 {result.get('articles_updated')}"
         )
 
-        # 验证原本就是 completed 的文章 final_score 没被覆盖
-        # (注意: aggregate 之后 stage2_done_* 也变成了 completed, 它们不在
-        # completed_before_scores 里, 所以这里限定只校验原本就 completed 的)
+        # completed 的文章 final 按新刻度重算: 0.3*0.9 + 0.7*0.9 = 0.9
+        # (不再是旧刻度的 0.85/0.90 原值 —— completed 参与再聚合是有意行为)
         completed_after = await db_session.execute(
             select(Article).where(Article.title.like("completed_%"))
         )
         for art in completed_after.scalars():
-            assert art.final_rank_score == completed_before_scores[art.title], (
-                f"已 completed 文章的 final_score 被覆盖了: "
-                f"{art.title}: {completed_before_scores[art.title]} → {art.final_rank_score}"
+            assert art.final_rank_score == pytest.approx(0.9, abs=1e-6), (
+                f"completed 文章 final 未按新刻度重算: {art.title}: {art.final_rank_score}"
             )
+            # 且状态守卫没有把 completed 推进成别的状态
+            assert art.processing_status == ProcessingStatus.COMPLETED
 
     @pytest.mark.asyncio
     async def test_state_machine_blocks_completed_to_stage2(
@@ -2295,35 +2317,36 @@ class TestStateMachineCandidateFilter:
             )
         await db_session.flush()
 
-        # 第一次聚合: 应该聚合 3 篇
+        # 第一次聚合: completed 也参与再聚合 (校准/词表刷新), 共 5 篇;
+        # 回归信号是**不抛 IllegalTransition** ('completed'→'completed' 有守卫)
         with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)):
             result1 = await _aggregate_scores_async(domain_id=sample_domain.id, date=None)
 
         assert result1["success"] is True
-        assert result1["articles_updated"] == 3, (
-            f"第一次聚合应该处理 3 篇 stage2_completed, 实际处理了 {result1.get('articles_updated')}"
+        assert result1["articles_updated"] == 5, (
+            f"第一次聚合应该处理 5 篇 (3 stage2_completed + 2 completed), "
+            f"实际处理了 {result1.get('articles_updated')}"
         )
 
-        # 验证终态文章没被误处理 (final_score 没变)
+        # 终态文章的 final 按新刻度重算 (0.3*0.9 + 0.7*0.9 = 0.9),
+        # 且状态守卫保持 completed 不变 (没有 IllegalTransition)
         already_completed = await db_session.execute(
             select(Article).where(Article.title.like("already_completed_%"))
         )
         for art in already_completed.scalars():
-            assert art.final_rank_score is not None
-            # 原本的 final_score (0.85/0.90) 不变
-            assert art.final_rank_score >= 0.85, (
-                f"already_completed 文章 final_score 被覆盖了: {art.final_rank_score}"
+            assert art.final_rank_score == pytest.approx(0.9, abs=1e-6), (
+                f"already_completed 文章 final 未按新刻度重算: {art.final_rank_score}"
             )
+            assert art.processing_status == ProcessingStatus.COMPLETED
 
-        # 第二次聚合 (模拟下一小时 tick): 必须 0 篇 — 不能重新选 completed
+        # 第二次聚合 (模拟下一小时 tick): 仍然幂等地重算全部 5 篇,
+        # 且**不抛 IllegalTransition** —— 守卫让 completed→completed 无操作
         with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)):
             result2 = await _aggregate_scores_async(domain_id=sample_domain.id, date=None)
 
         assert result2["success"] is True
-        assert result2["articles_updated"] == 0, (
-            f"第二次聚合必须不选任何文章 (completed 是终态), "
-            f"但实际处理了 {result2.get('articles_updated')} — "
-            f"说明 candidate query 的 processing_status 过滤失效了！"
+        assert result2["articles_updated"] == 5, (
+            f"第二次聚合应幂等重算 5 篇, 实际处理了 {result2.get('articles_updated')}"
         )
 
 

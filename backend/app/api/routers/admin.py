@@ -750,3 +750,88 @@ async def reset_stuck_tasks(
         "running_reset": len(running),
         "pending_reset": len(pending),
     }
+
+
+@router.post("/maintenance/reaggregate-scale")
+async def reaggregate_score_scale(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """一次性把存量分数迁移到统一刻度 (2026-11-25)。
+
+    背景: 旧口径下 final 有两套算法 —— 精排过的 0.3*p1+0.7*p2,
+    没精排的直接 final=p1, 两套刻度混在一张榜上 (中位数差 0.16,
+    而"没被精排"组的阶段一均分反而更高)。新口径: **只有精排过的
+    文章才有 final**, 且阶段二不再保留时效/重要性权重 (那部分信号
+    由 p1 携带, 保留即双计)。
+
+    三步, 全部幂等 (聚合 tick 会持续执行同样的清理):
+
+    1. ``p2_raw_score`` 按"三维均分"重算 —— 旧公式含保留时效 0.20 +
+       保留重要性 0.05, 与新刻度不可比;
+    2. 只有阶段一分数的文章清掉旧 ``final = p1`` (新刻度: 无精排即无
+       final), 同时撤掉它们的 Top20 旗标;
+    3. 有精排的 ``final = 0.3*p1 + 0.7*p2`` 重算。**不含人工反馈校准**
+       —— 校准由下一轮聚合 tick 按库里的 human 分自动叠加 (30 分钟内)。
+    """
+    from sqlalchemy import func, update
+
+    # 1) p2_raw 重算 (三维均分)
+    res_p2 = await db.execute(
+        update(Article)
+        .where(
+            Article.p2_raw_score.is_not(None),
+            Article.is_deleted == False,  # noqa: E712
+            Article.is_duplicate == False,  # noqa: E712
+        )
+        .values(
+            p2_raw_score=(
+                func.coalesce(Article.p2_depth_score, 0.5)
+                + func.coalesce(Article.p2_uniqueness_score, 0.5)
+                + func.coalesce(Article.p2_relevance_score, 0.5)
+            )
+            / 3.0
+        )
+    )
+
+    # 2) 阶段一-only 的旧 final 清 NULL, 撤 Top20 旗标
+    res_stale = await db.execute(
+        update(Article)
+        .where(
+            Article.p2_raw_score.is_(None),
+            Article.final_rank_score.is_not(None),
+            Article.is_deleted == False,  # noqa: E712
+            Article.is_duplicate == False,  # noqa: E712
+        )
+        .values(
+            final_rank_score=None,
+            final_rank_percentile=None,
+            final_rank_confidence=None,
+            is_top20=False,
+            daily_rank=None,
+        )
+    )
+
+    # 3) final 重算 (不含反馈校准, 校准由聚合 tick 补)
+    res_final = await db.execute(
+        update(Article)
+        .where(
+            Article.p2_raw_score.is_not(None),
+            Article.is_deleted == False,  # noqa: E712
+            Article.is_duplicate == False,  # noqa: E712
+        )
+        .values(
+            final_rank_score=0.3 * func.coalesce(Article.p1_raw_score, 0.5)
+            + 0.7 * Article.p2_raw_score
+        )
+    )
+
+    await db.commit()
+
+    def _count(result: Any) -> int:
+        return getattr(result, "rowcount", 0) or 0
+
+    return {
+        "success": True,
+        "p2_rescored": _count(res_p2),
+        "stale_stage1_only_cleared": _count(res_stale),
+        "final_rescored": _count(res_final),
+        "note": "人工反馈校准将由下一轮聚合 tick 自动叠加 (≤30 分钟)",
+    }

@@ -62,17 +62,12 @@ class TestAggregatorInit:
         s1_sum = aggregator.s1_relevance_w + aggregator.s1_timeliness_w + aggregator.s1_heuristic_w
         assert abs(s1_sum - 1.0) < 0.001
 
-        # Stage 2 LLM weights (depth/uniqueness/relevance) sum to 0.75 by
-        # design 6.3; the retained stage-1 dimensions (0.20 + 0.05) complete
-        # the 5-dimension direct sum to 1.0.
+        # 2026-11-25 刻度统一: 阶段二 = 三维均分 (1/3 × 3 = 1.0)。
+        # 保留时效/重要性两项已移除 (final 的 p1 部分已携带该信号, 保留即双计)。
         s2_sum = aggregator.s2_depth_w + aggregator.s2_uniqueness_w + aggregator.s2_relevance_w
-        assert abs(s2_sum - 0.75) < 0.001
-        assert abs(
-            s2_sum
-            + aggregator.STAGE2_TIMELINESS_RETENTION
-            + aggregator.STAGE2_HEURISTIC_RETENTION
-            - 1.0
-        ) < 0.001
+        assert abs(s2_sum - 1.0) < 0.001
+        assert aggregator.STAGE2_TIMELINESS_RETENTION == 0.0
+        assert aggregator.STAGE2_HEURISTIC_RETENTION == 0.0
 
     def test_custom_weights(self) -> None:
         """Test custom weight normalization."""
@@ -94,11 +89,11 @@ class TestAggregatorInit:
         assert ScoreAggregator.STAGE1_RELEVANCE_WEIGHT == 0.40
         assert ScoreAggregator.STAGE1_TIMELINESS_WEIGHT == 0.30
         assert ScoreAggregator.STAGE1_HEURISTIC_WEIGHT == 0.30
-        assert ScoreAggregator.STAGE2_DEPTH_WEIGHT == 0.25
-        assert ScoreAggregator.STAGE2_UNIQUENESS_WEIGHT == 0.25
-        assert ScoreAggregator.STAGE2_RELEVANCE_WEIGHT == 0.25
-        assert ScoreAggregator.STAGE2_TIMELINESS_RETENTION == 0.20
-        assert ScoreAggregator.STAGE2_HEURISTIC_RETENTION == 0.05
+        assert ScoreAggregator.STAGE2_DEPTH_WEIGHT == pytest.approx(1 / 3)
+        assert ScoreAggregator.STAGE2_UNIQUENESS_WEIGHT == pytest.approx(1 / 3)
+        assert ScoreAggregator.STAGE2_RELEVANCE_WEIGHT == pytest.approx(1 / 3)
+        assert ScoreAggregator.STAGE2_TIMELINESS_RETENTION == 0.0
+        assert ScoreAggregator.STAGE2_HEURISTIC_RETENTION == 0.0
         assert ScoreAggregator.FINAL_STAGE1_WEIGHT == 0.30
         assert ScoreAggregator.FINAL_STAGE2_WEIGHT == 0.70
 
@@ -336,9 +331,8 @@ class TestAggregateStage2:
 
         score = aggregator.aggregate_stage2(article)
 
-        # 0.9*0.25 + 0.8*0.25 + 0.0*0.25 + 0.7*0.20 + 0.6*0.05
-        # = 0.225 + 0.2 + 0 + 0.14 + 0.03 = 0.595
-        assert abs(score - 0.595) < 0.01
+        # (0.9 + 0.8 + 0.0) / 3 = 0.5667 —— 零相关性保持其 1/3 权重为零
+        assert abs(score - (0.9 + 0.8 + 0.0) / 3) < 0.01
 
     def test_aggregate_stage2_clamps_to_range(
         self, aggregator: ScoreAggregator
@@ -779,9 +773,9 @@ class TestSetStage2Weights:
     def test_set_stage2_weights(self, aggregator: ScoreAggregator) -> None:
         aggregator.set_stage2_weights(depth=0.6, uniqueness=0.2, relevance=0.2)
 
-        assert aggregator.s2_depth_w == pytest.approx(0.45)
-        assert aggregator.s2_uniqueness_w == pytest.approx(0.15)
-        assert aggregator.s2_relevance_w == pytest.approx(0.15)
+        assert aggregator.s2_depth_w == pytest.approx(0.6)
+        assert aggregator.s2_uniqueness_w == pytest.approx(0.2)
+        assert aggregator.s2_relevance_w == pytest.approx(0.2)
 
     def test_set_stage2_weights_normalization(
         self, aggregator: ScoreAggregator
@@ -789,8 +783,9 @@ class TestSetStage2Weights:
         aggregator.set_stage2_weights(depth=7, uniqueness=2, relevance=1)
 
         total = aggregator.s2_depth_w + aggregator.s2_uniqueness_w + aggregator.s2_relevance_w
-        assert total == pytest.approx(0.75)
-        assert total + aggregator.STAGE2_TIMELINESS_RETENTION + aggregator.STAGE2_HEURISTIC_RETENTION == pytest.approx(1.0)
+        assert total == pytest.approx(1.0)
+        assert aggregator.STAGE2_TIMELINESS_RETENTION == 0.0
+        assert aggregator.STAGE2_HEURISTIC_RETENTION == 0.0
 
     def test_set_stage2_weights_affects_aggregation(
         self, aggregator: ScoreAggregator
@@ -815,17 +810,17 @@ class TestSetStage2Weights:
         agg.set_stage2_weights(depth=2000, uniqueness=1000, relevance=500)
 
         total = agg.s2_depth_w + agg.s2_uniqueness_w + agg.s2_relevance_w
-        assert total == pytest.approx(0.75)
-        assert agg.s2_depth_w == pytest.approx(0.75 * 2000 / 3500)
-        assert agg.s2_uniqueness_w == pytest.approx(0.75 * 1000 / 3500)
-        assert agg.s2_relevance_w == pytest.approx(0.75 * 500 / 3500)
+        assert total == pytest.approx(1.0)
+        assert agg.s2_depth_w == pytest.approx(2000 / 3500)
+        assert agg.s2_uniqueness_w == pytest.approx(1000 / 3500)
+        assert agg.s2_relevance_w == pytest.approx(500 / 3500)
 
     def test_set_stage2_weights_zero_value_excluded(self) -> None:
         agg = ScoreAggregator()
         agg.set_stage2_weights(depth=0.0, uniqueness=0.4, relevance=0.6)
 
         total = agg.s2_depth_w + agg.s2_uniqueness_w + agg.s2_relevance_w
-        assert total == pytest.approx(0.75)
+        assert total == pytest.approx(1.0)
         assert agg.s2_depth_w == 0.0
-        assert agg.s2_uniqueness_w == pytest.approx(0.3)
-        assert agg.s2_relevance_w == pytest.approx(0.45)
+        assert agg.s2_uniqueness_w == pytest.approx(0.4)
+        assert agg.s2_relevance_w == pytest.approx(0.6)

@@ -485,6 +485,9 @@ DEFAULT_STAGE1_WEIGHTS = {"relevance": 0.40, "timeliness": 0.30, "importance": 0
 # 既保留最近的新政，又让最新的自然排前面。
 TOP20_ROLLING_WINDOW_DAYS = 7
 
+# Top20 单源上限。设计目标是"20 件不同的事", 不是"20 篇同一站点的文章"。
+TOP20_MAX_PER_SOURCE = 3
+
 
 def _resolve_stage1_weights(semantic_config: dict | None) -> dict[str, float]:
     """阶段一的三维权重，允许域级覆盖。
@@ -828,16 +831,25 @@ def score_stage2_task(
 
 
 def _stage2_candidate_filters(
-    domain_id: int, score_date: date
+    domain_id: int, score_date: date, window_days: int = TOP20_ROLLING_WINDOW_DAYS
 ) -> ColumnElement[bool]:
     """阶段二候选的筛选条件。
 
     选文与配额分配共用同一份条件, 避免两处口径漂移
     (漂移的后果是: 计数说这个域有 10 篇, 选文却挑出别的域的文章)。
+
+    2026-11-25 刻度统一: 候选窗口从"score_date == 评分日"放宽到
+    "score_date >= 评分日 - window_days" (与 Top20 的滚动窗口一致)。
+    旧口径下, 当天 200 篇/天的配额没轮到的文章在 score_date 过日后
+    **永远**失去精排资格 —— 它们拿不到 final, 在榜单上永久缺席。
+    滚动窗口让"配额没轮到"变成"下一轮补上", 7 天后与榜单窗口一起
+    自然过期 (过期文章反正进不了 Top20, 不值得花预算)。
     """
+    window_start = score_date - timedelta(days=window_days)
     return and_(
         Article.domain_id == domain_id,
-        Article.score_date == score_date,
+        Article.score_date >= window_start,
+        Article.score_date <= score_date,
         Article.p1_raw_score.is_not(None),
         Article.processing_status.in_([
             ProcessingStatus.STAGE1_COMPLETED,
@@ -888,7 +900,9 @@ async def _score_stage2_all_domains(
                     )
                     .where(
                         and_(
-                            Article.score_date == score_date,
+                            # 与 _stage2_candidate_filters 同一窗口口径
+                            Article.score_date >= score_date - timedelta(days=TOP20_ROLLING_WINDOW_DAYS),
+                            Article.score_date <= score_date,
                             Article.p1_raw_score.is_not(None),
                             Article.processing_status.in_([
                                 ProcessingStatus.STAGE1_COMPLETED,
@@ -1266,11 +1280,8 @@ async def _aggregate_scores_all_domains(date: str | None) -> dict[str, Any]:
     per_domain = []
     for did, name in domain_meta:
         try:
-            # 统一走 refresh 配方 (与 fast-track 相同): include_stage1_only=True
-            # 让没跑过 LLM 阶段二的文章也参与聚合(p2 兜底 0.5), 否则常规路径
-            # 只认 stage2_completed, 而 LLM 日配额有限 —— 各域 Top20 长期只有
-            # 个位数(实测 2026-11-06: 全库当天 Top20 总共 4 篇); 聚合后立即
-            # 用滚动窗口重排, 而不是等 01:00 的 generate 再清光旗标重选。
+            # 统一走 refresh 配方 (与 fast-track 相同): 聚合(只认精排) +
+            # 时效重算与滚动窗口重排一体完成, 保证榜单紧跟抓取进度。
             r = await _refresh_top20_for_domain(did, date)
             per_domain.append({"domain_id": did, "domain_name": name, **r})
         except Exception as e:
@@ -1383,29 +1394,23 @@ async def _recompute_p1_raw_score(
 async def _aggregate_scores_async(
     domain_id: int,
     date: str | None,
-    include_stage1_only: bool = False,
     recompute_timeliness: bool = False,
 ) -> dict[str, Any]:
     """
-    分数聚合的异步实现.
+    分数聚合的异步实现 (2026-11-25 刻度统一后的口径).
+
+    一把尺子: ``final_rank_score`` 只存在于被 LLM 精排过的文章上,
+    ``final = 0.3*p1 + 0.7*p2``。只有阶段一分数的文章不再用 ``final = p1``
+    兜底 —— 两套刻度混在一张榜上曾让"被 LLM 看过"比"内容更好"更管用
+    (实测: 未精排组 final 中位 0.237 vs 精排组 0.399, 而前者的阶段一均分
+    反而更高)。旧刻度的存量分在聚合时被主动清掉。
 
     Args:
         domain_id: 领域ID
         date: 目标日期
-        include_stage1_only: 是否把"只有阶段一分数"的文章也纳入聚合.
-
-            默认 False（历史行为）：只聚合跑过阶段二（LLM 精排）的文章。
-            True 时额外纳入 processing_status=stage1_completed 的文章，
-            它们的 p2 用 0.5 兜底 —— 与聚合公式里本来就有的
-            ``p2_raw_score or 0.5`` 一致。
-
-            为什么需要：Top20 的入选条件是 ``final_rank_score IS NOT NULL``，
-            而 final_rank_score 只由聚合写入。默认口径下，"当天刚抓到的政策
-            文章要等阶段二（LLM，每 2 小时 + 每日配额）跑完才可能进榜"，
-            时效敏感域（如房地产政策）拿不到及时榜单。
         recompute_timeliness: 是否按目标日期**重算时效性**再算阶段一总分.
 
-            默认 False（历史行为）：直接用库里存的 p1_raw_score。
+            默认 False：直接用库里存的 p1_raw_score。
             True 时只用重算后的时效性重建 p1_raw_score（相关性与重要性
             沿用原值），并只影响 final_rank_score，不回写 p1_*。
 
@@ -1439,53 +1444,39 @@ async def _aggregate_scores_async(
                 "articles_updated": 0,
             }
 
-        # 获取已完成阶段二评分的文章
-        # 关键: processing_status 必须是 stage2_completed
-        # 否则 aggregate 推到 completed 后, 下一次 tick 会再次选中, 触发
-        # Illegal transition 'completed' → 'completed' (completed 是终态)
-        #
-        # 例外: 已经聚合过 (completed) 但之后才收到人工反馈的文章必须能被
-        # 重新聚合, 否则反馈闭环是死的 —— 反馈永远改不了 final_rank_score。
-        # 候选口径。
-        #
+        # 旧刻度清理: 只有阶段一分数的文章不再持有 final —— 它们的旧
+        # ``final = p1`` 会继续通过 0.5 门槛和 Top20 候选查询渗进榜单。
+        # 每轮聚合都执行 (幂等), 存量迁移不依赖一次性脚本。
+        stale_result = await db.execute(
+            update(Article)
+            .where(
+                and_(
+                    Article.domain_id == domain_id,
+                    Article.is_duplicate == False,  # noqa: E712
+                    Article.is_deleted == False,  # noqa: E712
+                    Article.p2_raw_score.is_(None),
+                    Article.final_rank_score.is_not(None),
+                )
+            )
+            .values(
+                final_rank_score=None,
+                final_rank_percentile=None,
+                final_rank_confidence=None,
+            )
+        )
+        stale_cleared = getattr(stale_result, "rowcount", 0) or 0
+
+        # 精排候选: p2 非空 + 状态为 stage2_completed / completed。
         # 注意: 这里**不能**把 Python 的 bool 混进 and_()/or_() —— SQLAlchemy
         # 会把 and_(False, ...) 渲染成 "0 = 1"，而它在 SQLite 里与 OR 组合时
         # 整个条件求值为真(实测: p2 IS NULL 的行仍然命中)。改成显式分支。
-        stage2_eligible = or_(
-            Article.processing_status == ProcessingStatus.STAGE2_COMPLETED,
-            and_(
+        eligible = and_(
+            Article.p2_raw_score.is_not(None),
+            or_(
+                Article.processing_status == ProcessingStatus.STAGE2_COMPLETED,
                 Article.processing_status == ProcessingStatus.COMPLETED,
-                Article.human_reviewed_at.is_not(None),
             ),
         )
-        if include_stage1_only:
-            eligible = or_(
-                and_(Article.p2_raw_score.is_not(None), stage2_eligible),
-                and_(
-                    Article.p2_raw_score.is_(None),
-                    Article.processing_status == ProcessingStatus.STAGE1_COMPLETED,
-                ),
-                # 已聚合完成、但没人给过人工反馈的文章。
-                #
-                # 为什么必须把它们拉回来: 聚合一次后状态就推进到 completed
-                # (终态), 而 stage2_eligible 只认 stage2_completed 或者
-                # "completed 且有人工反馈" —— 于是这类文章**从此不再被评估**。
-                # 后果是任何"聚合期过滤"(跑题组 / 文种白名单)对它们彻底失效:
-                # 旧分数一直留在库里, 它们就一直占着 Top20 的位置。
-                # 实测政策域 Top20 前 10 位是"托起安居梦 筑就幸福家"这类宣传稿
-                # 和"2026世界城市日…大会在沪举行"这类会议稿 —— 文种白名单
-                # 明明应该挡掉它们, 但它们 status=completed, 根本没进候选集。
-                and_(
-                    Article.p2_raw_score.is_not(None),
-                    Article.processing_status == ProcessingStatus.COMPLETED,
-                    Article.human_reviewed_at.is_(None),
-                ),
-            )
-        else:
-            eligible = and_(
-                Article.p2_raw_score.is_not(None),
-                stage2_eligible,
-            )
 
         articles_query = (
             select(Article)
@@ -1505,72 +1496,59 @@ async def _aggregate_scores_async(
 
         semantic_config = domain.semantic_config or {}
 
-        if include_stage1_only:
-            # 命中"跑题组"的文章直接不参与聚合。
-            #
-            # 相关性里的 off_topic 惩罚是**乘性的、很轻**的（每组 ×0.25 折算，
-            # 命中两组也只 ×0.925），所以一篇"今天发布 + 1800 字的时政新闻"
-            # 仍能靠时效性和重要性挤进榜单（实测政策域 Top20 里出现过
-            # "中共中央关于…全面从严治党的决定"）。
-            #
-            # off_topic_groups 是域自己声明的**跑题清单** —— 命中即不该上榜，
-            # 比"相关性低于某个阈值"可靠得多（后者会误杀词表没覆盖到的
-            # 真政策，比如"行业标准征求意见"只有 0.267 相关性）。
-            #
-            # 跑题组**只在快车道硬排除**：它是软硬混合的词表（阶段一相关性
-            # 的乘性惩罚也用它，且判定含摘要），而域 1/20 这类域历史上
-            # 从未在日榜路径执行过 —— 全路径生效会改变它们的榜单。
-            # 标题级的白名单/排除组才全路径生效（见下）。
-            off_topic_groups = _semantic_groups(semantic_config, "off_topic_groups")
-            if off_topic_groups:
-                kept = []
-                skipped_off_topic = 0
-                for article in articles:
-                    # **只看标题**，不看摘要。
-                    #
-                    # 这里是**硬排除**（把 final_rank_score 置 NULL = 永久出局），
-                    # 而 off_topic_groups 的词表里有"党中央""全会""名单""注册"
-                    # 这类词 —— 政策文件的摘要里引用中央表述是**常态**
-                    # （"贯彻党中央决策部署""全国两会"），拿摘要判跑题必然
-                    # 误杀真政策。
-                    #
-                    # 实测（政策域 2026-11-04）：《住房城乡建设部 自然资源部
-                    # 金融监管总局 关于完善商品住房销售制度的通知》《天津市出台
-                    # 新房购置新规》《上海出台商品住房销售制度改革地方实施意见》
-                    # 《推进老旧街区厂区改造提升的指导意见》—— 标题全部干净，
-                    # 只因摘要里出现"党中央"就被硬排除，final_rank_score 置
-                    # NULL，从此**永远进不了榜单**。
-                    #
-                    # 相关性打分里的**软惩罚**仍然用 标题+摘要（那里最多折
-                    # 0.25 系数，不会让文章消失），但硬排除必须精确。
-                    if hits_off_topic_groups(article.title or "", off_topic_groups):
-                        skipped_off_topic += 1
-                        # 必须清掉旧的 final_rank_score —— 否则它还带着上一轮
-                        # 的分数继续留在 Top20 里（Top20 的入选条件就是
-                        # final_rank_score IS NOT NULL）。
-                        article.final_rank_score = None
-                        article.final_rank_confidence = None
-                        article.final_rank_percentile = None
-                        continue
-                    kept.append(article)
-                articles = kept
-                if skipped_off_topic:
-                    logger.info(
-                        f"Skipped {skipped_off_topic} off-topic articles in domain "
-                        f"{domain_id} (fast-track)"
-                    )
+        # 命中"跑题组"的文章直接不参与聚合（所有聚合路径生效）。
+        #
+        # 相关性里的 off_topic 惩罚是**乘性的、很轻**的（每组 ×0.25 折算，
+        # 命中两组也只 ×0.925），所以一篇"今天发布 + 1800 字的时政新闻"
+        # 仍能靠时效性和重要性挤进榜单（实测政策域 Top20 里出现过
+        # "中共中央关于…全面从严治党的决定"）。
+        #
+        # off_topic_groups 是域自己声明的**跑题清单** —— 命中即不该上榜，
+        # 比"相关性低于某个阈值"可靠得多（后者会误杀词表没覆盖到的
+        # 真政策，比如"行业标准征求意见"只有 0.267 相关性）。
+        #
+        # 刻度统一后只有一条聚合路径（它就是榜单路径），跑题硬排除随之
+        # 对全路径生效 —— 旧注释里"只在快车道"的顾虑（会改变其他域榜单）
+        # 已经不存在: 现在所有域的榜单都出自这一条路径。
+        off_topic_groups = _semantic_groups(semantic_config, "off_topic_groups")
+        if off_topic_groups:
+            kept = []
+            skipped_off_topic = 0
+            for article in articles:
+                # **只看标题**，不看摘要。
+                #
+                # 这里是**硬排除**（把 final_rank_score 置 NULL = 永久出局），
+                # 而 off_topic_groups 的词表里有"党中央""全会""名单""注册"
+                # 这类词 —— 政策文件的摘要里引用中央表述是**常态**
+                # （"贯彻党中央决策部署""全国两会"），拿摘要判跑题必然
+                # 误杀真政策。
+                #
+                # 实测（政策域 2026-11-04）：《住房城乡建设部 自然资源部
+                # 金融监管总局 关于完善商品住房销售制度的通知》《天津市出台
+                # 新房购置新规》《上海出台商品住房销售制度改革地方实施意见》
+                # 《推进老旧街区厂区改造提升的指导意见》—— 标题全部干净，
+                # 只因摘要里出现"党中央"就被硬排除，final_rank_score 置
+                # NULL，从此**永远进不了榜单**。
+                #
+                # 相关性打分里的**软惩罚**仍然用 标题+摘要（那里最多折
+                # 0.25 系数，不会让文章消失），但硬排除必须精确。
+                if hits_off_topic_groups(article.title or "", off_topic_groups):
+                    skipped_off_topic += 1
+                    # 必须清掉旧的 final_rank_score —— 否则它还带着上一轮
+                    # 的分数继续留在 Top20 里（Top20 的入选条件就是
+                    # final_rank_score IS NOT NULL）。
+                    article.final_rank_score = None
+                    article.final_rank_confidence = None
+                    article.final_rank_percentile = None
+                    continue
+                kept.append(article)
+            articles = kept
+            if skipped_off_topic:
+                logger.info(
+                    f"Skipped {skipped_off_topic} off-topic articles in domain "
+                    f"{domain_id}"
+                )
 
-        # ------------------------------------------------------------------
-        # 聚合期过滤（下面两组）**对所有聚合路径生效**，不只快车道。
-        #
-        # 为什么：日榜聚合（``include_stage1_only=False``）也会给文章写
-        # ``final_rank_score``，而 Top20 的入选条件就是"分数非空"。如果
-        # 白名单/排除组只在快车道执行，日榜聚合就会把**已经被排除**的文件
-        # 重新写上分数 —— 而日榜 01:00 也要生成 Top20，被排除的文件就会
-        # 回到榜单里（快车道 30 分钟一次挡不住 01:00 的并发竞态）。
-        #
-        # 这两组都是**标题级精确判定**，全路径生效安全；跑题组
-        # （``off_topic_groups``）是软硬混合的词表，保持只在快车道里硬排除。
         # ------------------------------------------------------------------
         # 必需语义组（白名单）：命中**任意一组**才算该域要的东西。
         #
@@ -1642,6 +1620,8 @@ async def _aggregate_scores_async(
                 )
 
         if not articles:
+            # 没有精排候选也要把旧刻度清理落库 (上面的 UPDATE 在本会话里)
+            await db.commit()
             logger.info(f"No articles to aggregate for domain {domain_id} on {date}")
             return {
                 "success": True,
@@ -1649,6 +1629,7 @@ async def _aggregate_scores_async(
                 "domain_name": domain.name,
                 "date": date,
                 "articles_updated": 0,
+                "stale_stage1_only_cleared": stale_cleared,
                 "message": "No articles found for aggregation",
             }
 
@@ -1678,14 +1659,11 @@ async def _aggregate_scores_async(
                     article, target_date, stage1_weights
                 )
 
-            if include_stage1_only and article.p2_raw_score is None:
-                # 没跑阶段二（LLM 精排）的文章：阶段二是 70% 权重的主项，
-                # 用常数 0.5 兜底会把所有这类文章压到同一水平（0.35 基准），
-                # 排序几乎随机。改用阶段一本身当分数 —— 既能排序，又保留
-                # "精排过的文章分数更高"的性质（0.3*p1 + 0.7*p2 > p1）。
-                final_score = p1_score
-            else:
-                final_score = p1_score * 0.3 + p2_score * 0.7
+            # 刻度统一: final 只有一种算法 0.3*p1 + 0.7*p2, 且只有精排过的
+            # 文章(eligible 已保证 p2 非空)才有 final。不再给"只有阶段一"
+            # 的文章用 final=p1 兜底 —— 两套刻度曾让榜单前排=被 LLM 看过的
+            # 而非更好的文章。
+            final_score = p1_score * 0.3 + p2_score * 0.7
 
             # 叠加人工反馈的有界校准（负反馈已在上游隐藏，此处为非隐藏纠偏）。
             final_score, _ = _apply_feedback_calibration(final_score, article)
@@ -1710,6 +1688,10 @@ async def _aggregate_scores_async(
 
         await db.commit()
 
+        if stale_cleared:
+            logger.info(
+                f"Cleared {stale_cleared} legacy stage1-only final scores in domain {domain_id}"
+            )
         logger.info(f"Score aggregation completed for {len(articles)} articles")
 
         return {
@@ -1718,6 +1700,7 @@ async def _aggregate_scores_async(
             "domain_name": domain.name,
             "date": date,
             "articles_updated": len(articles),
+            "stale_stage1_only_cleared": stale_cleared,
         }
 
 
@@ -1747,10 +1730,6 @@ async def _refresh_top20_for_domain(domain_id: int, date: str | None) -> dict[st
     聚合与排序放在同一个协程里而不是各自 ``.delay()``：两个独立消息
     落到多 worker 上时可能乱序，导致"用旧分数重排 Top20"。
 
-    ``include_stage1_only=True``：把只有阶段一分数的文章也纳入聚合
-    （p2 用 0.5 兜底）。否则"当天刚抓到的政策文章"必须等阶段二（LLM，
-    每 2 小时 + 每日配额）跑完才可能进榜 —— 时效敏感域等不起。
-
     ``recompute_timeliness=True``：按当天重算时效性再排序，否则昨天
     "今天发布"的老文章会一直压着今天新抓的政策。
 
@@ -1760,7 +1739,6 @@ async def _refresh_top20_for_domain(domain_id: int, date: str | None) -> dict[st
     agg = await _aggregate_scores_async(
         domain_id,
         date,
-        include_stage1_only=True,
         recompute_timeliness=True,
     )
     top = await _generate_top20_async(
@@ -2022,11 +2000,36 @@ async def _generate_top20_async(
                 )
             )
             .order_by(desc(Article.final_rank_score))
-            .limit(20)
+            .limit(60)  # 20 × TOP20_MAX_PER_SOURCE 余量: 供多样性约束挤掉头部后仍有得选
         )
 
         qualified_result = await db.execute(qualified_query)
-        top_articles = qualified_result.scalars().all()
+        # 多取一些候选再施加多样性约束 —— 单源上限/同题去重会把头部挤掉,
+        # 只取 20 的话榜单会莫名缺额。
+        candidates = list(qualified_result.scalars().all())
+
+        # 多样性约束 (实测: 全局 Top20 一度 11/20 来自同一个英文博客,
+        # AI 热点域 20/20 单源, 低空经济 20 篇里 NASA 16 篇):
+        # 1) 单源最多 TOP20_MAX_PER_SOURCE 篇;
+        # 2) 标题前 30 字相同视为同一事件, 只留分最高的一篇。
+        # 宁可榜单不满 20 也不让一源刷屏。
+        selected: list[Article] = []
+        per_source_counts: dict[int, int] = {}
+        seen_titles: set[str] = set()
+        for article in candidates:
+            if len(selected) >= 20:
+                break
+            title_key = (article.title or "").strip().lower()[:30]
+            if title_key and title_key in seen_titles:
+                continue
+            count = per_source_counts.get(article.source_id, 0)
+            if count >= TOP20_MAX_PER_SOURCE:
+                continue
+            per_source_counts[article.source_id] = count + 1
+            if title_key:
+                seen_titles.add(title_key)
+            selected.append(article)
+        top_articles = selected
 
         if not top_articles:
             logger.info(f"No qualified articles for Top20 in domain {domain_id} on {date}")

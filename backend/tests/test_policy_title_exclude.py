@@ -103,11 +103,16 @@ async def _seed(
         doc_region=doc_region,
         doc_type=doc_type,
         doc_fields_extracted_at=today,
-        processing_status="stage1_completed",
+        # 刻度统一后聚合只认精排过的文章: 种子必须是 stage2_completed + p2
+        processing_status="stage2_completed",
         p1_raw_score=0.5,
         p1_relevance_score=0.6,
         p1_timeliness_score=0.8,
         p1_importance_score=0.5,
+        p2_raw_score=0.55,
+        p2_depth_score=0.5,
+        p2_uniqueness_score=0.5,
+        p2_relevance_score=0.65,
     )
     db_session.add(article)
     await db_session.flush()
@@ -180,9 +185,7 @@ class TestOffTopicHardExcludeUsesTitleOnly:
         await db_session.commit()
 
         with patch_db_context(db_session):
-            await _aggregate_scores_async(
-                policy_domain.id, None, include_stage1_only=True
-            )
+            await _aggregate_scores_async(policy_domain.id, None)
 
         await db_session.flush()
         await db_session.refresh(article)
@@ -207,9 +210,7 @@ class TestOffTopicHardExcludeUsesTitleOnly:
         await db_session.commit()
 
         with patch_db_context(db_session):
-            await _aggregate_scores_async(
-                policy_domain.id, None, include_stage1_only=True
-            )
+            await _aggregate_scores_async(policy_domain.id, None)
 
         await db_session.flush()
         await db_session.refresh(article)
@@ -233,9 +234,7 @@ class TestTitleExcludeDuringAggregation:
         await db_session.commit()
 
         with patch_db_context(db_session):
-            await _aggregate_scores_async(
-                policy_domain.id, None, include_stage1_only=True
-            )
+            await _aggregate_scores_async(policy_domain.id, None)
 
         await db_session.flush()
         await db_session.refresh(article)
@@ -256,9 +255,7 @@ class TestTitleExcludeDuringAggregation:
         await db_session.commit()
 
         with patch_db_context(db_session):
-            await _aggregate_scores_async(
-                policy_domain.id, None, include_stage1_only=True
-            )
+            await _aggregate_scores_async(policy_domain.id, None)
 
         await db_session.flush()
         await db_session.refresh(article)
