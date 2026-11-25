@@ -44,6 +44,9 @@ class LLMClient(ABC):
     DEFAULT_MODEL: str = ""
     ALTERNATIVE_MODEL: str = ""
     DISPLAY_NAME: str = ""
+    # 合并进每个 chat/completions 请求体的提供商专属参数。
+    # GLM 用它关掉思考链 (见 GLMClient.EXTRA_BODY 的注释)。
+    EXTRA_BODY: dict[str, Any] = {}
 
     def __init__(self, api_key: str, model: str | None = None, timeout: float = 120.0):
         """
@@ -63,6 +66,17 @@ class LLMClient(ABC):
             headers={"Authorization": f"Bearer {api_key}"},
             timeout=timeout,
         )
+        # 备用客户端 (工厂按 settings.llm_fallback_provider 挂载):
+        # 主提供商的重试全部失败后, 在 _post_chat 出口处自动换备用重发一次。
+        self._fallback_client: "LLMClient | None" = None
+
+    def _check_payload(self, payload: dict[str, Any]) -> None:
+        """提供商特定的响应体校验钩子 (默认无操作)。
+
+        有的提供商把业务错误包在 HTTP 200 里 (如 MiniMax 的 base_resp),
+        子类在这里提前抛错, 让上层按"调用失败"而不是"格式故障"处理。
+        """
+        return None
 
     @property
     def model(self) -> str:
@@ -113,12 +127,19 @@ class LLMClient(ABC):
                 "messages": messages,
                 "temperature": temperature,
                 "max_tokens": max_tokens,
+                **self.EXTRA_BODY,
             },
         )
         response.raise_for_status()
 
         try:
             payload = response.json()
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise ValueError(f"{self.provider_name} returned an unexpected envelope") from exc
+        # 提供商专属校验放在 envelope try 之外: 它的错误细节 (如 MiniMax 的
+        # base_resp 状态码) 不应被 "unexpected envelope" 文案吞掉
+        self._check_payload(payload)
+        try:
             content = payload["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise ValueError(f"{self.provider_name} returned an unexpected envelope") from exc
@@ -142,16 +163,25 @@ class LLMClient(ABC):
         with a short backoff covers the common transient cases without turning
         a rate limit into a retry storm.
 
+        全部重试失败后, 若挂载了备用客户端 (``_fallback_client``), 换备用
+        提供商重发一次 —— 主选限额/欠费/抖动时业务不断链 (2026-11-25:
+        DeepSeek 欠费让生产 LLM 断链两天, 之后 GLM coding plan 又可能限流,
+        这层是最后的安全网)。备用也失败时抛**主选**的原错误。
+
         Raises:
             httpx.HTTPStatusError: for non-retryable status codes.
             httpx.HTTPError: when every attempt failed at the transport level.
         """
+        from .health import record_llm_call
+
         last_error: Exception | None = None
+        last_status: int | None = None
         for attempt in range(1, attempts + 1):
             try:
                 response = await client.post("", json=payload)
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = exc
+                last_status = None
                 logger.warning(
                     "%s request failed (attempt %d/%d): %s",
                     self.provider_name, attempt, attempts, exc,
@@ -161,19 +191,52 @@ class LLMClient(ABC):
                     response.raise_for_status()
                 except httpx.HTTPStatusError as exc:
                     status_code = exc.response.status_code
-                    if status_code not in _RETRYABLE_STATUS or attempt >= attempts:
-                        raise
                     last_error = exc
+                    last_status = status_code
+                    if status_code not in _RETRYABLE_STATUS or attempt >= attempts:
+                        break  # 不可重试或重试耗尽 → 走出口 (记录 + 备用)
                     logger.warning(
                         "%s returned %d (attempt %d/%d)",
                         self.provider_name, status_code, attempt, attempts,
                     )
                 else:
+                    await record_llm_call(self.provider_name, self.model, success=True)
                     return response
             if attempt < attempts:
                 await asyncio.sleep(backoff * attempt)
 
         assert last_error is not None
+        await record_llm_call(
+            self.provider_name, self.model, success=False, status_code=last_status,
+        )
+
+        # ── 出口: 备用提供商接管一次 ─────────────────────────────
+        fallback = self._fallback_client
+        if fallback is not None:
+            logger.warning(
+                "%s/%s 最终失败 (HTTP %s), 切换备用 %s/%s",
+                self.provider_name, self.model, last_status,
+                fallback.provider_name, fallback.model,
+            )
+            try:
+                # 各家请求体专属参数不通用 (如 GLM 的 thinking:disabled 会被
+                # MiniMax 拒绝: code 2013 "requires adaptive thinking")。
+                # 剥掉主选的专属参数, 套上备用的; 备用多为思考模型, 推理文本
+                # 计入 max_tokens, 预算兜到 1500 防止空内容。
+                fb_payload = {
+                    k: v for k, v in payload.items() if k not in self.EXTRA_BODY
+                }
+                fb_payload["model"] = fallback.model
+                if "max_tokens" in fb_payload:
+                    fb_payload["max_tokens"] = max(fb_payload["max_tokens"], 1500)
+                fb_payload.update(fallback.EXTRA_BODY)
+                resp = await fallback._post_chat(fallback._client, fb_payload)
+                await record_llm_call(fallback.provider_name, fallback.model, success=True)
+                return resp
+            except Exception as fb_exc:  # noqa: BLE001 - 备用也失败: 抛主选原错误
+                logger.error(
+                    "fallback %s also failed: %s", fallback.provider_name, fb_exc,
+                )
         raise last_error
 
     async def score_article(self, article: dict, domain: dict) -> dict[str, Any]:
@@ -211,7 +274,8 @@ class LLMClient(ABC):
                     "model": self.model,
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": 0,
-                    "max_tokens": 500
+                    "max_tokens": 500,
+                    **self.EXTRA_BODY,
                 },
             )
             response.raise_for_status()
@@ -226,22 +290,61 @@ class LLMClient(ABC):
         # is a protocol/API problem, not a scoring problem: retry it.
         try:
             result = response.json()
+        except (ValueError, KeyError, IndexError, TypeError) as e:
+            logger.error(f"{self.DISPLAY_NAME} returned an unexpected response envelope: {e}")
+            return self._fallback_score(article, domain, retryable=True)
+        # 提供商专属校验独立于 envelope 解析 (保留错误细节); 抛出的 ValueError
+        # 会被外层 except 捕获 -> retryable 降级 -> 下一轮重试
+        self._check_payload(result)
+        try:
             content = result["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as e:
             logger.error(f"{self.DISPLAY_NAME} returned an unexpected response envelope: {e}")
             return self._fallback_score(article, domain, retryable=True)
 
         # The response arrived but its content is not a JSON object we can
-        # read (usually a markdown fence or surrounding prose). Score with the
-        # documented defaults and flag it, instead of dropping the article:
-        # a skipped article never receives a p2 score and is re-billed on
-        # every scoring tick.
-        try:
-            score_data = extract_json_object(content)
-        except ValueError as e:
-            logger.warning(f"Failed to parse {self.DISPLAY_NAME} response: {e}")
-            return self._fallback_score(article, domain, retryable=False, parse_failed=True)
+        # read (usually a markdown fence or surrounding prose). Retry ONCE
+        # with an explicit "JSON only" instruction; if that still fails,
+        # score with the documented defaults and flag it instead of dropping
+        # the article: a skipped article never receives a p2 score and is
+        # re-billed on every scoring tick.
+        prompt_text = prompt
+        score_data: dict[str, Any] | None = None
+        for attempt in range(2):
+            try:
+                score_data = extract_json_object(content)
+                break
+            except ValueError as e:
+                if attempt == 0:
+                    logger.warning(
+                        f"{self.DISPLAY_NAME} response not JSON, retrying once: {e}"
+                    )
+                    prompt_text = (
+                        prompt
+                        + "\n\n注意: 上一次回复不是合法的 JSON。请只输出一个 JSON 对象"
+                          "（depth_score / uniqueness_score / relevance_score / reasoning），"
+                          "不要包含任何其他文字、解释或代码围栏。"
+                    )
+                    try:
+                        response = await self._post_chat(
+                            self._client,
+                            {
+                                "model": self.model,
+                                "messages": [{"role": "user", "content": prompt_text}],
+                                "temperature": 0,
+                                "max_tokens": 500,
+                                **self.EXTRA_BODY,
+                            },
+                        )
+                        response.raise_for_status()
+                        content = response.json()["choices"][0]["message"]["content"]
+                    except Exception:
+                        break
+                else:
+                    logger.warning(f"Failed to parse {self.DISPLAY_NAME} response after retry: {e}")
+                    return self._fallback_score(article, domain, retryable=False, parse_failed=True)
 
+        assert score_data is not None
         return {
             "depth_score": coerce_score(score_data.get("depth_score")),
             "uniqueness_score": coerce_score(score_data.get("uniqueness_score")),
@@ -337,7 +440,8 @@ class LLMClient(ABC):
                 json={
                     "model": self.model,
                     "messages": [{"role": "user", "content": "ping"}],
-                    "max_tokens": 10
+                    "max_tokens": 10,
+                    **self.EXTRA_BODY,
                 },
                 timeout=10.0
             )

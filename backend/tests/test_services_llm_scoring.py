@@ -91,14 +91,18 @@ class TestLLMClientFactory:
         assert API_KEY_ENV_MAP[LLMProvider.GLM] == "GLM_API_KEY"
 
     @patch.dict("os.environ", {"DEEPSEEK_API_KEY": "test-deepseek-key"})
+    @patch("app.services.llm_scoring.factory.settings.scoring_model", "")
     def test_create_deepseek_client_from_env(self) -> None:
         """Test creating DeepSeek client from environment variable."""
+        # scoring_model 置空: 单测要验证的是"未指定模型时用提供商默认",
+        # 不能被本机 .env 里的 SCORING_MODEL 影响
         client = create_llm_client("deepseek")
 
         assert isinstance(client, DeepSeekClient)
         assert client.model == DeepSeekClient.DEFAULT_MODEL
 
     @patch.dict("os.environ", {"KIMI_API_KEY": "test-kimi-key"})
+    @patch("app.services.llm_scoring.factory.settings.scoring_model", "")
     def test_create_kimi_client_from_env(self) -> None:
         """Test creating Kimi client from environment variable."""
         client = create_llm_client("kimi")
@@ -107,6 +111,7 @@ class TestLLMClientFactory:
         assert client.model == KimiClient.DEFAULT_MODEL
 
     @patch.dict("os.environ", {"GLM_API_KEY": "test-glm-key"})
+    @patch("app.services.llm_scoring.factory.settings.scoring_model", "")
     def test_create_glm_client_from_env(self) -> None:
         """Test creating GLM client from environment variable."""
         client = create_llm_client("glm")

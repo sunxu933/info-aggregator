@@ -14,6 +14,7 @@ from .base import LLMClient
 from .deepseek_client import DeepSeekClient
 from .glm_client import GLMClient
 from .kimi_client import KimiClient
+from .minimax_client import MiniMaxClient
 
 logger = logging.getLogger(__name__)
 
@@ -24,13 +25,15 @@ class LLMProvider(StrEnum):
     DEEPSEEK = "deepseek"
     KIMI = "kimi"
     GLM = "glm"
+    MINIMAX = "minimax"
 
 
 # 环境变量映射
 API_KEY_ENV_MAP = {
     LLMProvider.DEEPSEEK: "DEEPSEEK_API_KEY",
     LLMProvider.KIMI: "KIMI_API_KEY",
-    LLMProvider.GLM: "GLM_API_KEY"
+    LLMProvider.GLM: "GLM_API_KEY",
+    LLMProvider.MINIMAX: "MINIMAX_API_KEY",
 }
 
 # 兼容旧配置：SCORING_API_KEY 用于评分模块
@@ -50,6 +53,7 @@ def _provider_api_key(provider: LLMProvider) -> str | None:
         LLMProvider.DEEPSEEK: settings.deepseek_api_key,
         LLMProvider.KIMI: settings.kimi_api_key,
         LLMProvider.GLM: settings.glm_api_key,
+        LLMProvider.MINIMAX: settings.minimax_api_key,
     }.get(provider)
     if specific:
         return specific
@@ -113,19 +117,47 @@ def create_llm_client(
                 f"SCORING_PROVIDER, currently '{settings.scoring_provider}')."
             )
 
+    # 模型名: 调用方显式指定 > settings.scoring_model > 提供商默认
+    if model is None:
+        configured_model = (settings.scoring_model or "").strip()
+        model = configured_model or None
+
     # 创建客户端实例
+    def _build(p: LLMProvider, m: str | None) -> LLMClient:
+        if p == LLMProvider.DEEPSEEK:
+            return DeepSeekClient(api_key=api_key, model=m, **kwargs)
+        elif p == LLMProvider.KIMI:
+            return KimiClient(api_key=api_key, model=m, **kwargs)
+        elif p == LLMProvider.GLM:
+            return GLMClient(api_key=api_key, model=m, **kwargs)
+        elif p == LLMProvider.MINIMAX:
+            return MiniMaxClient(api_key=api_key, model=m, **kwargs)
+        else:  # pragma: no cover - LLMProvider enum 只有以上取值
+            raise ValueError(f"Unsupported provider: {p}")
+
     try:
-        if provider == LLMProvider.DEEPSEEK:
-            return DeepSeekClient(api_key=api_key, model=model, **kwargs)
-        elif provider == LLMProvider.KIMI:
-            return KimiClient(api_key=api_key, model=model, **kwargs)
-        elif provider == LLMProvider.GLM:
-            return GLMClient(api_key=api_key, model=model, **kwargs)
-        else:  # pragma: no cover - LLMProvider enum only has 3 values, all handled above
-            raise ValueError(f"Unsupported provider: {provider}")
+        client = _build(provider, model)
     except Exception as e:
         logger.error(f"Failed to create LLM client for {provider.value}: {e}")
         raise
+
+    # 备用提供商: 主选最终失败 (限流/欠费/网络) 时在 _post_chat 出口自动接管。
+    # 备用不套备用 —— 只有一层, 防止级联放大。
+    fb_name = (settings.llm_fallback_provider or "").strip().lower()
+    if fb_name and fb_name != provider.value:
+        try:
+            fb_provider = LLMProvider(fb_name)
+            fb_model = (settings.llm_fallback_model or "").strip() or None
+            client._fallback_client = _build(fb_provider, fb_model)
+            logger.info(
+                "LLM fallback armed: %s/%s -> %s/%s",
+                client.provider_name, client.model,
+                client._fallback_client.provider_name, client._fallback_client.model,
+            )
+        except ValueError as e:
+            logger.warning("LLM fallback provider '%s' unavailable: %s", fb_name, e)
+
+    return client
 
 
 def create_client_from_config(config: dict) -> LLMClient:

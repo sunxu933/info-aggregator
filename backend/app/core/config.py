@@ -117,12 +117,40 @@ class Settings(BaseSettings):
         default="deepseek",
         description="LLM provider for quality scoring (deepseek, glm, kimi)",
     )
+    scoring_model: str = Field(
+        default="",
+        description=(
+            "评分/翻译/推荐用的模型名 (如 glm-5.3-flash); 留空用提供商默认模型"
+        ),
+    )
+    # 主 LLM 失败 (限流/欠费/网络) 时的备用提供商。留空 = 不启用备用。
+    llm_fallback_provider: str = Field(
+        default="",
+        description="备用 LLM 提供商 (如 minimax); 主提供商请求最终失败时自动切换",
+    )
+    llm_fallback_model: str = Field(
+        default="",
+        description="备用 LLM 模型名; 留空用备用提供商的默认模型",
+    )
+    minimax_api_key: str = Field(default="", description="MiniMax API key (chat)")
+    minimax_api_base: str = Field(
+        default="https://api.minimax.chat/v1/text/chatcompletion_v2",
+        description="MiniMax chat 端点 (domestic; token plan 钥匙按资源包计费)",
+    )
     # API keys, one per provider. ``scoring_api_key`` is the shared key for
     # the provider named by ``scoring_provider``; the per-provider keys win
     # when set.
     scoring_api_key: str = Field(default="", description="API key for the scoring provider")
     deepseek_api_key: str = Field(default="", description="DeepSeek API key")
     glm_api_key: str = Field(default="", description="GLM (Zhipu AI) API key")
+    glm_api_base: str = Field(
+        default="https://open.bigmodel.cn/api/paas/v4/chat/completions",
+        description=(
+            "GLM chat/completions 端点。coding plan 钥匙必须用 "
+            "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions "
+            "(通用端点只认钱包余额的普通钥匙, coding 钥匙在那边报余额不足)"
+        ),
+    )
     kimi_api_key: str = Field(default="", description="Kimi (Moonshot) API key")
 
     # Celery Beat Schedule
@@ -267,11 +295,11 @@ class Settings(BaseSettings):
     # 微信小程序（mp 端登录）
     wechat_appid: str = Field(default="", description="WeChat mini-program appid")
     wechat_secret: str = Field(default="", description="WeChat mini-program secret")
-    mp_owner_username: str = Field(
-        default="admin",
+    mp_wx_signup_daily_cap: int = Field(
+        default=50,
         description=(
-            "小程序首次微信登录时把 openid 绑定到该账号 (自用单账号系统, "
-            "保证手机端与 PC 端看到同一批内容); 留空则不绑定, 新建独立空账号"
+            "每个 UTC 日最多自动新建多少个微信登录账号 (0 = 不限)。"
+            "公网访问未关闭时 openid 头可伪造, 这里给刷号设个上限"
         ),
     )
 

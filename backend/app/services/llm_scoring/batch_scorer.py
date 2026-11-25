@@ -229,8 +229,10 @@ class BatchScorer:
             for (idx, article, content_hash), score in zip(pending_indices, batch_results, strict=False):
                 results[idx] = score
 
-                # 缓存结果（按 content_hash 语义键，跨 article_id 复用）
-                if use_cache and not score.get("error"):
+                # 缓存结果（按 content_hash 语义键，跨 article_id 复用）。
+                # parse_failed 的结果不缓存: 那是"拿到了但没读懂"的中性分,
+                # 缓存 7 天等于把一次性格式故障固化一周。
+                if use_cache and not score.get("error") and not score.get("parse_failed"):
                     await self._cache_score(content_hash, score, article_id=article.get("id"))
 
                 if progress_callback:
