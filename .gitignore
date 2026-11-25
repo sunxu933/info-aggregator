@@ -188,3 +188,6 @@ cvm_deploy*.bat
 backend/scripts/cvm_pg_setup.py
 backend/scripts/cvm_setup.ps1
 backend/scripts/push_transfer_files.py
+
+# 历史构建产物备份 —— 前端 .next 多份并存曾导致"线上跑的是旧构建"事故
+frontend/.next.bak*/
