@@ -1,8 +1,11 @@
 """
 Keyword Suggester Service
 
-使用 LLM (DeepSeek) 根据领域名称和描述自动推荐关键词与权重。
-适用于在创建/编辑领域时辅助用户填充 keywords 字段。
+使用评分链配置的 LLM (settings.scoring_provider) 根据领域名称和描述
+自动推荐关键词与权重。适用于在创建/编辑领域时辅助用户填充 keywords 字段。
+
+传输层走 llm_scoring.factory 的统一客户端 (2026-11-25 从写死 DeepSeek 的
+裸 httpx 调用迁出) —— 换提供商不再需要改这个文件。
 """
 
 from __future__ import annotations
@@ -16,29 +19,9 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-# DeepSeek 专用 key 优先；共享评分 key 仅在当前 provider 是 DeepSeek 时适用。
-# 统一走 settings (config.py 用绝对路径解析 backend/.env) —— 曾用 os.getenv
-# 直读, 从非 backend 目录启动 (Celery worker / scripts) 时静默取不到,
-# 关键词推荐无提示地失效 (P1-3, 2026-11-05 诊断)。
-
-# 缺 Key 时的报错文案用的环境变量名（真实 bug 修复：此前这两个名字
-# 只在 suggest_keywords 的 f-string 里被引用、从未定义，未配置 Key 时
-# 会直接 NameError 而不是给出可操作的提示）。
-_DEFAULT_API_KEY_ENV = "SCORING_API_KEY"
-_DEEPSEEK_API_KEY_ENV = "DEEPSEEK_API_KEY"
-
-API_URL = "https://api.deepseek.com/v1/chat/completions"
-DEFAULT_MODEL = "deepseek-chat"
 DEFAULT_COUNT = 8
 MAX_COUNT = 20
 TIMEOUT_SECONDS = 60.0
-
-
-def _resolve_api_key() -> str | None:
-    """解析 DeepSeek API Key，不把其他提供商的共享密钥发给 DeepSeek。"""
-    from app.services.llm_scoring.factory import LLMProvider, _provider_api_key
-
-    return _provider_api_key(LLMProvider.DEEPSEEK)
 
 
 def _build_prompt(name: str, description: str | None, count: int) -> str:
@@ -126,7 +109,7 @@ async def suggest_keywords(
     count: int = DEFAULT_COUNT,
 ) -> dict[str, float]:
     """
-    调用 DeepSeek 推荐领域关键词。
+    调用评分链配置的 LLM 推荐领域关键词。
 
     Args:
         name: 领域名称（必填）
@@ -137,71 +120,50 @@ async def suggest_keywords(
         关键词字典，{term: weight}，已按权重降序排序。
 
     Raises:
-        ValueError: 缺少 name 或 API Key
-        RuntimeError: API 调用失败或返回无法解析
+        ValueError: 缺少 name
+        RuntimeError: API Key 未配置 / 调用失败 / 返回无法解析
     """
     name = (name or "").strip()
     if not name:
         raise ValueError("name 不能为空")
 
-    api_key = _resolve_api_key()
-    if not api_key:
-        raise RuntimeError(
-            f"未配置 LLM API Key，请设置 {_DEFAULT_API_KEY_ENV} 或 {_DEEPSEEK_API_KEY_ENV}"
-        )
-
     count = max(1, min(MAX_COUNT, int(count or DEFAULT_COUNT)))
     prompt = _build_prompt(name, description, count)
 
-    payload = {
-        "model": DEFAULT_MODEL,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.3,
-        "max_tokens": 600,
-    }
+    from app.core.config import settings
+    from app.services.llm_scoring.factory import create_llm_client
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
+    try:
+        llm = create_llm_client(settings.scoring_provider, timeout=TIMEOUT_SECONDS)
+    except ValueError as exc:
+        # 缺 API key 等配置问题 —— 路由层把 RuntimeError 映射成 502
+        raise RuntimeError(f"LLM API Key 未配置: {exc}") from exc
 
     logger.info(
-        "请求 DeepSeek 生成关键词: name=%r count=%d description_len=%d",
+        "请求 %s 生成关键词: name=%r count=%d description_len=%d",
+        settings.scoring_provider,
         name,
         count,
         len(description or ""),
     )
 
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
-            response = await client.post(API_URL, json=payload, headers=headers)
+        raw = await llm.chat(prompt, max_tokens=600, temperature=0.3)
     except httpx.HTTPError as exc:
-        logger.error("DeepSeek HTTP 调用失败: %s", exc)
+        logger.error("LLM HTTP 调用失败: %s", exc)
         raise RuntimeError(f"LLM 调用失败: {exc}") from exc
-
-    if response.status_code != 200:
-        logger.error(
-            "DeepSeek 返回非 200: status=%s body=%r",
-            response.status_code,
-            response.text[:300],
-        )
-        raise RuntimeError(
-            f"LLM 服务返回错误 (HTTP {response.status_code})"
-        )
-
-    try:
-        body = response.json()
-        content = body["choices"][0]["message"]["content"]
-    except (KeyError, ValueError) as exc:
-        logger.error("DeepSeek 响应结构异常: %s | body=%r", exc, response.text[:200])
+    except ValueError as exc:
+        logger.error("LLM 响应结构异常: %s", exc)
         raise RuntimeError("LLM 响应结构异常") from exc
+    finally:
+        await llm.close()
 
-    parsed = _parse_keywords_response(content)
+    parsed = _parse_keywords_response(raw)
     keywords = {item["term"]: item["weight"] for item in parsed}
     # 按权重降序
     keywords = dict(sorted(keywords.items(), key=lambda kv: kv[1], reverse=True))
 
-    logger.info("DeepSeek 关键词生成成功: 返回 %d 项", len(keywords))
+    logger.info("关键词生成成功: 返回 %d 项", len(keywords))
     return keywords
 
 

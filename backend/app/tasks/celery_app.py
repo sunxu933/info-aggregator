@@ -380,6 +380,14 @@ if settings.celery_beat_schedule_enabled:
             "schedule": crontab(hour=9, minute=30, day_of_week=1),
             "options": {"queue": "default"},
         },
+        # 信源贡献评估 - 每周一 9:40。信源池只进不出曾让 COINOTAG 这类
+        # 30 天 331 篇/0 篇对题/0 次上榜的源持续白抓; 停用条件含"上过榜豁免",
+        # 不会误杀对题率低但有用的一手政府源 (见 contribution.py 模块注释)。
+        "suspend-ineffective-sources": {
+            "task": "app.tasks.source_contribution_tasks.suspend_ineffective_sources_task",
+            "schedule": crontab(hour=9, minute=40, day_of_week=1),
+            "options": {"queue": "default"},
+        },
         # Backfill published_at for stored articles.
         # 78% of web_scrape articles were stored without a publication date
         # (the old extractor only knew article:published_time). The extractor

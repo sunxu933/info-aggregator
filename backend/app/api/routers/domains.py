@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 from app.core.auth import get_current_user
+from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.core.task_broker import broker_delay
 from app.db.base import get_db
@@ -221,8 +222,8 @@ async def suggest_domain_keywords(
     return KeywordSuggestionResponse(
         keywords=keywords,
         count=len(keywords),
-        provider="deepseek",
-        model="deepseek-chat",
+        provider=settings.scoring_provider,
+        model=settings.scoring_model or "default",
     )
 
 

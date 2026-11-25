@@ -88,10 +88,7 @@ async def test_recommendations_insufficient_signals(
     client: AsyncClient,
 ):
     """信号不足时不烧 LLM, 优雅降级并说明原因。"""
-    with patch(
-        "app.services.interest_service._resolve_api_key", return_value=None
-    ):
-        resp = await client.get("/api/v1/interests/recommendations")
+    resp = await client.get("/api/v1/interests/recommendations")
     assert resp.status_code == 200
     data = resp.json()
     assert data["success"] is True
@@ -138,8 +135,6 @@ async def test_recommendations_returns_llm_suggestions(
     mock_llm.chat = AsyncMock(return_value=llm_payload)
     mock_llm.close = AsyncMock()
     with patch(
-        "app.services.interest_service._resolve_api_key", return_value="test-key"
-    ), patch(
         "app.services.llm_scoring.factory.create_llm_client", return_value=mock_llm
     ):
         resp = await client.get("/api/v1/interests/recommendations")

@@ -22,6 +22,8 @@ import httpx
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
+
 from app.models.article import Article
 from app.models.domain import Domain
 from app.models.scoring_feedback import ScoringFeedback
@@ -35,14 +37,7 @@ MAX_SEARCH_TERMS = 20
 REC_CACHE_TTL_SECONDS = 6 * 3600
 _REC_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
-API_URL = "https://api.deepseek.com/v1/chat/completions"
 REQUEST_TIMEOUT_SECONDS = 90.0
-
-
-def _resolve_api_key() -> str | None:
-    from app.services.llm_scoring.factory import LLMProvider, _provider_api_key
-
-    return _provider_api_key(LLMProvider.DEEPSEEK)
 
 
 async def record_signal(
@@ -257,22 +252,14 @@ async def _generate_recommendations_uncached(
     )).scalars().all()
     existing_names = _existing_domain_names(domains)
 
-    api_key = _resolve_api_key()
-    if not api_key:
-        return {
-            "suggestions": [],
-            "reason": "未配置 DeepSeek API Key",
-            "signal_count": signal_count,
-        }
-
     prompt = _build_prompt(profile, existing_names)
     from app.services.llm_scoring.factory import create_llm_client
 
     llm = None
     try:
-        llm = create_llm_client(
-            "deepseek", api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS
-        )
+        # 跟随 settings.scoring_provider (密钥由工厂按 provider 解析),
+        # 不再写死 DeepSeek —— 2026-11-25 起评分/翻译/推荐统一切 GLM。
+        llm = create_llm_client(settings.scoring_provider, timeout=REQUEST_TIMEOUT_SECONDS)
         raw = await llm.chat(
             prompt,
             max_tokens=1500,
@@ -331,7 +318,7 @@ async def create_domain_from_recommendation(
     description: str,
     keywords: dict[str, float],
 ) -> tuple[Domain, bool]:
-    """一键建域: 查重 -> 创建 -> 落 rec_accepted 信号。调用方负责 commit。
+    """一键建域: 查重 -> (空关键词时 LLM 生成) -> 创建 -> 落 rec_accepted 信号。调用方负责 commit。
 
     Returns:
         (Domain, created) — created=False 表示同名域已存在。
@@ -351,6 +338,24 @@ async def create_domain_from_recommendation(
         for k, v in (keywords or {}).items()
         if str(k).strip()
     }
+    if not clean_keywords:
+        # 小程序"自建领域"只填名称, keywords 为空。没有关键词, 信源发现
+        # 直接返回空 (搜索策略无词可查, 链接扩散无源可扩), 领域永远是空壳
+        # 而 UI 却承诺"约 1~2 小时出内容"。这里服务端兜底调 LLM 生成;
+        # LLM 不可用时保持空 —— 建域仍成功, 只是发现会慢/少。
+        from app.services.keyword_suggester import suggest_keywords
+
+        try:
+            clean_keywords = await suggest_keywords(normalized, description or None)
+            logger.info(
+                "自建领域 %r 无关键词, LLM 生成 %d 个",
+                normalized, len(clean_keywords),
+            )
+        except Exception as exc:  # noqa: BLE001 - 关键词生成失败不挡建域
+            logger.warning(
+                "自建领域 %r 关键词生成失败, 以空关键词建域: %s", normalized, exc,
+            )
+
     domain = Domain(
         user_id=user_id,
         name=normalized[:40],
