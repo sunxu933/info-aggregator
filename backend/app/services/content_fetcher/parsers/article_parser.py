@@ -15,6 +15,7 @@ from bs4 import BeautifulSoup
 
 from app.utils.lazy_import import LazyModule
 from app.utils.logger import get_logger
+from app.utils.textutils import clean_title, count_words, sanitize_published_at
 
 from ..date_hints import find_date_near_title, parse_date_from_text
 from ..models import ArticleData
@@ -132,8 +133,8 @@ class ArticleParser:
             # Extract metadata
             metadata = self.extract_metadata(html, url)
 
-            # Get title
-            title = metadata.get("title") or self._extract_title_from_html(html)
+            # Get title (clean_title: 去掉 <title> 里的站名/栏目后缀段, 实测 37% 带后缀)
+            title = clean_title(metadata.get("title") or self._extract_title_from_html(html))
 
             if not title:
                 self._logger.debug(f"No title found for {url}")
@@ -152,8 +153,8 @@ class ArticleParser:
             # Get author
             author = metadata.get("author")
 
-            # Get published date
-            published_at = metadata.get("published_at")
+            # Get published date (sanitize: 明显未来/过旧的源站日期直接丢弃)
+            published_at = sanitize_published_at(metadata.get("published_at"))
 
             # Build article data
             return ArticleData(
@@ -166,7 +167,9 @@ class ArticleParser:
                 metadata={
                     "original_url": url,
                     "canonical_url": canonical,
-                    "word_count": len(content.split()),
+                    # count_words: CJK 逐字 + 其余按词; split() 对中文失效
+                    # (中文整段算 1 "词", 字数中位 108 vs 英文 341)
+                    "word_count": count_words(content),
                     "language": metadata.get("language"),
                     "cover_image": cover_image,
                     "raw_metadata": metadata,
@@ -508,9 +511,5 @@ class ArticleParser:
         Returns:
             Estimated word count
         """
-        if not content:
-            return 0
-
-        # Split by whitespace and count
-        words = re.findall(r"\b\w+\b", content)
-        return len(words)
+        # count_words: CJK 逐字 + 其余按词 (\b\w+\b 对中文失效)
+        return count_words(content)

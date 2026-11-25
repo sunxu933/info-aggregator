@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.article import Article
 from app.utils.logger import get_logger
+from app.utils.textutils import count_words, sanitize_published_at
 from app.utils.timeutils import utcnow_naive
 
 from ..models import ArticleData
@@ -213,7 +214,9 @@ class ArticleStorage:
 
         # Normalize published_at to naive UTC for TIMESTAMP WITHOUT TIME ZONE column.
         # Workers (rss/api) emit tz-aware datetimes; asyncpg rejects mixed tz/naive.
-        pub_naive = article_data.published_at
+        # sanitize_published_at 丢弃明显未来/过旧的源站日期 (研讨会页写"12月
+        # 举行"被当成发布日期, 生产时间榜曾全是未来日期), 丢掉后回退 fetched_at。
+        pub_naive = sanitize_published_at(article_data.published_at)
         if pub_naive is not None and pub_naive.tzinfo is not None:
             pub_naive = pub_naive.astimezone(UTC).replace(tzinfo=None)
 
@@ -394,12 +397,8 @@ class ArticleStorage:
 
     def _estimate_word_count(self, content: str | None) -> int:
         """Estimate word count of content."""
-        if not content:
-            return 0
-
-        # Split by whitespace and count words
-        words = re.findall(r"\b\w+\b", content)
-        return len(words)
+        # count_words: CJK 逐字 + 其余按词 (\b\w+\b 对中文失效, 中文整段算 1 "词")
+        return count_words(content)
 
     def _detect_language(self, content: str | None) -> str | None:
         """Detect language from content."""

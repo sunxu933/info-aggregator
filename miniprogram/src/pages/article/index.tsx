@@ -7,7 +7,7 @@ import { ensureSession, redirectToLogin } from '../../services/auth'
 import { isFavorited, toggleFavorite as toggleLocalFavorite } from '../../services/favorites'
 import { errorMessage } from '../../services/request'
 import type { Article } from '../../types/api'
-import { articleParagraphs, estimatedReadingMinutes, extractImageUrls, getArticleScore, mergeImagesIntoParagraphs } from '../../utils/article'
+import { articleParagraphs, estimatedReadingMinutes, extractImageUrls, getArticleScore, isChineseArticle, mergeImagesIntoParagraphs } from '../../utils/article'
 import { articleTime, formatAbsolute } from '../../utils/date'
 import { openOriginal } from '../../utils/navigation'
 import './index.css'
@@ -61,10 +61,11 @@ export default function ArticlePage() {
       setContentZh(detail.content_zh || null)
       setShowZh(true)
       setFavorited(isFavorited(articleId))
-      Taro.setNavigationBarTitle({ title: detail.domain?.name || '文章详情' })
+      Taro.setNavigationBarTitle({ title: detail.domain?.name || detail.domain_name || '文章详情' })
       void api.interests.trackArticle(articleId).catch(() => undefined)
-      // 自动翻译: 英文正文在打开时即触发 (服务端缓存 content_zh, 仅首次付费)
-      if (!detail.content_zh) {
+      // 自动翻译: 只对非中文正文触发 (服务端缓存 content_zh, 仅首次付费)。
+      // 中文文章不翻 —— 翻了既花钱, 又会把原文换成模型改写过的版本。
+      if (!detail.content_zh && !isChineseArticle(detail)) {
         void translateContent()
       }
     } catch (cause) {
@@ -95,7 +96,7 @@ export default function ArticlePage() {
   const originalImages = useMemo(() => extractImageUrls(article?.content), [article?.content])
   const zhBlocks = useMemo(() => mergeImagesIntoParagraphs(zhParagraphs, originalImages), [zhParagraphs, originalImages])
   const originalBlocks = useMemo(() => mergeImagesIntoParagraphs(paragraphs, originalImages), [paragraphs, originalImages])
-  const needsTranslate = !!(article?.content_zh === undefined || article.content_zh === null) && paragraphs.length > 0
+  const needsTranslate = !!(article && !isChineseArticle(article)) && (article.content_zh === undefined || article.content_zh === null) && paragraphs.length > 0
 
   /** 按需正文翻译: 首次调 LLM (服务端缓存), 之后打开秒出。load 后立即调用, 不依赖 article state */
   async function translateContent() {
@@ -103,6 +104,10 @@ export default function ArticlePage() {
     setTranslating(true)
     try {
       const result = await api.content.translateContent(articleId)
+      if (result.skipped === 'zh' || !result.content_zh) {
+        // 服务端判定是中文正文, 不需要也不应该翻译
+        return
+      }
       setContentZh(result.content_zh)
       setShowZh(true)
       Taro.showToast({ title: result.cached ? '已加载缓存译文' : '翻译完成', icon: 'none', duration: 1500 })
@@ -297,8 +302,9 @@ export default function ArticlePage() {
                   <ScoreMetric label='相关性' value={article.p1_relevance_score} />
                   <ScoreMetric label='时效性' value={article.p1_timeliness_score} />
                   <ScoreMetric label='重要性' value={article.p1_importance_score} />
-                  <ScoreMetric label='引用质量' value={article.p2_citation_score} />
-                  <ScoreMetric label='跨源链接' value={article.p2_cross_link_score} />
+                  {/* p2_citation/p2_cross_link 是 deprecated 别名, 实际存的是 LLM 深度/独特性分 */}
+                  <ScoreMetric label='深度' value={article.p2_depth_score ?? article.p2_citation_score} />
+                  <ScoreMetric label='独特性' value={article.p2_uniqueness_score ?? article.p2_cross_link_score} />
                 </View>
               </View>
             )}

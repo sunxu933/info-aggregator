@@ -102,3 +102,23 @@ export function estimatedReadingMinutes(article: Article): number | null {
   const length = article.content?.replace(/\s/g, '').length ?? 0
   return length > 0 ? Math.max(1, Math.ceil(length / 500)) : null
 }
+
+const CJK_RE = /[\u4e00-\u9fff]/
+
+/**
+ * 这篇是否是中文内容 —— 决定要不要调「翻译成中文」。
+ *
+ * 只看 language 列不可靠（它是入库时粗判的，可能为 null），
+ * 所以服务端已经按正文比例做了终审；这里做的是**客户端预判**，
+ * 用来决定"打开文章时要不要自动触发翻译"。中文文章不自动翻译：
+ * 翻了既花钱，又会把原文替换成模型改写过的版本。
+ */
+export function isChineseArticle(article: Pick<Article, 'language' | 'title' | 'excerpt' | 'content'>): boolean {
+  if (article.language === 'zh') return true
+  if (article.language === 'en') return false
+  const sample = `${article.title ?? ''} ${article.excerpt ?? ''}`
+  if (!sample.trim()) return false
+  const cjk = (sample.match(new RegExp(CJK_RE, 'g')) || []).length
+  const letters = sample.replace(/[^0-9a-zA-Z\u4e00-\u9fff]/g, '').length
+  return letters > 0 && cjk / letters >= 0.3
+}

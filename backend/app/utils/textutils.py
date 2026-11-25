@@ -1,0 +1,108 @@
+"""文本度量与清洗的小工具（采集/存储/接口共用，无第三方依赖）。
+
+三件事，都源于同一次复盘（2026-11-25）:
+
+1. **字数**: ``content.split()`` 与 ``\\w+`` 对中文完全失效 —— 中文没有空格,
+   一整段被算成 1 个"词"。实测中文文章字数中位数 108 vs 英文 341, 而阶段一
+   的"重要性"按字数加分 (≥2000 +0.2 / <300 -0.2), 中文源因此被系统性压低。
+   口径: CJK 字符逐字计数 + 非 CJK 按词计数。
+
+2. **中文占比**: 判断"要不要翻译"不能只看 language 列 (入库粗判, 可空)。
+   中文字符占字母数字的比例 ≥ 0.3 即视为中文。
+
+3. **标题清洗**: ``<title>`` 常带站名后缀 ("文章标题 - 某某网站"), 实测 37%
+   的标题带后缀。规则: 多段时从末尾往前丢弃"短段"(≤ 16 字符), 保留最长
+   前缀; 单段不动。
+"""
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime, timedelta
+
+_CJK_CHAR = re.compile(r"[\u4e00-\u9fff]")
+_NON_CJK_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9'’\-]*")
+
+# "文章标题 - 站名" / "标题 | 栏目" / "标题_频道" / 全角竖线
+_TITLE_SEGMENT_RE = re.compile(r"\s*[|｜\-–—_]\s+")
+
+# 末段短于等于这个数就当站名/栏目丢掉。实测站名多为 2~8 字; 16 已经
+# 容得下 "Harvard Business Review" 级别的站点名, 同时不伤正文长段。
+_TITLE_SUFFIX_MAX = 16
+
+
+def count_words(text: str | None) -> int:
+    """字数: CJK 逐字 + 其余按词。中英文同一把尺子。"""
+    if not text:
+        return 0
+    cjk = len(_CJK_CHAR.findall(text))
+    words = len(_NON_CJK_WORD.findall(text))
+    return cjk + words
+
+
+def looks_chinese(text: str | None, threshold: float = 0.3) -> bool:
+    """中文字符占字母数字总量的比例 ≥ threshold 即视为中文。"""
+    if not text:
+        return False
+    alnum = 0
+    cjk = 0
+    for ch in text:
+        if ch.isalnum():
+            alnum += 1
+            if "\u4e00" <= ch <= "\u9fff":
+                cjk += 1
+    if not alnum:
+        return False
+    return cjk / alnum >= threshold
+
+
+def clean_title(title: str | None) -> str:
+    """去掉 ``<title>`` 里的站名/栏目后缀段。
+
+    规则保守: 只有当标题被分隔符切成多段、且末尾段较短 (≤ 16 字符) 时
+    才丢弃末段, 重复直到条件不满足。纯单段标题原样返回;
+    "长标题 - 短站名" → "长标题", 但末段够长的内容标题不会被误伤。
+    """
+    if not title:
+        return ""
+    text = title.strip()
+    while True:
+        segments = _TITLE_SEGMENT_RE.split(text)
+        if len(segments) < 2:
+            break
+        last = segments[-1].strip()
+        # 末段是站名/栏目的典型形态: 短。再长一点就可能是标题本体。
+        if len(last) > _TITLE_SUFFIX_MAX or not last:
+            break
+        text = " - ".join(segments[:-1]).strip()
+        if not text:
+            return title.strip()
+    return text
+
+
+def sanitize_published_at(
+    published_at: datetime | None,
+    *,
+    now: datetime | None = None,
+    max_future: timedelta = timedelta(hours=24),
+    max_age: timedelta = timedelta(days=20 * 365),
+) -> datetime | None:
+    """发布时间的合理性闸门: 明显在未来或过旧的日期一律丢弃。
+
+    源站的 meta 日期经常是错的: 研讨会页面写"将于 12 月举行"被当成
+    发布日期 (生产实测时间榜前 4 名全是未来日期), 一年前的 lastmod
+    让旧文顶着新鲜日期上榜。丢掉后存储层回退 fetched_at, 前端显示
+    "收录于"而不是冒充发布时间。
+    """
+    if published_at is None:
+        return None
+    ref = now or datetime.now(UTC)
+    dt = published_at
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
+    if ref.tzinfo is not None:
+        ref = ref.replace(tzinfo=None)
+    if dt > ref + max_future:
+        return None
+    if dt < ref - max_age:
+        return None
+    return dt

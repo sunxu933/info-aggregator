@@ -14,6 +14,7 @@ from app.core.ssrf import ssrf_guarded_client, validate_outbound_url
 from app.models.source import Source
 from app.services.content_fetcher.fetchers.base import BaseFetcher, FetchError
 from app.utils.logger import get_logger
+from app.utils.textutils import count_words
 
 logger = get_logger(__name__)
 
@@ -188,8 +189,8 @@ class RSSFetcher(BaseFetcher):
                 if term:
                     tags.append(term)
 
-        # Estimate word count
-        word_count = len(content.split()) if content else 0
+        # Estimate word count (count_words: CJK 逐字, split() 对中文失效)
+        word_count = count_words(content)
 
         # Detect language (basic detection from feed or content)
         language = entry.get("feed_language") or self._detect_language(content)
