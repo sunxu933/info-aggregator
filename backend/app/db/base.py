@@ -46,6 +46,11 @@ if settings.database_url.startswith("postgresql"):
     if settings.database_ssl:
         # asyncpg 方言不翻译 URL 的 sslmode; SSL 经由此开关下发 (Neon 等托管 PG)
         _engine_kwargs["connect_args"]["ssl"] = True
+    # 2026-11-25: 连接/语句超时。此前 DB 不可达时 (防火墙静默丢包) 请求会
+    # 挂到驱动默认值 —— 生产实测查库接口 60 秒后 500, 不查库的接口正常,
+    # 客户端只见"偶发慢"。10s 建连 + 30s 单语句足够覆盖最慢的聚合查询。
+    _engine_kwargs["connect_args"]["timeout"] = 10
+    _engine_kwargs["connect_args"]["command_timeout"] = 30
 
 engine = create_async_engine(settings.database_url, **_engine_kwargs)
 

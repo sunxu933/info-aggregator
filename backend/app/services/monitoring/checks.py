@@ -445,7 +445,7 @@ async def check_scoring_llm() -> dict[str, Any]:
         client = create_llm_client(settings.scoring_provider)
     except ValueError as e:
         return warn(f"评分 LLM ({settings.scoring_provider}) 未配置: {e}")
-    return await _probe_http(
+    result = await _probe_http(
         f"评分LLM({client.provider_name}/{client.model})",
         "POST",
         client.API_URL,
@@ -456,6 +456,17 @@ async def check_scoring_llm() -> dict[str, Any]:
             "max_tokens": 1,
         },
     )
+    # 备用已武装时, 主选的账户级故障不再等于业务中断 —— _post_chat 出口
+    # 会自动切备用重发 (GLM 限流时 MiniMax 兜底, 2026-11-25 生产实测:
+    # 探针 429 告警与业务健康并存)。down 降一级为 degraded 并注明。
+    fallback_armed = bool((settings.llm_fallback_provider or "").strip())
+    if fallback_armed and result.get("status") == "down":
+        extras = {k: v for k, v in result.items() if k not in ("status", "alarm", "message")}
+        result = warn(
+            f"{result['message']} —— 备用 {settings.llm_fallback_provider} 已自动接管, 业务不受影响",
+            **extras,
+        )
+    return result
 
 
 # 兼容别名: 旧调用方/日志里的名字
