@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { Text, View } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
-import { getAuthMethod, redirectToLogin, logout } from '../../services/auth'
-import { getStoredUser } from '../../services/storage'
+import { getAuthMethod, redirectToLogin, logout, bindWechat } from '../../services/auth'
+import { errorMessage } from '../../services/request'
+import { getStoredUser, saveUser } from '../../services/storage'
 import { countFavorites } from '../../services/favorites'
 import packageJson from '../../../package.json'
 import './index.css'
@@ -12,6 +13,7 @@ export default function ProfilePage() {
   const [role, setRole] = useState<string | null>(null)
   const [authMethod, setAuthMethod] = useState<string | null>(null)
   const [favoriteCount, setFavoriteCount] = useState(0)
+  const [binding, setBinding] = useState(false)
 
   useDidShow(() => {
     setFavoriteCount(countFavorites())
@@ -40,6 +42,24 @@ export default function ProfilePage() {
   async function copyAccountId() {
     if (!username) return
     await Taro.setClipboardData({ data: username })
+  }
+
+  /** 平台账号登录后绑定微信: 之后这台手机可以微信快捷登录, 仍看到当前账号的内容 */
+  async function handleBindWechat() {
+    if (binding) return
+    setBinding(true)
+    try {
+      const user = await bindWechat()
+      saveUser(user)
+      setUsername(user.username)
+      setRole(user.role)
+      setAuthMethod(getAuthMethod())
+      Taro.showToast({ title: '已绑定微信', icon: 'success', duration: 2000 })
+    } catch (cause) {
+      Taro.showToast({ title: errorMessage(cause), icon: 'none', duration: 2500 })
+    } finally {
+      setBinding(false)
+    }
   }
 
   const avatar = username?.trim().slice(0, 1).toUpperCase() || '阅'
@@ -85,6 +105,16 @@ export default function ProfilePage() {
             </View>
             <Text className='profile-cell-arrow'>›</Text>
           </View>
+          {authMethod === 'password' && (
+            <View className='profile-cell' hoverClass='profile-cell-hover' onClick={() => void handleBindWechat()}>
+              <View className='profile-cell-icon profile-icon-account'>微</View>
+              <View className='profile-cell-copy'>
+                <Text className='profile-cell-label'>{binding ? '正在绑定…' : '绑定微信'}</Text>
+                <Text className='profile-cell-description'>绑定后可用微信快捷登录，并保留当前账号的领域与内容</Text>
+              </View>
+              <Text className='profile-cell-arrow'>›</Text>
+            </View>
+          )}
           <View className='profile-cell profile-cell-disabled'>
             <View className='profile-cell-icon profile-icon-push'>讯</View>
             <View className='profile-cell-copy'>

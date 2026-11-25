@@ -3,6 +3,7 @@ Authentication router: register, login, me.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -161,11 +162,30 @@ async def get_me(current_user: User = Depends(get_current_user)) -> User:
     """Return the profile of the currently authenticated user."""
     return current_user
 
+class WechatLoginPayload(BaseModel):
+    code: str = Field(..., min_length=1, max_length=128)
+
+
+class WechatBindPayload(BaseModel):
+    """绑定请求里的 code 可以省略: 走云托管 callContainer 通道时网关已注入 openid。"""
+
+    code: str | None = Field(None, min_length=1, max_length=128)
+
+
+def _auth_response(user: User) -> dict:
+    access_token = create_access_token(subject=str(user.id))
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {"id": str(user.id), "username": user.username, "role": user.role},
+    }
+
+
 @router.post("/wechat")
 @limiter.limit("20/minute")
 async def wechat_login(
     request: Request,
-    payload: dict,
+    payload: WechatLoginPayload,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """
@@ -174,8 +194,26 @@ async def wechat_login(
     code -> openid -> 查/建用户 -> 签发平台 JWT。实现复用
     app/api/routers/mp.py 的 wx_login（同一套 openid 建号/查重逻辑）。
     """
-    from app.api.routers.mp import WxLoginPayload, wx_login_alias
+    from app.api.routers.mp import wx_login_alias
 
-    # dict -> 模型: wx_login_alias 内部访问 payload.code 属性
-    result: dict = await wx_login_alias(request, WxLoginPayload(**payload), db)
+    result: dict = await wx_login_alias(request, payload, db)
     return result
+
+
+@router.post("/wechat/bind")
+@limiter.limit("10/minute")
+async def wechat_bind(
+    request: Request,
+    payload: WechatBindPayload,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """把微信身份绑到当前已登录的账号（先密码登录，再绑定）。
+
+    绑定后这台手机上的静默微信登录会落回当前账号，手机端与 PC 端看到
+    同一批领域/信源/文章。同一个微信只能绑一个账号。
+    """
+    from app.api.routers.mp import bind_gateway_identity
+
+    user = await bind_gateway_identity(request, payload.code, db, current_user)
+    return _auth_response(user)

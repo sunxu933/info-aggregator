@@ -40,11 +40,16 @@ export async function loginWithWechat(): Promise<User> {
   return persist(response, 'wechat')
 }
 
+/**
+ * 把微信身份绑到当前已登录的账号（需先用密码登录）。
+ * 绑定后这台手机上的静默微信登录会落回同一账号。服务端不再允许
+ * 未认证的请求把 openid 挂到任何既有账号上。
+ */
 export async function bindWechat(): Promise<User> {
   const login = await Taro.login()
   if (!login.code) throw new Error('未获取到微信登录凭证，请重试')
   const response = await request<AuthResponse>({
-    path: '/auth/wechat',
+    path: '/auth/wechat/bind',
     method: 'POST',
     data: { code: login.code },
     retryOnUnauthorized: false

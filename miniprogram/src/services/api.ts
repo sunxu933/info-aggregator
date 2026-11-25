@@ -67,8 +67,8 @@ export const api = {
       }
     }),
     detail: (articleId: number) => request<Article>({ path: `/content/items/${articleId}` }),
-    /** 按需正文翻译: LLM 译全文, 服务端缓存 content_zh */
-    translateContent: (articleId: number) => request<{ content_zh: string; cached: boolean }>({
+    /** 按需正文翻译: 非中文正文 LLM 译全文, 服务端缓存; 中文返回 skipped="zh" */
+    translateContent: (articleId: number) => request<{ content_zh: string | null; cached: boolean; skipped?: string }>({
       path: `/mp/article/${articleId}/translate`,
       method: 'POST'
     }),

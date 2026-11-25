@@ -8,9 +8,10 @@
 """
 
 import logging
+import re
 import secrets
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -18,6 +19,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import ColumnElement, and_, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.routers._display import (
+    display_excerpt,
+    display_title,
+    policy_fields,
+    translation_fields,
+)
 from app.core.auth import get_current_user
 from app.core.authz import require_article_access, user_source_ids
 from app.core.config import settings
@@ -26,7 +33,9 @@ from app.core.security import create_access_token
 from app.db.session import get_db
 from app.models.article import Article
 from app.models.domain import Domain
+from app.models.source import Source
 from app.models.user import User
+from app.utils.textutils import looks_chinese
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +43,10 @@ router = APIRouter(prefix="/mp", tags=["mini-program"])
 
 WX_LOGIN_URL = "https://api.weixin.qq.com/sns/jscode2session"
 CODE2SESSION_TIMEOUT = 10.0
+
+# 模型账户层面的故障: 余额耗尽 (402)、密钥失效 (401/403)。它们不是某篇文章
+# 的问题, 提示语要让用户知道该去充值或换密钥, 而不是"稍后重试"。
+_LLM_ACCOUNT_ERROR_STATUSES = frozenset({401, 402, 403})
 
 # 微信云托管 callContainer 通道: 网关为可信来源，自动剥离外部传入的 X-WX-* 头
 # 后注入真实值。实测注入头名为 x-wx-openid (无 -s- 段); 保留 x-wx-s-openid
@@ -50,24 +63,65 @@ def openid_from_cloud_headers(request: Request) -> str:
     return ""
 
 
-async def _owner_account(db: AsyncSession) -> User | None:
-    """取"平台所有者"账号 —— 小程序首次登录要绑定的目标。
+async def _wx_signup_allowed() -> bool:
+    """今天还能不能再自动新建微信登录账号。
 
-    所有者账号必须还没绑定过 openid（已绑定的说明这台手机已经用过了，
-    不该被后来的陌生 openid 顶掉）。MP_OWNER_USERNAME 为空时不做绑定。
+    未知 openid 一律新建独立账号 —— 不会再挂到任何既有账号上。公网访问
+    没关的时候 openid 头可以伪造, 所以给"凭空建号"设一个日上限; Redis
+    不可用时放行 (宁可多建几个空账号, 也不把真实用户的登录挡在门外)。
     """
-    username = (settings.mp_owner_username or "").strip()
-    if not username:
-        return None
-    owner = (
-        await db.execute(select(User).where(User.username == username))
+    cap = settings.mp_wx_signup_daily_cap
+    if cap <= 0:
+        return True
+    try:
+        from app.db.redis import get_redis
+
+        redis = await get_redis()
+        key = f"mp:wx_signup:{datetime.now(UTC).strftime('%Y-%m-%d')}"
+        count = await redis.incr(key)
+        if count == 1:
+            await redis.expire(key, 48 * 3600)
+    except Exception as exc:  # noqa: BLE001 - 限流是护栏, 不是登录的前置条件
+        logger.warning("wx signup cap check failed (fail-open): %s", exc)
+        return True
+    return count <= cap
+
+
+async def bind_gateway_identity(
+    request: Request,
+    code: str | None,
+    db: AsyncSession,
+    current_user: User,
+) -> User:
+    """把微信身份绑到**当前已登录**的账号上。
+
+    这是 openid 与既有账号关联的唯一途径: 用户先用密码登录, 再主动绑定,
+    之后这台手机上的静默微信登录才会落回同一个账号。绝不根据一个未经
+    认证的请求去占用别的账号 —— 那等于谁先带个头过来谁就是管理员。
+    """
+    openid = openid_from_cloud_headers(request)
+    if not openid:
+        if not code:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="缺少微信登录凭证",
+            )
+        openid = cast(str, (await _code2session(code))["openid"])
+
+    existing = (
+        await db.execute(select(User).where(User.openid == openid))
     ).scalar_one_or_none()
-    if owner is None:
-        logger.warning("mp login: 所有者账号 %s 不存在, 改为新建独立账号", username)
-        return None
-    if owner.openid:
-        return None
-    return owner
+    if existing is not None and existing.id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该微信已绑定其他账号",
+        )
+
+    current_user.openid = openid
+    await db.commit()
+    await db.refresh(current_user)
+    logger.info("wechat openid bound to account %s by its logged-in user", current_user.username)
+    return current_user
 
 
 class WxLoginPayload(BaseModel):
@@ -137,10 +191,9 @@ async def wx_login_alias(
 
     首次登录自动创建用户（username=wx_<openid前12位>_<随机>，role=user），
     与 Web 注册用户共享同一套权限与数据隔离。openid 唯一索引防并发重复建号，
-    IntegrityError 时回读既有用户。
+    IntegrityError 时回读既有用户。要把微信身份关联到已有账号（例如让手机端
+    与 PC 端看到同一批内容），必须由该账号登录后显式调用绑定接口。
     """
-    from typing import cast
-
     # 云托管 callContainer 通道: 网关注入的可信 openid 直用, 免外网 code2session
     # (容器出口调 api.weixin.qq.com 可能被限; 官方推荐姿势即直读注入头)
     header_openid = openid_from_cloud_headers(request)
@@ -168,35 +221,15 @@ async def wx_login_alias(
         await db.execute(select(User).where(User.openid == openid))
     ).scalar_one_or_none()
     if user is None:
-        # 首次微信登录: 绑定到平台所有者账号。
-        #
-        # 本平台是单人多终端的自用系统 —— 手机端与 PC 端应看到同一批领域/信源/
-        # 文章。若给微信另建一个空账号, 它拥有 0 个信源, 信息流/领域列表会是空的
-        # (内容按 Source.user_id 归属隔离)。所以这里把 openid 挂到所有者账号上,
-        # 手机登录后与 PC 端 admin 看到完全一致的数据。
-        #
-        # 所有者账号由 MP_OWNER_USERNAME 指定 (默认 admin); 只有在它尚未绑定
-        # 任何 openid 时才绑定, 避免覆盖已绑定的账号。
-        owner = await _owner_account(db)
-        if owner is not None:
-            owner.openid = openid
-            try:
-                await db.commit()
-            except Exception:
-                await db.rollback()
-            else:
-                await db.refresh(owner)
-                logger.info("mp login: 微信 openid 已绑定到账号 %s", owner.username)
-                access_token = create_access_token(subject=str(owner.id))
-                return {
-                    "access_token": access_token,
-                    "token_type": "bearer",
-                    "user": {
-                        "id": str(owner.id),
-                        "username": owner.username,
-                        "role": owner.role,
-                    },
-                }
+        # 未知 openid 一律新建独立账号。以前这里会把第一个到来的未知 openid
+        # 挂到"平台所有者"账号上并直接签发它的令牌 —— 而公网访问没关时
+        # openid 头谁都能带, 等于管理员账号先到先得。账号关联现在只能由
+        # 已登录用户本人通过 bind_gateway_identity 显式完成。
+        if not await _wx_signup_allowed():
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="今日新建账号数量已达上限, 请稍后再试",
+            )
 
         user = User(
             username=f"wx_{openid[:12]}_{secrets.token_hex(4)}",
@@ -229,6 +262,10 @@ async def wx_login_alias(
     }
 
 
+_TAG_RE = re.compile(r"<[^>]+>")
+_MULTILINE_RE = re.compile(r"\n{2,}")
+
+
 @router.post("/article/{article_id}/translate")
 @limiter.limit("10/minute")
 async def translate_article_content(
@@ -237,38 +274,48 @@ async def translate_article_content(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """按需正文翻译: 英文正文 → 中文 (LLM), 结果缓存 content_zh。
+    """按需正文翻译: 非中文正文 → 中文 (LLM), 结果缓存 content_zh。
 
-    首次调用付费翻译, 再次打开直接命中缓存零成本。仅对非中文正文提供。
+    首次调用付费翻译, 再次打开直接命中缓存零成本。中文正文直接返回
+    ``skipped="zh"``: 翻译它既花钱, 又会把原文换成模型改写过的版本。
+    上游 LLM 的任何故障 (余额不足、密钥失效、网络) 都以 503 返回, 不再
+    以 500 的形式抛给客户端。
     """
     article = await require_article_access(article_id, db, current_user)
     if article.content_zh:
         return {"content_zh": article.content_zh, "cached": True}
 
-    content = article.content or ""
     # 正文是 HTML: 剥标签成纯文本再送译
-    import re as _re
-
-    plain = _re.sub(r"<[^>]+>", "\n", content)
-    plain = _re.sub(r"\n{2,}", "\n", plain).strip()
+    plain = _MULTILINE_RE.sub("\n", _TAG_RE.sub("\n", article.content or "")).strip()
     if not plain:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="该文章没有可翻译的正文",
         )
+    if article.language == "zh" or looks_chinese(plain):
+        return {"content_zh": None, "cached": False, "skipped": "zh"}
 
     from app.services.translation.translator import translate_content
 
     try:
         translated = await translate_content(plain)
-    except ValueError as exc:
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if code in _LLM_ACCOUNT_ERROR_STATUSES:
+            detail = f"翻译服务不可用: 模型账户余额不足或密钥失效 (HTTP {code})"
+        else:
+            detail = f"翻译服务异常 (HTTP {code})"
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
+    except httpx.HTTPError as exc:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="翻译服务暂不可用, 请稍后重试",
         ) from exc
-    except RuntimeError as exc:
+    except (ValueError, RuntimeError) as exc:
+        # 走到这里不会再是"正文为空"(上面已判), 只可能是未配置密钥等配置问题
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"翻译服务暂不可用: {exc}",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"翻译服务未正确配置: {exc}",
         ) from exc
 
     article.content_zh = translated
@@ -317,7 +364,9 @@ async def mp_feed(
         select(
             Article.id,
             Article.title,
+            Article.title_zh,
             Article.excerpt,
+            Article.excerpt_zh,
             Article.published_at,
             Article.fetched_at,
             Article.final_rank_score,
@@ -334,8 +383,11 @@ async def mp_feed(
 
     items = [{
         "id": r.id,
-        "title": r.title,
-        "excerpt": (r.excerpt or "")[:200],
+        # 与 PC 同一展示口径: 有中文译文显示译文, 原文放 title_original
+        "title": r.title_zh or r.title,
+        "title_original": r.title if r.title_zh else None,
+        "translated": bool(r.title_zh),
+        "excerpt": (r.excerpt_zh or r.excerpt or "")[:200],
         "published_at": r.published_at.isoformat() if r.published_at else None,
         "fetched_at": r.fetched_at.isoformat() if r.fetched_at else None,
         "score": r.final_rank_score,
@@ -365,7 +417,7 @@ async def mp_top20(
         base.append(Article.domain_id == domain_id)
     rows = (await db.execute(
         select(
-            Article.id, Article.title, Article.published_at,
+            Article.id, Article.title, Article.title_zh, Article.published_at,
             Article.fetched_at, Article.final_rank_score, Article.domain_id,
             Domain.name.label("domain_name"),
         )
@@ -376,7 +428,9 @@ async def mp_top20(
     )).fetchall()
     items = [{
         "id": r.id,
-        "title": r.title,
+        "title": r.title_zh or r.title,
+        "title_original": r.title if r.title_zh else None,
+        "translated": bool(r.title_zh),
         "published_at": r.published_at.isoformat() if r.published_at else None,
         "score": r.final_rank_score,
         "domain_id": r.domain_id,
@@ -392,30 +446,54 @@ async def mp_article(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """文章详情（含正文与评分维度）。"""
+    """文章详情（含正文、展示字段与评分维度）。
+
+    展示口径与 PC /content/items 对齐: 标题/摘要有中文译文就用译文,
+    原文放 ``title_original``; 政策字段、来源/领域名、语言一并返回 ——
+    小程序详情页按这些字段渲染, 以前不返回它们, 对应的 UI 永远不出现。
+    """
     row = (await db.execute(
-        select(Article).where(
+        select(
+            Article,
+            Source.name.label("source_name"),
+            Domain.name.label("domain_name"),
+        )
+        .join(Source, Source.id == Article.source_id)
+        .join(Domain, Domain.id == Article.domain_id)
+        .where(
             Article.id == article_id,
             Article.source_id.in_(user_source_ids(current_user.id)),
             Article.is_deleted.is_not(True),
         )
-    )).scalar_one_or_none()
+    )).first()
     if row is None:
         raise HTTPException(status_code=404, detail="文章不存在")
+    article = cast(Article, row.Article)
+    effective = article.doc_effective_date
     return {
-        "id": row.id,
-        "title": row.title,
-        "title_zh": row.title_zh,
-        "content": (row.content or "")[:20000],
-        "content_zh": row.content_zh,
-        "excerpt": row.excerpt,
-        "url": row.url,
-        "published_at": row.published_at.isoformat() if row.published_at else None,
-        "fetched_at": row.fetched_at.isoformat() if row.fetched_at else None,
-        "score": row.final_rank_score,
-        "p1_timeliness_score": row.p1_timeliness_score,
-        "p1_relevance_score": row.p1_relevance_score,
-        "p1_importance_score": row.p1_importance_score,
-        "p2_depth_score": row.p2_depth_score,
-        "domain_id": row.domain_id,
+        "id": article.id,
+        "title": display_title(article),
+        "title_zh": article.title_zh,
+        **translation_fields(article),
+        "excerpt": display_excerpt(article),
+        "content": (article.content or "")[:20000],
+        "content_zh": article.content_zh,
+        "url": article.url,
+        "published_at": article.published_at.isoformat() if article.published_at else None,
+        "fetched_at": article.fetched_at.isoformat() if article.fetched_at else None,
+        "score": article.final_rank_score,
+        "p1_timeliness_score": article.p1_timeliness_score,
+        "p1_relevance_score": article.p1_relevance_score,
+        "p1_importance_score": article.p1_importance_score,
+        "p2_depth_score": article.p2_depth_score,
+        "p2_uniqueness_score": article.p2_uniqueness_score,
+        "domain_id": article.domain_id,
+        "domain_name": row.domain_name,
+        "source_name": row.source_name,
+        "author": article.author,
+        "language": article.language,
+        "word_count": article.word_count,
+        "is_top20": article.is_top20,
+        **policy_fields(article),
+        "doc_effective_date": effective.isoformat() if effective else None,
     }
