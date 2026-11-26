@@ -17,6 +17,7 @@
 译文**另存**到 ``articles.title_zh`` / ``articles.excerpt_zh``，不覆盖
 原文 —— 原文要留着追溯，也要能换模型重译。
 """
+import asyncio
 import json
 import logging
 import re
@@ -156,8 +157,11 @@ CONTENT_TRANSLATION_PROMPT = """你是专业新闻翻译。把下面的英文新
 async def translate_content(content_text: str) -> str:
     """把英文正文纯文本翻译为中文, 返回译文 (按需调用, 非批量管线)。
 
-    超过单块上限 (6000 字符) 分块逐段翻译后拼接 —— 单次调用超 max_tokens
-    会反复失败 (2026-11-17 批量事故), 分段后无截断。
+    分块 (2026-11-17): 单次调用超 max_tokens 会反复失败, 分段后无截断。
+    并行 + 缩小块 (2026-11-26): 小程序详情页的调用要穿过云托管网关,
+    网关 ~60s 掐断连接 —— 备用提供商 (MiniMax 思考型) 一块 6000 字符要
+    ~90s, 两块串行必然 504。块降到 3000 并 asyncio.gather 并行后,
+    总耗时 ≈ 最慢一块 (~45s), 能在网关超时内返回; 译文顺序按原块序拼接。
 
     Raises:
         ValueError: 正文为空
@@ -167,7 +171,7 @@ async def translate_content(content_text: str) -> str:
         raise ValueError("正文为空, 无需翻译")
 
     llm = create_llm_client(settings.scoring_provider)
-    CHUNK = 6000
+    CHUNK = 3000
 
     if len(text) <= CHUNK:
         raw = await llm.chat(
@@ -180,19 +184,18 @@ async def translate_content(content_text: str) -> str:
             raise ValueError("LLM 返回空译文")
         return translated
 
-    # 分块: 每块独立翻译后拼接
-    parts = []
-    for i in range(0, len(text), CHUNK):
-        chunk = text[i:i + CHUNK]
+    # 分块: 各块独立并行翻译, 按原顺序拼接
+    async def _one(chunk: str) -> str:
         raw = await llm.chat(
             CONTENT_TRANSLATION_PROMPT.format(content=chunk),
             max_tokens=8000,
             temperature=0,
         )
-        part = raw.strip()
-        if part:
-            parts.append(part)
-    translated = "\n\n".join(parts)
+        return raw.strip()
+
+    chunks = [text[i:i + CHUNK] for i in range(0, len(text), CHUNK)]
+    parts = await asyncio.gather(*(_one(chunk) for chunk in chunks))
+    translated = "\n\n".join(part for part in parts if part)
     if not translated.strip():
         raise ValueError("LLM 返回空译文")
     return translated
