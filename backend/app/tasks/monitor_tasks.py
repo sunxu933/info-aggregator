@@ -350,11 +350,43 @@ def run_monitoring() -> dict[str, Any]:
     infrastructure, data freshness, external dependencies and business
     metrics, persists a snapshot and reconciles alerts. Scheduled every 5
     minutes by Celery beat.
+
+    任务自身崩溃时也要**留尸**: 把异常写成一条 down 快照。否则监控一挂,
+    最新快照就永久停在出事前那一刻 (2026-11-26 生产实测: 快照停在 00:50
+    UTC, 24 小时无人发现 —— 因为错误只进了容器 stdout)。
     """
     try:
         return asyncio.run(_run_orchestrator_async())
     except Exception as e:
         logger.error(f"run_monitoring failed: {e}", exc_info=True)
+        try:
+            import traceback as _tb
+
+            async def _persist_failure() -> None:
+                from app.db.base import get_db_context
+                from app.services.monitoring.store import save_snapshot
+
+                tb_head = "".join(
+                    _tb.format_exception(type(e), e, e.__traceback__)[-4:]
+                )[:1500]
+                async with get_db_context() as db:
+                    await save_snapshot(
+                        db,
+                        "down",
+                        1,
+                        {
+                            "error": {
+                                "status": "down",
+                                "alarm": True,
+                                "message": f"run_monitoring 崩溃: {type(e).__name__}: {e}",
+                                "traceback_tail": tb_head,
+                            },
+                        },
+                    )
+
+            asyncio.run(_persist_failure())
+        except Exception as persist_err:  # noqa: BLE001
+            logger.error(f"run_monitoring failure-persist also failed: {persist_err}")
         return {"success": False, "error": str(e)}
 
 
