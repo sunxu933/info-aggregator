@@ -124,14 +124,22 @@ def create_llm_client(
 
     # 创建客户端实例
     def _build(p: LLMProvider, m: str | None) -> LLMClient:
+        # 密钥按提供商解析: 只有 p 就是主选、且调用方显式给了 key 时才沿用;
+        # 备用提供商**必须**用它自己的 key。此前这里无条件复用闭包里的
+        # `api_key`(主选的 key) —— glm→minimax 切换时把智谱 key 发给了
+        # MiniMax, 鉴权秒失败, 备用链路形同虚设 (2026-11-26 正文翻译
+        # 撞上 GLM 内容风控时才暴露: 主选挂 + 备用也挂 → 503)。
+        key = api_key if (api_key is not None and p == provider) else _provider_api_key(p)
+        if not key:
+            raise ValueError(f"API key not found for {p.value}")
         if p == LLMProvider.DEEPSEEK:
-            return DeepSeekClient(api_key=api_key, model=m, **kwargs)
+            return DeepSeekClient(api_key=key, model=m, **kwargs)
         elif p == LLMProvider.KIMI:
-            return KimiClient(api_key=api_key, model=m, **kwargs)
+            return KimiClient(api_key=key, model=m, **kwargs)
         elif p == LLMProvider.GLM:
-            return GLMClient(api_key=api_key, model=m, **kwargs)
+            return GLMClient(api_key=key, model=m, **kwargs)
         elif p == LLMProvider.MINIMAX:
-            return MiniMaxClient(api_key=api_key, model=m, **kwargs)
+            return MiniMaxClient(api_key=key, model=m, **kwargs)
         else:  # pragma: no cover - LLMProvider enum 只有以上取值
             raise ValueError(f"Unsupported provider: {p}")
 

@@ -18,6 +18,7 @@ drifted apart.
 """
 
 import asyncio
+import json
 import logging
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, cast
@@ -142,7 +143,19 @@ class LLMClient(ABC):
         try:
             content = payload["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise ValueError(f"{self.provider_name} returned an unexpected envelope") from exc
+            # 2xx 却没有 choices: 多半是提供商把业务错误包在 200 里。
+            # 智谱的内容风控就是这样 —— HTTP 200 + {"contentFilter":...,
+            # "error":{"code":"1301",...}}。把真实原因带出来, 否则上层只会
+            # 看到 "unexpected envelope", 完全无从排查 (2026-11-26 实测踩过)。
+            detail = payload.get("error") or payload.get("base_resp") or None
+            if detail is None:
+                keys = ("code", "message", "msg", "status_msg")
+                detail = {k: payload[k] for k in keys if k in payload} or None
+            hint = json.dumps(detail, ensure_ascii=False, default=str)[:200] if detail \
+                else f"keys={list(payload.keys())[:8]}"
+            raise ValueError(
+                f"{self.provider_name} returned no choices (2xx): {hint}"
+            ) from exc
 
         if not isinstance(content, str) or not content.strip():
             raise ValueError(f"{self.provider_name} returned empty content")
