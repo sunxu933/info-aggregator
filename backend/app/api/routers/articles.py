@@ -84,7 +84,7 @@ def _article_to_response_dict(article: Article) -> "dict[str, Any]":
             "p2_reference_count", "p2_reference_quality",
             "p2_citation_score", "p2_cross_link_score",
             "p2_depth_score", "p2_uniqueness_score", "p2_relevance_score",
-            "p2_raw_score", "p2_raw_confidence", "score_date",
+            "p2_raw_score", "p2_raw_confidence", "p2_reasoning", "score_date",
             "final_rank_score", "final_rank_confidence", "final_rank_percentile",
             "is_top20", "daily_rank", "hidden_by_feedback",
             "human_relevance_score", "human_quality_score",

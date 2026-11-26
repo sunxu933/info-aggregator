@@ -236,6 +236,9 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
     p2_relevance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     p2_raw_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     p2_raw_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # LLM 精排返回的"推荐理由" (≤100 字, 2026-11-25 前被解析后丢弃)。
+    # 随接口下发, 卡片上展示 —— 用户终于能知道为什么这篇在榜上。
+    p2_reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Final Ranking
     final_rank_score: Mapped[float | None] = mapped_column(Float, nullable=True)

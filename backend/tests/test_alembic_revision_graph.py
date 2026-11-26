@@ -102,7 +102,10 @@ class TestRevisionGraph:
         cfg = Config(str(BACKEND_DIR / "alembic.ini"))
         cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
         head = ScriptDirectory.from_config(cfg).get_heads()[0]
-        assert head == "a7b8c9d0e1f2", (
-            f"链尾变成了 {head}, 生产库 alembic_version 里记的仍是 a7b8c9d0e1f2; "
+        # 2026-11-26: 链尾推进到 c4d5e6f7a8b9 (articles.p2_reasoning)。
+        # migrate_once 修复后, 生产容器的启动迁移开始真正执行,
+        # 部署 info-api-050 时生产库 alembic_version 已同步到该值。
+        assert head == "c4d5e6f7a8b9", (
+            f"链尾变成了 {head}, 生产库 alembic_version 记的仍是 c4d5e6f7a8b9; "
             "改 id 前必须同时 stamp 两个库"
         )

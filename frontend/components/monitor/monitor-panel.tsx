@@ -165,6 +165,7 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
               {/* 评分 LLM 的提供商随 settings.scoring_provider 切换 (GLM/DeepSeek/Kimi) */}
               <ServiceCard name="评分 LLM" icon={Zap} result={ext.scoring_llm ?? ext.deepseek} />
               <ServiceCard name="MiniMax (嵌入)" icon={Zap} result={ext.minimax} />
+              <ServiceCard name="微信 API" icon={Zap} result={ext.wechat_api} />
             </div>
           </div>
         </>

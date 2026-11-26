@@ -54,6 +54,8 @@ export interface Article {
   p2_cross_link_score?: number | null
   p2_depth_score?: number | null
   p2_uniqueness_score?: number | null
+  /** LLM 精排的推荐理由 (可解释文本) */
+  p2_reasoning?: string | null
   depth_score?: number | null
   uniqueness_score?: number | null
   is_top20?: boolean

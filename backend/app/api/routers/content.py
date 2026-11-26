@@ -156,6 +156,8 @@ async def list_items(
                 "p2_citation_score": article.p2_citation_score,
                 "p2_cross_link_score": article.p2_cross_link_score,
                 "p2_raw_score": article.p2_raw_score,
+                # LLM 推荐理由 (精排的可解释文本, 卡片展示用)
+                "p2_reasoning": article.p2_reasoning,
             }
             for article in articles
         ],
@@ -228,6 +230,8 @@ async def get_item(
         "p2_citation_score": article.p2_citation_score,
         "p2_cross_link_score": article.p2_cross_link_score,
         "p2_raw_score": article.p2_raw_score,
+        # LLM 推荐理由 (精排的可解释文本, 详情/卡片展示用)
+        "p2_reasoning": article.p2_reasoning,
         # Final ranking
         "final_rank_score": article.final_rank_score,
         "final_rank_confidence": article.final_rank_confidence,

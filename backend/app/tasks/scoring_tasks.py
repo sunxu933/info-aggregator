@@ -1169,6 +1169,10 @@ async def _score_stage2_async(
                     "p1_importance_score": article.p1_importance_score,
                 })
                 article.p2_raw_confidence = 0.7  # LLM评分置信度
+                # 推荐理由落库: LLM 返回的唯一可解释文本, 此前被解析后丢弃
+                # —— 卡片展示它, 裸分数退居次要 (2026-11-25 评审)
+                reasoning = (score_result.get("reasoning") or "").strip()
+                article.p2_reasoning = reasoning[:300] or None
                 article.transition_to("stage2_completed")
 
                 scored_count += 1

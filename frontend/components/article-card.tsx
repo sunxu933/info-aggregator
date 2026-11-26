@@ -33,6 +33,8 @@ interface ArticleCardProps {
     final_rank_score?: number
     depth_score?: number
     uniqueness_score?: number
+    /** LLM 精排的推荐理由 (可解释文本, 替代裸分数给用户讲"为什么推荐") */
+    reasoning?: string | null
     is_top20?: boolean
     daily_rank?: number
     content_summary?: string
@@ -196,6 +198,14 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
               )}
             </div>
 
+            {article.reasoning && (
+              <div
+                className="mt-2 w-full rounded-md bg-muted/60 px-2 py-1.5 text-xs text-muted-foreground"
+                title="LLM 精排推荐理由"
+              >
+                💡 {article.reasoning}
+              </div>
+            )}
             {article.depth_score !== undefined && article.depth_score !== null && (
               <div className="flex gap-2 mt-2">
                 <Badge variant="outline" className="text-xs">

@@ -146,3 +146,17 @@
   font-size: 23rpx;
   font-weight: 600;
 }
+
+/* LLM 精排推荐理由 (可解释文本) */
+.article-reason {
+  margin-top: 8rpx;
+  padding: 8rpx 12rpx;
+  background: #F6F8FC;
+  border-radius: 8rpx;
+}
+
+.article-reason-text {
+  font-size: 24rpx;
+  color: #64748B;
+  line-height: 1.5;
+}

@@ -483,3 +483,21 @@ async def check_minimax() -> dict[str, Any]:
         headers={"Authorization": f"Bearer {api_key}"},
         json_body={"model": "embo-01", "texts": ["hi"], "type": "db"},
     )
+
+
+async def check_wechat_api() -> dict[str, Any]:
+    """观测容器到微信 API 的可达性 (仅 warn 级, 不参与 overall 评分)。
+
+    2026-11-24 遗留: 容器到 api.weixin.qq.com 的请求在连接层失败, 小程序
+    code2session 路径 502 (登录主路径靠云托管网关注入头, 不受影响; 新增的
+    /auth/wechat/bind 在网关通道下同样走注入头)。此前这个故障完全不可观测
+    —— 探针只覆盖 DeepSeek/MiniMax。探测点用 sns/oauth2 的空参数请求:
+    预期 HTTP 200 + errcode JSON (参数错没关系, 我们只测连通)。
+    """
+    return await _probe_http(
+        "微信API",
+        "GET",
+        "https://api.weixin.qq.com/sns/oauth2/access_token?appid=x&secret=x&code=x&grant_type=authorization_code",
+        headers=None,
+        json_body=None,
+    )

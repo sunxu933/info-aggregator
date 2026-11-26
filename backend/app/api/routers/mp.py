@@ -539,6 +539,7 @@ async def mp_article(
         "p1_importance_score": article.p1_importance_score,
         "p2_depth_score": article.p2_depth_score,
         "p2_uniqueness_score": article.p2_uniqueness_score,
+        "p2_reasoning": article.p2_reasoning,
         "domain_id": article.domain_id,
         "domain_name": row.domain_name,
         "source_name": row.source_name,

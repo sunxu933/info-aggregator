@@ -68,6 +68,11 @@ export default function ArticleCard({ article, showRank = false }: Props) {
             {article.doc_number && <Text className='article-policy-number'>{article.doc_number}</Text>}
           </View>
         )}
+        {article.p2_reasoning && (
+          <View className='article-reason'>
+            <Text className='article-reason-text'>💡 {article.p2_reasoning}</Text>
+          </View>
+        )}
         {summary && <Text className='article-summary'>{summary}</Text>}
         <View className='article-footer'>
           {article.domain_name && <Text className='article-domain'>{article.domain_name}</Text>}

@@ -27,6 +27,53 @@ SOURCE_FAILURE_THRESHOLD = 0.20
 # 真实调用失败率的降级门槛与最小样本数（样本太少不判, 避免一两篇噪声报警）。
 LLM_CALL_FAIL_RATE_THRESHOLD = 0.5
 LLM_CALL_MIN_SAMPLES = 3
+# 7 天窗口精排覆盖率的告警门槛: 刻度统一后 final 只属于精排过的文章,
+# 覆盖率直接决定各域榜单/门槛能否满员。窗口配额 500/天 vs 日均抓取约 190,
+# 稳态应接近 100%; 低于 60% 说明配额/选文/LLM 链路出了问题。
+LLM_COVERAGE_WARN_THRESHOLD = 0.60
+
+
+async def _check_llm_coverage(db: Any) -> dict[str, Any]:
+    """7 天窗口内文章的 LLM 精排覆盖率 (刻度统一后榜单健康的核心指标)。"""
+    from datetime import timedelta
+
+    from sqlalchemy import and_, func, select
+
+    from app.models.article import Article, ProcessingStatus
+
+    cutoff_date = (datetime.now(UTC) - timedelta(days=7)).date()
+    base = and_(
+        Article.score_date >= cutoff_date,
+        Article.is_duplicate == False,  # noqa: E712
+        Article.is_deleted == False,  # noqa: E712
+        Article.p1_raw_score.is_not(None),
+        Article.processing_status.in_([
+            ProcessingStatus.STAGE1_COMPLETED,
+            ProcessingStatus.STAGE2_COMPLETED,
+            ProcessingStatus.COMPLETED,
+            ProcessingStatus.STAGE2_FAILED,
+        ]),
+    )
+    total_r = await db.execute(select(func.count(Article.id)).where(base))
+    total = total_r.scalar() or 0
+    covered_r = await db.execute(
+        select(func.count(Article.id)).where(base, Article.p2_raw_score.is_not(None))
+    )
+    covered = covered_r.scalar() or 0
+    if total == 0:
+        return C.ok(value=1.0, covered=0, total=0, note="7 天窗口内暂无候选文章")
+    ratio = covered / total
+    if ratio < LLM_COVERAGE_WARN_THRESHOLD:
+        return C.warn(
+            f"7 天窗口精排覆盖率 {ratio:.0%} < {LLM_COVERAGE_WARN_THRESHOLD:.0%}"
+            f"（{covered}/{total}）—— 配额/选文/LLM 链路需检查",
+            value=round(ratio, 4), covered=covered, total=total,
+            threshold=LLM_COVERAGE_WARN_THRESHOLD,
+        )
+    return C.ok(
+        value=round(ratio, 4), covered=covered, total=total,
+        threshold=LLM_COVERAGE_WARN_THRESHOLD,
+    )
 
 
 async def _check_llm_call_health() -> dict[str, Any]:
@@ -66,9 +113,11 @@ async def _run_infrastructure() -> dict[str, Any]:
 
 async def _run_external() -> dict[str, Any]:
     """Run external dependency probes concurrently."""
-    scoring, minimax = await asyncio.gather(C.check_scoring_llm(), C.check_minimax())
+    scoring, minimax, wechat = await asyncio.gather(
+        C.check_scoring_llm(), C.check_minimax(), C.check_wechat_api()
+    )
     # key 用中性名: 评分 LLM 的提供商随 settings.scoring_provider 切换
-    return {"scoring_llm": scoring, "minimax": minimax}
+    return {"scoring_llm": scoring, "minimax": minimax, "wechat_api": wechat}
 
 
 async def _run_business_metrics() -> dict[str, Any]:
@@ -149,6 +198,10 @@ async def _run_business_metrics() -> dict[str, Any]:
         # Redis 计数: 账户层错误(401/402/403)直接判 down; 当日失败率高且
         # 有足够样本时降级。
         results["llm_call_health"] = await _check_llm_call_health()
+
+        # 7 天窗口精排覆盖率: 刻度统一后 final 只属于精排过的文章,
+        # 覆盖率直接决定榜单/门槛能否满员 (方案 C 的健康信号)。
+        results["llm_coverage"] = await _check_llm_coverage(db)
 
         # Source failure rate. Use OR (de-duplicated) so a source that both
         # has high consecutive failures AND was never crawled is counted once.

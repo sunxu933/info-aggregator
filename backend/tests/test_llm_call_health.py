@@ -11,6 +11,7 @@ import pytest
 
 from app.services.llm_scoring import health as llm_health
 from app.services.monitoring import checks as C
+from app.models.domain import Domain
 from app.services.monitoring import orchestrator as orch
 
 
@@ -127,3 +128,71 @@ async def test_orchestrator_redis_unavailable_is_healthy(monkeypatch):
     monkeypatch.setattr(llm_health, "llm_call_snapshot", _snap)
     r = await orch._check_llm_call_health()
     assert r["status"] == "healthy"
+
+
+# ---------------------------------------------------------------------------
+# 7 天窗口精排覆盖率 (刻度统一后榜单健康的核心指标)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_coverage_full_is_healthy(db_session):
+    """窗口内全部精排 -> healthy。"""
+    import datetime as dt
+
+    from sqlalchemy import select
+
+    from app.models.article import Article
+    from app.models.source import Source
+
+    domain = Domain(name="覆盖率域-满", description="d", status="active")
+    db_session.add(domain)
+    await db_session.flush()
+    src = Source(domain_id=domain.id, name="s", url="https://x/cov-full", is_active=True)
+    db_session.add(src)
+    await db_session.flush()
+    today = dt.date.today()
+    for i in range(10):
+        db_session.add(Article(
+            source_id=src.id, domain_id=domain.id, title=f"a{i}",
+            url=f"https://x/cov-full/{i}", content="内容",
+            score_date=today, p1_raw_score=0.5,
+            processing_status="stage2_completed", p2_raw_score=0.5,
+            is_duplicate=False, is_deleted=False,
+        ))
+    await db_session.commit()
+
+    r = await orch._check_llm_coverage(db_session)
+    assert r["status"] == "healthy"
+    assert r["value"] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_coverage_below_threshold_warns(db_session):
+    """覆盖率 < 60% -> warn (配额/选文/LLM 链路需检查)。"""
+    import datetime as dt
+
+    from app.models.article import Article
+    from app.models.source import Source
+
+    domain = Domain(name="覆盖率域-低", description="d", status="active")
+    db_session.add(domain)
+    await db_session.flush()
+    src = Source(domain_id=domain.id, name="s", url="https://x/cov-low", is_active=True)
+    db_session.add(src)
+    await db_session.flush()
+    today = dt.date.today()
+    for i in range(10):
+        covered = i < 4
+        db_session.add(Article(
+            source_id=src.id, domain_id=domain.id, title=f"a{i}",
+            url=f"https://x/cov-low/{i}", content="内容",
+            score_date=today, p1_raw_score=0.5,
+            processing_status="stage2_completed" if covered else "stage1_completed",
+            p2_raw_score=0.5 if covered else None,
+            is_duplicate=False, is_deleted=False,
+        ))
+    await db_session.commit()
+
+    r = await orch._check_llm_coverage(db_session)
+    assert r["status"] == "degraded"
+    assert r["value"] == pytest.approx(0.4)
