@@ -9,7 +9,7 @@ Provides administrative endpoints:
 """
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -643,6 +643,55 @@ async def get_tasks_summary(
         },
         "success_rate": round(success_rate, 1),
         "average_duration_seconds": round(avg_duration, 1),
+    }
+
+
+@router.get("/llm-health")
+async def get_llm_health() -> dict[str, Any]:
+    """
+    真实 LLM 调用健康 (Redis 计数, 48h 滚动; 见 llm_scoring.health)。
+
+    与 /health 的探针互相补位: 探针只验证连通性, 这里是**每一次真实调用**
+    的成败统计 —— 2026-11-25 余额耗尽事故里两者同时"健康", 而真实调用已
+    402 了一整天。account_error 非空即说明主/备用最近撞过账户级故障。
+
+    Returns:
+        当日/前一日成败计数、最近账户级错误、最近成功时间。
+    """
+    import logging
+
+    from app.db.redis import get_redis
+
+    logger = logging.getLogger(__name__)
+    try:
+        redis = await get_redis()
+    except Exception as exc:  # noqa: BLE001 - 监控端点不能因 Redis 故障 500
+        return {"available": False, "error": f"{type(exc).__name__}: {exc}"[:120]}
+
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    yesterday = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    async def _count(key: str) -> int:
+        value = await redis.get(key)
+        return int(value or 0)
+
+    try:
+        ok_today = await _count(f"llm:calls_ok:{today}")
+        fail_today = await _count(f"llm:calls_fail:{today}")
+        ok_yesterday = await _count(f"llm:calls_ok:{yesterday}")
+        fail_yesterday = await _count(f"llm:calls_fail:{yesterday}")
+        account_error = await redis.get("llm:account_error")
+        last_success = await redis.get("llm:last_success")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("llm-health: read redis failed: %s", exc)
+        return {"available": False, "error": f"{type(exc).__name__}: {exc}"[:120]}
+
+    return {
+        "available": True,
+        "today": {"ok": ok_today, "fail": fail_today},
+        "yesterday": {"ok": ok_yesterday, "fail": fail_yesterday},
+        "account_error": account_error,
+        "last_success": last_success,
     }
 
 

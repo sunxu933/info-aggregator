@@ -265,6 +265,15 @@ async def wx_login_alias(
 _TAG_RE = re.compile(r"<[^>]+>")
 _MULTILINE_RE = re.compile(r"\n{2,}")
 
+# 内容风控拦截的判别特征: 智谱 1301 / contentFilter (HTTP 400 或 200+错误体),
+# MiniMax 走 base_resp.status_msg。命中后文章标记 translation_blocked,
+# 后续调用直接返回 skipped="moderated", 不再重复打 LLM。
+_MODERATION_RE = re.compile(r"1301|contentfilter|敏感内容|sensitive|moderation", re.I)
+
+
+def _is_moderation_detail(text: str) -> bool:
+    return bool(_MODERATION_RE.search(text or ""))
+
 
 @router.post("/article/{article_id}/translate")
 @limiter.limit("10/minute")
@@ -280,10 +289,22 @@ async def translate_article_content(
     ``skipped="zh"``: 翻译它既花钱, 又会把原文换成模型改写过的版本。
     上游 LLM 的任何故障 (余额不足、密钥失效、网络) 都以 503 返回, 不再
     以 500 的形式抛给客户端。
+    两家提供商都拒绝的内容 (内容风控) 返回 ``skipped="moderated"`` 并把
+    文章标进 extra_metadata.translation_blocked —— 后续调用快速短路,
+    不再重复打 LLM。
     """
     article = await require_article_access(article_id, db, current_user)
     if article.content_zh:
         return {"content_zh": article.content_zh, "cached": True}
+
+    blocked = (article.extra_metadata or {}).get("translation_blocked") or {}
+    if blocked:
+        return {
+            "content_zh": None,
+            "cached": False,
+            "skipped": "moderated",
+            "detail": f"正文曾触发翻译服务内容风控，暂不支持翻译（{str(blocked.get('reason'))[:80]}）",
+        }
 
     # 正文是 HTML: 剥标签成纯文本再送译
     plain = _MULTILINE_RE.sub("\n", _TAG_RE.sub("\n", article.content or "")).strip()
@@ -297,26 +318,57 @@ async def translate_article_content(
 
     from app.services.translation.translator import translate_content
 
+    moderated_reason = ""
     try:
         translated = await translate_content(plain)
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
-        if code in _LLM_ACCOUNT_ERROR_STATUSES:
+        try:
+            body = exc.response.json()
+        except Exception:  # noqa: BLE001 - 响应体解析失败按非风控处理
+            body = {}
+        err = body.get("error") if isinstance(body, dict) else None
+        reason = f"HTTP {code}"
+        if isinstance(err, dict) and (err.get("code") or err.get("message")):
+            reason += f" code={err.get('code')} {err.get('message')}"
+        if _is_moderation_detail(reason):
+            moderated_reason = reason
+        elif code in _LLM_ACCOUNT_ERROR_STATUSES:
             detail = f"翻译服务不可用: 模型账户余额不足或密钥失效 (HTTP {code})"
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
         else:
             detail = f"翻译服务异常 (HTTP {code})"
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="翻译服务暂不可用, 请稍后重试",
         ) from exc
     except (ValueError, RuntimeError) as exc:
-        # 走到这里不会再是"正文为空"(上面已判), 只可能是未配置密钥等配置问题
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"翻译服务未正确配置: {exc}",
-        ) from exc
+        # 内容风控的 200+错误体路径会以 ValueError 冒出 (base.chat 带上
+        # 厂商错误详情), 命中特征则标记后返回; 其余才是配置/解析类故障
+        if _is_moderation_detail(str(exc)):
+            moderated_reason = str(exc)
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"翻译服务调用失败: {exc}",
+            ) from exc
+
+    if moderated_reason:
+        meta = dict(article.extra_metadata or {})
+        meta["translation_blocked"] = {
+            "reason": moderated_reason[:200],
+            "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+        article.extra_metadata = meta
+        await db.commit()
+        return {
+            "content_zh": None,
+            "cached": False,
+            "skipped": "moderated",
+            "detail": "正文触发翻译服务内容风控，暂不支持翻译",
+        }
 
     article.content_zh = translated
     await db.commit()

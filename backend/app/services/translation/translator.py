@@ -184,13 +184,18 @@ async def translate_content(content_text: str) -> str:
             raise ValueError("LLM 返回空译文")
         return translated
 
-    # 分块: 各块独立并行翻译, 按原顺序拼接
+    # 分块: 各块独立并行翻译, 按原顺序拼接。
+    # 并发上限 3: 超长文章 (20k+ → 7 块) 全并发容易撞提供商 RPM 限制,
+    # 反而整篇失败; 3 并发下最慢一块仍远小于网关 60s。
+    semaphore = asyncio.Semaphore(3)
+
     async def _one(chunk: str) -> str:
-        raw = await llm.chat(
-            CONTENT_TRANSLATION_PROMPT.format(content=chunk),
-            max_tokens=8000,
-            temperature=0,
-        )
+        async with semaphore:
+            raw = await llm.chat(
+                CONTENT_TRANSLATION_PROMPT.format(content=chunk),
+                max_tokens=8000,
+                temperature=0,
+            )
         return raw.strip()
 
     chunks = [text[i:i + CHUNK] for i in range(0, len(text), CHUNK)]
