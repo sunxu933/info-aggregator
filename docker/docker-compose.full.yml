@@ -42,8 +42,14 @@ services:
       APP_ENV: development
       EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-jina}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
-      SCORING_PROVIDER: ${SCORING_PROVIDER:-deepseek}
+      SCORING_PROVIDER: ${SCORING_PROVIDER:-glm}
       SCORING_API_KEY: ${SCORING_API_KEY}
+      SCORING_MODEL: ${SCORING_MODEL:-}
+      GLM_API_BASE: ${GLM_API_BASE:-}
+      GLM_API_KEY: ${GLM_API_KEY:-}
+      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+      LLM_FALLBACK_PROVIDER: ${LLM_FALLBACK_PROVIDER:-}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set - JWT signed with a public default key can be forged for any user incl. admin}
     ports:
       - "8000:8000"
@@ -73,8 +79,14 @@ services:
       APP_ENV: development
       EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-jina}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
-      SCORING_PROVIDER: ${SCORING_PROVIDER:-deepseek}
+      SCORING_PROVIDER: ${SCORING_PROVIDER:-glm}
       SCORING_API_KEY: ${SCORING_API_KEY}
+      SCORING_MODEL: ${SCORING_MODEL:-}
+      GLM_API_BASE: ${GLM_API_BASE:-}
+      GLM_API_KEY: ${GLM_API_KEY:-}
+      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+      LLM_FALLBACK_PROVIDER: ${LLM_FALLBACK_PROVIDER:-}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -97,8 +109,14 @@ services:
       APP_ENV: development
       EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-jina}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
-      SCORING_PROVIDER: ${SCORING_PROVIDER:-deepseek}
+      SCORING_PROVIDER: ${SCORING_PROVIDER:-glm}
       SCORING_API_KEY: ${SCORING_API_KEY}
+      SCORING_MODEL: ${SCORING_MODEL:-}
+      GLM_API_BASE: ${GLM_API_BASE:-}
+      GLM_API_KEY: ${GLM_API_KEY:-}
+      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+      LLM_FALLBACK_PROVIDER: ${LLM_FALLBACK_PROVIDER:-}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -120,8 +138,14 @@ services:
       APP_ENV: development
       EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-jina}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
-      SCORING_PROVIDER: ${SCORING_PROVIDER:-deepseek}
+      SCORING_PROVIDER: ${SCORING_PROVIDER:-glm}
       SCORING_API_KEY: ${SCORING_API_KEY}
+      SCORING_MODEL: ${SCORING_MODEL:-}
+      GLM_API_BASE: ${GLM_API_BASE:-}
+      GLM_API_KEY: ${GLM_API_KEY:-}
+      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+      LLM_FALLBACK_PROVIDER: ${LLM_FALLBACK_PROVIDER:-}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
     depends_on:
       redis:
         condition: service_healthy

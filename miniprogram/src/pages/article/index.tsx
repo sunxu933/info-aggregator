@@ -99,7 +99,7 @@ export default function ArticlePage() {
   const needsTranslate = !!(article && !isChineseArticle(article)) && (article.content_zh === undefined || article.content_zh === null) && paragraphs.length > 0
 
   /** 按需正文翻译: 首次调 LLM (服务端缓存), 之后打开秒出。load 后立即调用, 不依赖 article state */
-  async function translateContent() {
+  async function translateContent(manual = false) {
     if (translating) return
     setTranslating(true)
     try {
@@ -112,8 +112,12 @@ export default function ArticlePage() {
       setShowZh(true)
       Taro.showToast({ title: result.cached ? '已加载缓存译文' : '翻译完成', icon: 'none', duration: 1500 })
     } catch (cause) {
-      // 自动翻译失败静默: 用户仍可读原文, 按钮保留手动重试入口
-      console.warn('[article] auto translate failed:', errorMessage(cause))
+      // 自动翻译失败保持静默: 用户仍可读原文, 按钮保留手动重试入口;
+      // 手动点击失败必须给反馈 —— 之前静默吞掉, 用户看起来就是「按钮没反应」
+      console.warn('[article] translate failed:', errorMessage(cause))
+      if (manual) {
+        Taro.showToast({ title: errorMessage(cause) || '翻译失败，请稍后重试', icon: 'none', duration: 3000 })
+      }
     } finally {
       setTranslating(false)
     }
@@ -243,7 +247,7 @@ export default function ArticlePage() {
                   loading={translating}
                   disabled={translating}
                   hoverClass='button-hover'
-                  onClick={() => (contentZh ? setShowZh(!showZh) : void translateContent())}
+                  onClick={() => (contentZh ? setShowZh(!showZh) : void translateContent(true))}
                 >
                   {contentZh
                     ? (showZh ? '阅读原文' : '阅读中文翻译')
