@@ -18,7 +18,8 @@ export function getArticleSummary(article: Article): string | null {
   return value?.trim() || null
 }
 
-function decodeEntities(value: string): string {
+/** 把 HTML 实体解码成可读字符 (标题/来源名/作者展示前都要过一遍)。 */
+export function decodeEntities(value: string): string {
   const entities: Record<string, string> = {
     '&nbsp;': ' ',
     '&amp;': '&',

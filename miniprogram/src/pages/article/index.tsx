@@ -7,7 +7,7 @@ import { ensureSession, redirectToLogin } from '../../services/auth'
 import { isFavorited, toggleFavorite as toggleLocalFavorite } from '../../services/favorites'
 import { errorMessage } from '../../services/request'
 import type { Article } from '../../types/api'
-import { articleParagraphs, estimatedReadingMinutes, extractImageUrls, getArticleScore, isChineseArticle, mergeImagesIntoParagraphs } from '../../utils/article'
+import { articleParagraphs, decodeEntities, estimatedReadingMinutes, extractImageUrls, getArticleScore, isChineseArticle, mergeImagesIntoParagraphs } from '../../utils/article'
 import { articleTime, formatAbsolute } from '../../utils/date'
 import { openOriginal } from '../../utils/navigation'
 import './index.css'
@@ -104,6 +104,11 @@ export default function ArticlePage() {
     setTranslating(true)
     try {
       const result = await api.content.translateContent(articleId)
+      if (result.skipped === 'moderated') {
+        // 两家提供商都拒绝 (内容风控) —— 服务端已标记, 不会重复打 LLM
+        Taro.showToast({ title: '正文触发内容风控，暂不支持翻译', icon: 'none', duration: 3000 })
+        return
+      }
       if (result.skipped === 'zh' || !result.content_zh) {
         // 服务端判定是中文正文, 不需要也不应该翻译
         return
@@ -180,14 +185,14 @@ export default function ArticlePage() {
         ) : (
           <>
             <View className='article-detail-header'>
-              {(article.domain?.name || article.domain_name) && <Text className='eyebrow'>{article.domain?.name || article.domain_name}</Text>}
-              <Text className='article-detail-title'>{article.title}</Text>
+              {(article.domain?.name || article.domain_name) && <Text className='eyebrow'>{decodeEntities(article.domain?.name || article.domain_name || '')}</Text>}
+              <Text className='article-detail-title'>{decodeEntities(article.title || '')}</Text>
               {article.translated && article.title_original && (
-                <Text className='article-detail-original'>{article.title_original}</Text>
+                <Text className='article-detail-original'>{decodeEntities(article.title_original)}</Text>
               )}
               <View className='article-detail-meta'>
-                {(article.source?.name || article.source_name) && <Text className='article-detail-source'>{article.source?.name || article.source_name}</Text>}
-                {article.author && <Text>作者：{article.author}</Text>}
+                {(article.source?.name || article.source_name) && <Text className='article-detail-source'>{decodeEntities(article.source?.name || article.source_name || '')}</Text>}
+                {article.author && <Text>作者：{decodeEntities(article.author)}</Text>}
                 {time?.absolute && <Text>{time.label}于 {time.absolute}</Text>}
                 {readingMinutes && <Text>约 {readingMinutes} 分钟读完</Text>}
               </View>
