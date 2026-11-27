@@ -90,30 +90,34 @@ class TestLLMClientFactory:
         assert API_KEY_ENV_MAP[LLMProvider.KIMI] == "KIMI_API_KEY"
         assert API_KEY_ENV_MAP[LLMProvider.GLM] == "GLM_API_KEY"
 
-    @patch.dict("os.environ", {"DEEPSEEK_API_KEY": "test-deepseek-key"})
+    @patch("app.services.llm_scoring.factory.settings.deepseek_api_key", "test-deepseek-key")
     @patch("app.services.llm_scoring.factory.settings.scoring_model", "")
     def test_create_deepseek_client_from_env(self) -> None:
-        """Test creating DeepSeek client from environment variable."""
-        # scoring_model 置空: 单测要验证的是"未指定模型时用提供商默认",
-        # 不能被本机 .env 里的 SCORING_MODEL 影响
+        """Test creating DeepSeek client from the provider key.
+
+        key 与模型都直接 patch settings: 工厂读的是**已加载的 settings 对象**
+        (来自 .env), 不是 os.environ —— 本机有 .env 时 patch.dict 侥幸通过,
+        CI(无 .env) 则 "API key not found"。两个都要钉住, 否则用例依赖
+        开发机的 .env 内容。
+        """
         client = create_llm_client("deepseek")
 
         assert isinstance(client, DeepSeekClient)
         assert client.model == DeepSeekClient.DEFAULT_MODEL
 
-    @patch.dict("os.environ", {"KIMI_API_KEY": "test-kimi-key"})
+    @patch("app.services.llm_scoring.factory.settings.kimi_api_key", "test-kimi-key")
     @patch("app.services.llm_scoring.factory.settings.scoring_model", "")
     def test_create_kimi_client_from_env(self) -> None:
-        """Test creating Kimi client from environment variable."""
+        """Test creating Kimi client from the provider key."""
         client = create_llm_client("kimi")
 
         assert isinstance(client, KimiClient)
         assert client.model == KimiClient.DEFAULT_MODEL
 
-    @patch.dict("os.environ", {"GLM_API_KEY": "test-glm-key"})
+    @patch("app.services.llm_scoring.factory.settings.glm_api_key", "test-glm-key")
     @patch("app.services.llm_scoring.factory.settings.scoring_model", "")
     def test_create_glm_client_from_env(self) -> None:
-        """Test creating GLM client from environment variable."""
+        """Test creating GLM client from the provider key."""
         client = create_llm_client("glm")
 
         assert isinstance(client, GLMClient)
