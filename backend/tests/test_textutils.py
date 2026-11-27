@@ -65,3 +65,18 @@ def test_sanitize_published_at_stale_date_dropped():
 
 def test_sanitize_published_at_none_passes_through():
     assert sanitize_published_at(None) is None
+
+
+def test_clean_title_strips_html_and_entities():
+    """生产 Top20 实测案例: <br/> 与 &nbsp; 直穿界面。"""
+    assert clean_title(
+        "西安市住房和城乡建设局<br/>西安市自然资源和规划局关于印发《通知》"
+    ) == "西安市住房和城乡建设局 - 西安市自然资源和规划局关于印发《通知》"
+    assert clean_title("住建部办公厅&nbsp;关于印发实施城市更新行动的通知") == (
+        "住建部办公厅 关于印发实施城市更新行动的通知"
+    )
+    assert clean_title("标题 &amp; 副题 &lt;试点&gt;") == "标题 & 副题 <试点>"
+
+
+def test_clean_title_html_in_suffix_segment():
+    assert clean_title("关于印发管理办法的通知<br/>某某网站") == "关于印发管理办法的通知"

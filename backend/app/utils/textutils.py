@@ -55,16 +55,54 @@ def looks_chinese(text: str | None, threshold: float = 0.3) -> bool:
     return cjk / alnum >= threshold
 
 
-def clean_title(title: str | None) -> str:
-    """去掉 ``<title>`` 里的站名/栏目后缀段。
+# 标题正文里偶发的 HTML 残留: <br> 系列当分隔符, 其余标签剥掉,
+# 常见实体解码 (og:title 的 content / RSS 标题都可能是编码态)
+_TITLE_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_TITLE_TAG_RE = re.compile(r"<[^>]+>")
+_TITLE_ENTITIES = {
+    "&nbsp;": " ",
+    "&amp;": "&",
+    "&lt;": "<",
+    "&gt;": ">",
+    "&quot;": '"',
+    "&#39;": "'",
+    "&apos;": "'",
+    "&ldquo;": "“",
+    "&rdquo;": "”",
+    "&middot;": "·",
+    "&mdash;": "—",
+    "&hellip;": "…",
+}
+_TITLE_ENTITY_RE = re.compile(
+    "|".join(re.escape(k) for k in _TITLE_ENTITIES), re.IGNORECASE
+)
 
-    规则保守: 只有当标题被分隔符切成多段、且末尾段较短 (≤ 16 字符) 时
-    才丢弃末段, 重复直到条件不满足。纯单段标题原样返回;
-    "长标题 - 短站名" → "长标题", 但末段够长的内容标题不会被误伤。
+
+def _decode_title_fragments(text: str) -> str:
+    # <br> 是"换行分隔" —— 转成 " - " 让后缀剥离逻辑能继续处理
+    # ("文章标题<br/>站名" 的典型形态); 其余标签剥掉, 常见实体解码。
+    text = _TITLE_BR_RE.sub(" - ", text)
+    text = _TITLE_TAG_RE.sub("", text)
+    text = _TITLE_ENTITY_RE.sub(
+        lambda m: _TITLE_ENTITIES[m.group(0).lower()], text
+    )
+    return re.sub(r"[\t \u00a0]+", " ", text).strip()
+
+
+def clean_title(title: str | None) -> str:
+    """清洗 ``<title>`` / og:title / RSS 标题:
+
+    1. 剥掉 HTML 残留 (``<br/>`` 当空格、其余标签删除) 并解码常见实体
+       —— 实测生产 Top20 出现 "西安市住建局<br/>西安市自然资源和规划局
+       关于印发…" 和 "&nbsp;" 直穿界面;
+    2. 站名/栏目后缀段剥离: 多段且末段 ≤ 16 字符时丢末段, 重复直到
+       条件不满足。单段标题只做第 1 步。
     """
     if not title:
         return ""
-    text = title.strip()
+    text = _decode_title_fragments(title)
+    if not text:
+        return ""
     while True:
         segments = _TITLE_SEGMENT_RE.split(text)
         if len(segments) < 2:
@@ -75,7 +113,7 @@ def clean_title(title: str | None) -> str:
             break
         text = " - ".join(segments[:-1]).strip()
         if not text:
-            return title.strip()
+            return text or title.strip()
     return text
 
 
