@@ -1,5 +1,13 @@
 # Web Framework
 fastapi>=0.104.0
+
+# 2026-11-27 补: 被代码导入但此前只在本地 venv 里"顺手存在"的五个包。
+# CI 的干净环境里没有它们, import passlib 直接让 pytest 收集中断 (exit 2)。
+numpy>=2.0.0
+python-dateutil>=2.9.0
+PyYAML>=6.0
+requests>=2.31.0
+passlib>=1.7.4
 uvicorn[standard]>=0.24.0
 
 # Database
