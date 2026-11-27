@@ -7,6 +7,13 @@ snapshots and a temp lock file -- nothing here touches real processes.
 Windows-only by nature (msvcrt / taskkill), same as the module under test.
 """
 import sys
+
+import pytest
+
+if sys.platform != "win32":
+    # 被测模块 scripts/_celery_guard.py 是 Windows 专用 (msvcrt/taskkill)
+    pytest.skip("仅 Windows", allow_module_level=True)
+
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
