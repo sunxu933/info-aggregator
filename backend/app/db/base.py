@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.pool import NullPool
+from sqlalchemy.pool import NullPool, StaticPool
 
 from app.core.config import settings
 
@@ -25,7 +25,12 @@ _engine_kwargs: dict[str, Any] = {
     "echo": settings.database_echo,
     "pool_pre_ping": not settings.celery_worker,
 }
-if settings.celery_worker:
+if settings.database_url.startswith("sqlite"):
+    # CI / 单测环境: SQLite 不接受 pool_size/max_overflow, 内存库用
+    # StaticPool 保证同一个连接 (2026-11-27: 首次上 CI 即暴露 —— 本地
+    # .env 恒为 PG, 这条分支从未被走到过)
+    _engine_kwargs["poolclass"] = StaticPool
+elif settings.celery_worker:
     _engine_kwargs["poolclass"] = NullPool
 else:
     _engine_kwargs["pool_size"] = 10
