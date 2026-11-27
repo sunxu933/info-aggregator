@@ -9,10 +9,18 @@
   域的核心一手源, 都上过榜。对题率低在政府站上是相关性打分的已知短板
   (词面匹配), 不是源真的没用。
 
-停用条件 (三条同时满足):
-    30 天评分文章数 >= MIN_SCORED_ARTICLES (20)
-    且 on_topic_ratio (p1_relevance >= 0.3 的占比) <= MAX_ON_TOPIC_RATIO (0.10)
-    且 30 天内 0 次 Top20 (上过榜的源说明排序层认为它有用, 豁免)
+停用条件 (任一路径命中即停, 都要求"0 次上榜"豁免):
+
+    路径 1 (零对题): 30 天评分文章数 >= MIN_SCORED_ARTICLES (20)
+                     且 on_topic_ratio <= MAX_ON_TOPIC_RATIO (0.10)
+                     且 30 天内 0 次 Top20
+    路径 2 (负反馈, 2026-11-27 新增): 30 天评分文章数 >= MIN_SCORED_ARTICLES
+                     且 负反馈篇数 >= NEGATIVE_FEEDBACK_MIN (3)
+                     且 0 次 Top20
+
+    负反馈 (读者点"差") 是**直接的人的信号**, 比相关性代理可靠 —— 相关性
+    打分对政府站有已知短板 (词面匹配), 但读者说"差"就是差。路径 2 的
+    样本门槛更低 (无 10% 对题率要求), 因为它是人工判断。
 
 只处理 status=active 的源, 永不覆盖人工停用; 停用写 status="inactive"
 (不是 "suspended" —— 那个状态过了熔断冷却期会被调度器重新拾起), 原因
@@ -37,6 +45,9 @@ WINDOW_DAYS = 30
 MIN_SCORED_ARTICLES = 20
 MAX_ON_TOPIC_RATIO = 0.10
 ON_TOPIC_THRESHOLD = 0.3  # 与 /content 入场门槛同一把尺子
+# 负反馈路径的样本门槛: 3 篇被读者点"差"且 0 次上榜 (无对题率要求,
+# 人工判断比相关性代理可靠; 样本要求比路径 1 低但仍是 3 篇起)
+NEGATIVE_FEEDBACK_MIN = 3
 
 
 @dataclass
@@ -138,12 +149,16 @@ async def compute_contributions(
 
 
 def is_ineffective(c: SourceContribution) -> bool:
-    """是否满足自动停用的三条门槛（见模块 docstring）。"""
-    return (
-        c.scored >= MIN_SCORED_ARTICLES
-        and c.on_topic_ratio <= MAX_ON_TOPIC_RATIO
-        and c.top20 == 0
-    )
+    """是否满足自动停用门槛（见模块 docstring 的两条路径）。"""
+    if c.scored < MIN_SCORED_ARTICLES or c.top20 != 0:
+        return False
+    # 路径 1: 零对题
+    if c.on_topic_ratio <= MAX_ON_TOPIC_RATIO:
+        return True
+    # 路径 2: 负反馈 —— 读者点了"差"且从未上过榜
+    if c.feedback_negative >= NEGATIVE_FEEDBACK_MIN:
+        return True
+    return False
 
 
 async def suspend_ineffective_sources(
@@ -173,12 +188,14 @@ async def suspend_ineffective_sources(
         if not is_ineffective(c):
             continue
 
+        reason = (
+            f"30 天抓 {c.fetched} 篇/评分 {c.scored} 篇, 对题率 "
+            f"{c.on_topic_ratio:.0%}, 0 次上榜, 负反馈 {c.feedback_negative} 篇"
+            " —— 自动停用"
+        )
         entry = {
             **c.to_dict(),
-            "reason": (
-                f"30 天抓 {c.fetched} 篇/评分 {c.scored} 篇, 对题率 "
-                f"{c.on_topic_ratio:.0%}, 0 次上榜 —— 自动停用"
-            ),
+            "reason": reason,
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
         report.suspended.append(entry)

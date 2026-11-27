@@ -44,9 +44,11 @@ async def _mk_articles(
     total: int,
     on_topic: int,
     top20: int = 0,
+    negative: int = 0,
 ) -> None:
     for i in range(total):
         relevant = float(0.8) if i < on_topic else float(0.05)
+        hidden = negative > 0 and i < negative
         db.add(Article(
             source_id=source.id,
             domain_id=source.domain_id,
@@ -59,6 +61,7 @@ async def _mk_articles(
             p1_relevance_score=relevant,
             p1_raw_score=relevant,
             is_top20=(i < top20),
+            hidden_by_feedback=hidden,
         ))
     await db.flush()
 
@@ -113,6 +116,37 @@ async def test_manually_suspended_source_is_not_touched(db_session):
     assert s.status == "inactive"
     # 没有写入 auto_suspended 记录 —— 评估只处理 active 源
     assert not (s.discovery_metadata or {}).get("auto_suspended")
+
+
+@pytest.mark.asyncio
+async def test_negative_feedback_path_suspends(db_session):
+    """负反馈路径: 对题率不达标也没关系 —— 3+ 篇被读者点"差"且 0 次上榜即停。
+
+    人工判断比相关性代理可靠 (相关性打分对政府站有已知短板)。
+    """
+    s = await _mk_source(db_session, "负反馈源")
+    # 对题率 40% (高于零对题路径的 10% 门槛), 但 4 篇被读者点"差"
+    await _mk_articles(db_session, s, total=30, on_topic=12, negative=4)
+
+    report = await suspend_ineffective_sources(db_session, dry_run=False)
+    await db_session.commit()
+    await db_session.refresh(s)
+
+    assert s.status == "inactive"
+    entry = next(item for item in report.suspended if item["source_id"] == s.id)
+    assert "负反馈 4 篇" in entry["reason"]
+
+
+@pytest.mark.asyncio
+async def test_negative_feedback_with_top20_hits_is_exempt(db_session):
+    """上过榜的源即使有负反馈也豁免 (与其他路径共享同一豁免)。"""
+    s = await _mk_source(db_session, "有榜负反馈源")
+    await _mk_articles(db_session, s, total=30, on_topic=12, top20=1, negative=4)
+
+    report = await suspend_ineffective_sources(db_session, dry_run=False)
+    await db_session.refresh(s)
+    assert s.status == "active"
+    assert all(item["source_id"] != s.id for item in report.suspended)
 
 
 @pytest.mark.asyncio
