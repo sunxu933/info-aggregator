@@ -2,23 +2,19 @@
 Source discovery strategies.
 
 This module provides various strategies for discovering new information sources,
-including seed lists, link diffusion, RSS autodiscovery, RSS directory search,
-and search engine supplementation.
+namely link diffusion and search engine supplementation.
+
+(2026-11-27: the seed-list and RSS-directory strategies were removed —
+ they were frozen since 2026-10-28 and never produced a single candidate
+ in production while costing ~1,200 lines of implementation.)
 """
 from .link_diffusion import ExtractedLink, LinkDiffusionStrategy, ValidationResult
-from .rss_directory import RSSDirectoryResult, RSSDirectoryStrategy, RSSMetadata
 from .search_supplement import SearchResult, SearchSupplementStrategy
-from .seed_strategy import SeedSource, SeedStrategy
 
 __all__ = [
-    "SeedStrategy",
-    "SeedSource",
     "LinkDiffusionStrategy",
     "ExtractedLink",
     "ValidationResult",
-    "RSSDirectoryStrategy",
-    "RSSDirectoryResult",
-    "RSSMetadata",
     "SearchSupplementStrategy",
     "SearchResult",
 ]

@@ -26,9 +26,7 @@ from app.services.source_discovery.domain_relevance import (
 )
 from app.services.source_discovery.strategies import (
     LinkDiffusionStrategy,
-    RSSDirectoryStrategy,
     SearchSupplementStrategy,
-    SeedStrategy,
 )
 from app.utils.timeutils import utcnow_naive
 
@@ -257,16 +255,12 @@ class SourceDiscoverer:
 
     # Default strategies to use.
     #
-    # "rss_directory" and "seed" are FROZEN (2026-10-28): they have never
-    # produced a single discovery row in production (source_discoveries
-    # only ever contains link_diffusion / web_crawl / search_supplement /
-    # manual), while their implementations cost ~1000 lines of maintenance.
-    # The code is kept and can still be run explicitly
-    # (discover(strategies=["rss_directory"])); it is simply no longer part
-    # of the default run. Put a name back here to re-enable it.
+    # 2026-11-27: "rss_directory" 与 "seed" 两个策略**已删除**。它们自
+    # 2026-10-28 起冻结 —— 生产里从未产出过一条候选 (source_discoveries
+    # 只出现过 link_diffusion / web_crawl / search_supplement / manual),
+    # 却要维护约 1,200 行实现与约 600 行测试。历史数据里的 discovery_method
+    # 仍保留这两个取值 (那是历史事实, 不是可调用的策略)。
     DEFAULT_STRATEGIES = ["link_diffusion", "search_supplement"]
-    # Frozen strategies, kept for explicit invocation only.
-    FROZEN_STRATEGIES = ["rss_directory", "seed"]
 
     # Confidence thresholds
     MIN_CONFIDENCE = 0.3
@@ -288,9 +282,7 @@ class SourceDiscoverer:
         self._config = config or {}
 
         # Initialize strategies
-        self._seed_strategy = SeedStrategy(session=session)
         self._link_strategy = LinkDiffusionStrategy(session=session)
-        self._rss_strategy = RSSDirectoryStrategy(session=session)
 
         # Search strategy: Baidu HTML scraping (single backend, no API key needed)
         # Baidu is directly accessible from corporate networks — no proxy/SSL config needed.
@@ -300,18 +292,13 @@ class SourceDiscoverer:
             results_per_query=(config.get("search_results_per_query", 10) if config else 10),
         )
 
-        # 四个策略没有公共基类，用具体类型的联合标注（否则推断成 object，
+        # 两个策略没有公共基类，用具体类型的联合标注（否则推断成 object，
         # strategy.discover 会报 no attribute）
         self._strategies: dict[
             str,
-            SeedStrategy
-            | LinkDiffusionStrategy
-            | RSSDirectoryStrategy
-            | SearchSupplementStrategy,
+            LinkDiffusionStrategy | SearchSupplementStrategy,
         ] = {
-            "seed": self._seed_strategy,
             "link_diffusion": self._link_strategy,
-            "rss_directory": self._rss_strategy,
             "search_supplement": self._search_strategy,
         }
 
@@ -743,7 +730,6 @@ class SourceDiscoverer:
     async def close(self) -> None:
         """Close all strategy HTTP clients."""
         await self._link_strategy.close()
-        await self._rss_strategy.close()
         if self._search_strategy:
             self._search_strategy.close()
         logger.info("Closed all strategy clients")
@@ -796,22 +782,10 @@ class SourceDiscoverer:
             "limit": kwargs.get("limit"),
         }
 
-        if strategy_name == "seed":
-            return {**base_kwargs}
-
         if strategy_name == "link_diffusion":
             return {
                 **base_kwargs,
                 "source_urls": kwargs.get("source_urls"),
-            }
-
-        if strategy_name == "rss_directory":
-            keywords = list(domain_config.get("keywords", {}).keys()) or kwargs.get("keywords", [])
-            return {
-                **base_kwargs,
-                "keywords": keywords,
-                "categories": kwargs.get("categories"),
-                "directories": kwargs.get("directories"),
             }
 
         if strategy_name == "search_supplement":

@@ -140,14 +140,11 @@ def _make_discoverer_with_mock_strategies(
         discoverer = SourceDiscoverer.__new__(SourceDiscoverer)
     discoverer._session = session
     discoverer._config = config or {}
-    discoverer._seed_strategy = AsyncMock()
     discoverer._link_strategy = AsyncMock()
-    discoverer._rss_strategy = AsyncMock()
-    discoverer._search_strategy = None
+    discoverer._search_strategy = AsyncMock()
     discoverer._strategies = {
-        "seed": discoverer._seed_strategy,
         "link_diffusion": discoverer._link_strategy,
-        "rss_directory": discoverer._rss_strategy,
+        "search_supplement": discoverer._search_strategy,
     }
     return discoverer
 
@@ -305,14 +302,10 @@ class TestSourceDiscovererInit:
     """Tests for SourceDiscoverer initialization."""
 
     @patch("app.services.source_discovery.discoverer.SearchSupplementStrategy")
-    @patch("app.services.source_discovery.discoverer.RSSDirectoryStrategy")
     @patch("app.services.source_discovery.discoverer.LinkDiffusionStrategy")
-    @patch("app.services.source_discovery.discoverer.SeedStrategy")
     def test_init_always_creates_search_strategy(
         self,
-        mock_seed: MagicMock,
         mock_link: MagicMock,
-        mock_rss: MagicMock,
         mock_search: MagicMock,
     ) -> None:
         """Test init always creates search strategy (Phase 2: Baidu needs no API key)."""
@@ -320,19 +313,13 @@ class TestSourceDiscovererInit:
         discoverer = SourceDiscoverer(session=session, config={})
         assert discoverer._search_strategy is mock_search.return_value
         assert "search_supplement" in discoverer._strategies
-        assert "seed" in discoverer._strategies
         assert "link_diffusion" in discoverer._strategies
-        assert "rss_directory" in discoverer._strategies
 
     @patch("app.services.source_discovery.discoverer.SearchSupplementStrategy")
-    @patch("app.services.source_discovery.discoverer.RSSDirectoryStrategy")
     @patch("app.services.source_discovery.discoverer.LinkDiffusionStrategy")
-    @patch("app.services.source_discovery.discoverer.SeedStrategy")
     def test_init_with_search_config(
         self,
-        mock_seed: MagicMock,
         mock_link: MagicMock,
-        mock_rss: MagicMock,
         mock_search_cls: MagicMock,
     ) -> None:
         """Test init creates search strategy with config-overridden limits."""
@@ -346,14 +333,10 @@ class TestSourceDiscovererInit:
         assert "search_supplement" in discoverer._strategies
 
     @patch("app.services.source_discovery.discoverer.SearchSupplementStrategy")
-    @patch("app.services.source_discovery.discoverer.RSSDirectoryStrategy")
     @patch("app.services.source_discovery.discoverer.LinkDiffusionStrategy")
-    @patch("app.services.source_discovery.discoverer.SeedStrategy")
     def test_init_passes_daily_limit_and_results_per_query(
         self,
-        mock_seed: MagicMock,
         mock_link: MagicMock,
-        mock_rss: MagicMock,
         mock_search_cls: MagicMock,
     ) -> None:
         """Test init passes daily_limit and results_per_query to search strategy."""
@@ -370,14 +353,10 @@ class TestSourceDiscovererInit:
         )
 
     @patch("app.services.source_discovery.discoverer.SearchSupplementStrategy")
-    @patch("app.services.source_discovery.discoverer.RSSDirectoryStrategy")
     @patch("app.services.source_discovery.discoverer.LinkDiffusionStrategy")
-    @patch("app.services.source_discovery.discoverer.SeedStrategy")
     def test_init_with_none_config(
         self,
-        mock_seed: MagicMock,
         mock_link: MagicMock,
-        mock_rss: MagicMock,
         mock_search: MagicMock,
     ) -> None:
         """Test init with None config defaults to empty dict."""
@@ -388,14 +367,10 @@ class TestSourceDiscovererInit:
         assert discoverer._search_strategy is not None
 
     @patch("app.services.source_discovery.discoverer.SearchSupplementStrategy")
-    @patch("app.services.source_discovery.discoverer.RSSDirectoryStrategy")
     @patch("app.services.source_discovery.discoverer.LinkDiffusionStrategy")
-    @patch("app.services.source_discovery.discoverer.SeedStrategy")
     def test_init_with_arbitrary_extra_config(
         self,
-        mock_seed: MagicMock,
         mock_link: MagicMock,
-        mock_rss: MagicMock,
         mock_search: MagicMock,
     ) -> None:
         """Test init ignores legacy/irrelevant config keys (Phase 2: no Google CSE)."""
@@ -406,14 +381,10 @@ class TestSourceDiscovererInit:
         assert discoverer._search_strategy is not None
 
     @patch("app.services.source_discovery.discoverer.SearchSupplementStrategy")
-    @patch("app.services.source_discovery.discoverer.RSSDirectoryStrategy")
     @patch("app.services.source_discovery.discoverer.LinkDiffusionStrategy")
-    @patch("app.services.source_discovery.discoverer.SeedStrategy")
     def test_init_default_search_params(
         self,
-        mock_seed: MagicMock,
         mock_link: MagicMock,
-        mock_rss: MagicMock,
         mock_search_cls: MagicMock,
     ) -> None:
         """Test init uses default daily_limit (100) and results_per_query (10)."""
@@ -436,28 +407,25 @@ class TestSourceDiscovererDiscover:
     async def test_discover_with_default_strategies(self) -> None:
         """Test discover uses DEFAULT_STRATEGIES when none specified.
 
-        "rss_directory" and "seed" are frozen (zero production output) and
-        therefore not part of the default run any more.
+        2026-11-27: "rss_directory"/"seed" 已删除, 默认只剩
+        link_diffusion 与 search_supplement。
         """
         discoverer = _make_discoverer_with_mock_strategies()
-        discoverer._seed_strategy.discover = AsyncMock(return_value=[])
+        discoverer._search_strategy.discover = AsyncMock(return_value=[])
         discoverer._link_strategy.discover = AsyncMock(return_value=[])
-        discoverer._rss_strategy.discover = AsyncMock(return_value=[])
 
         await discoverer.discover()
         discoverer._link_strategy.discover.assert_called_once()
-        discoverer._seed_strategy.discover.assert_not_called()
-        discoverer._rss_strategy.discover.assert_not_called()
+        discoverer._search_strategy.discover.assert_called_once()
 
     async def test_discover_with_specified_strategies(self) -> None:
         """Test discover only runs specified strategies."""
         discoverer = _make_discoverer_with_mock_strategies()
-        discoverer._seed_strategy.discover = AsyncMock(return_value=[])
+        discoverer._search_strategy.discover = AsyncMock(return_value=[])
 
-        await discoverer.discover(strategies=["seed"])
-        discoverer._seed_strategy.discover.assert_called_once()
+        await discoverer.discover(strategies=["search_supplement"])
+        discoverer._search_strategy.discover.assert_called_once()
         discoverer._link_strategy.discover.assert_not_called()
-        discoverer._rss_strategy.discover.assert_not_called()
 
     async def test_discover_no_valid_strategies(self) -> None:
         """Test discover with no matching strategies returns empty stats."""
@@ -469,7 +437,7 @@ class TestSourceDiscovererDiscover:
     async def test_discover_with_domain_id(self) -> None:
         """Test discover passes domain_id to _get_domain_config."""
         discoverer = _make_discoverer_with_mock_strategies()
-        discoverer._seed_strategy.discover = AsyncMock(return_value=[])
+        discoverer._search_strategy.discover = AsyncMock(return_value=[])
         discoverer._get_domain_config = AsyncMock(return_value={})
 
         await discoverer.discover(domain_id=1)
@@ -482,80 +450,82 @@ class TestSourceDiscovererDiscover:
             {"url": f"https://example{i}.com", "title": f"Site {i}"}
             for i in range(5)
         ]
-        discoverer._seed_strategy.discover = AsyncMock(return_value=discoveries)
+        discoverer._search_strategy.discover = AsyncMock(return_value=discoveries)
         discoverer._process_discovery = AsyncMock(return_value="new")
 
-        stats = await discoverer.discover(strategies=["seed"], limit=2)
+        stats = await discoverer.discover(strategies=["search_supplement"], limit=2)
         assert discoverer._process_discovery.call_count == 2
         assert stats.total_processed == 2
 
     async def test_discover_stats_new(self) -> None:
         """Test discover counts new discoveries correctly."""
         discoverer = _make_discoverer_with_mock_strategies()
-        discoverer._seed_strategy.discover = AsyncMock(
+        discoverer._search_strategy.discover = AsyncMock(
             return_value=[{"url": "https://a.com"}]
         )
         discoverer._process_discovery = AsyncMock(return_value="new")
 
-        stats = await discoverer.discover(strategies=["seed"])
+        stats = await discoverer.discover(strategies=["search_supplement"])
         assert stats.new_discoveries == 1
         assert stats.total_processed == 1
 
     async def test_discover_stats_updated(self) -> None:
         """Test discover counts updated discoveries correctly."""
         discoverer = _make_discoverer_with_mock_strategies()
-        discoverer._seed_strategy.discover = AsyncMock(
+        discoverer._search_strategy.discover = AsyncMock(
             return_value=[{"url": "https://a.com"}]
         )
         discoverer._process_discovery = AsyncMock(return_value="updated")
 
-        stats = await discoverer.discover(strategies=["seed"])
+        stats = await discoverer.discover(strategies=["search_supplement"])
         assert stats.updated_discoveries == 1
 
     async def test_discover_stats_duplicate(self) -> None:
         """Test discover counts duplicate discoveries correctly."""
         discoverer = _make_discoverer_with_mock_strategies()
-        discoverer._seed_strategy.discover = AsyncMock(
+        discoverer._search_strategy.discover = AsyncMock(
             return_value=[{"url": "https://a.com"}]
         )
         discoverer._process_discovery = AsyncMock(return_value="duplicate")
 
-        stats = await discoverer.discover(strategies=["seed"])
+        stats = await discoverer.discover(strategies=["search_supplement"])
         assert stats.skipped_duplicates == 1
 
     async def test_discover_stats_failed(self) -> None:
         """Test discover counts failed discoveries correctly."""
         discoverer = _make_discoverer_with_mock_strategies()
-        discoverer._seed_strategy.discover = AsyncMock(
+        discoverer._search_strategy.discover = AsyncMock(
             return_value=[{"url": "https://a.com"}]
         )
         discoverer._process_discovery = AsyncMock(return_value="failed")
 
-        stats = await discoverer.discover(strategies=["seed"])
+        stats = await discoverer.discover(strategies=["search_supplement"])
         assert stats.validation_failed == 1
 
     async def test_discover_strategy_error_increments_errors(self) -> None:
         """Test discover increments errors when a strategy raises."""
         discoverer = _make_discoverer_with_mock_strategies()
-        discoverer._seed_strategy.discover = AsyncMock(
+        discoverer._search_strategy.discover = AsyncMock(
             side_effect=RuntimeError("API error")
         )
         discoverer._link_strategy.discover = AsyncMock(return_value=[])
 
-        stats = await discoverer.discover(strategies=["seed", "link_diffusion"])
+        stats = await discoverer.discover(
+            strategies=["search_supplement", "link_diffusion"]
+        )
         assert stats.errors == 1
         assert stats.total_processed == 0
 
     async def test_discover_strategy_counts(self) -> None:
         """Test discover tracks per-strategy counts."""
         discoverer = _make_discoverer_with_mock_strategies()
-        discoverer._seed_strategy.discover = AsyncMock(
+        discoverer._search_strategy.discover = AsyncMock(
             return_value=[{"url": "https://a.com"}, {"url": "https://b.com"}]
         )
         discoverer._process_discovery = AsyncMock(return_value="new")
 
-        stats = await discoverer.discover(strategies=["seed"])
-        assert stats.strategy_counts["seed"] == 2
+        stats = await discoverer.discover(strategies=["search_supplement"])
+        assert stats.strategy_counts["search_supplement"] == 2
 
 
 # -- SourceDiscoverer.validate_and_store --------------------------------------
@@ -892,7 +862,6 @@ class TestSourceDiscovererClose:
 
         await discoverer.close()
         discoverer._link_strategy.close.assert_called_once()
-        discoverer._rss_strategy.close.assert_called_once()
 
     async def test_close_with_search_strategy(self) -> None:
         """Test close also calls close on search strategy when present."""
@@ -902,7 +871,6 @@ class TestSourceDiscovererClose:
 
         await discoverer.close()
         discoverer._link_strategy.close.assert_called_once()
-        discoverer._rss_strategy.close.assert_called_once()
         discoverer._search_strategy.close.assert_called_once()
 
 
@@ -979,27 +947,6 @@ class TestSourceDiscovererPrepareStrategyKwargs:
         )
         assert result["source_urls"] == ["https://a.com"]
         assert result["limit"] == 5
-
-    def test_rss_directory_strategy_with_domain_keywords(self) -> None:
-        """Test rss_directory strategy uses domain keywords when available."""
-        discoverer = _make_discoverer_with_mock_strategies()
-        domain_config = {"keywords": {"AI": 1.0, "ML": 0.8}}
-        result = discoverer._prepare_strategy_kwargs(
-            "rss_directory", domain_config, {"categories": ["tech"]}
-        )
-        assert result["keywords"] == ["AI", "ML"]
-        assert result["categories"] == ["tech"]
-
-    def test_rss_directory_strategy_fallback_to_kwargs(self) -> None:
-        """Test rss_directory strategy falls back to kwargs keywords."""
-        discoverer = _make_discoverer_with_mock_strategies()
-        result = discoverer._prepare_strategy_kwargs(
-            "rss_directory",
-            {},
-            {"keywords": ["python", "data"], "directories": ["dir1"]},
-        )
-        assert result["keywords"] == ["python", "data"]
-        assert result["directories"] == ["dir1"]
 
     def test_search_supplement_strategy_with_domain_keywords(self) -> None:
         """Test search_supplement strategy uses domain keywords."""
