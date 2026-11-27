@@ -246,6 +246,17 @@ class TestGetDomainsStats:
 # ---------------------------------------------------------------------------
 
 
+# 健康检查的 worker/broker 段读**真实** Redis 与 celery 队列: 本机有
+# Memurai 时侥幸通过, CI(无 Redis) 会因 "broker unreachable" 把 warning
+# 覆盖成 critical —— 这些用例只断言 domain/任务维度, 必须隔离这一层。
+_HEALTHY_WORKER = {
+    "broker_reachable": True,
+    "workers": ["fetch@test"],
+    "queued": {"celery": 0, "fetch": 0, "discovery": 0, "scoring": 0},
+    "always_eager": False,
+}
+
+
 @pytest.mark.asyncio
 class TestGetSystemHealth:
     """Test GET /api/v1/admin/health."""
@@ -284,10 +295,15 @@ class TestGetSystemHealth:
         assert data["active_domains"] >= 1
         assert data["issues"] == []
 
+    @patch("app.api.routers.admin._worker_status")
     async def test_warning_no_active_domains(
-        self, client: AsyncClient, db_session: AsyncSession
+        self,
+        worker_status: MagicMock,
+        client: AsyncClient,
+        db_session: AsyncSession,
     ) -> None:
         """Return warning when no active domains exist."""
+        worker_status.return_value = _HEALTHY_WORKER
         domain = _seed_domain(db_session, "Inactive", "inactive")
         db_session.add(domain)
         await db_session.commit()
@@ -299,10 +315,15 @@ class TestGetSystemHealth:
         assert data["status"] == "warning"
         assert any("No active domains" in issue for issue in data["issues"])
 
+    @patch("app.api.routers.admin._worker_status")
     async def test_warning_many_running_tasks(
-        self, client: AsyncClient, db_session: AsyncSession
+        self,
+        worker_status: MagicMock,
+        client: AsyncClient,
+        db_session: AsyncSession,
     ) -> None:
         """Return warning when too many running tasks."""
+        worker_status.return_value = _HEALTHY_WORKER
         domain = _seed_domain(db_session, "Busy", "active")
         db_session.add(domain)
         await db_session.flush()
@@ -323,10 +344,15 @@ class TestGetSystemHealth:
         assert data["status"] == "warning"
         assert any("running tasks" in issue.lower() for issue in data["issues"])
 
+    @patch("app.api.routers.admin._worker_status")
     async def test_warning_many_recent_failures(
-        self, client: AsyncClient, db_session: AsyncSession
+        self,
+        worker_status: MagicMock,
+        client: AsyncClient,
+        db_session: AsyncSession,
     ) -> None:
         """Return warning when many recent task failures."""
+        worker_status.return_value = _HEALTHY_WORKER
         domain = _seed_domain(db_session, "Failing", "active")
         db_session.add(domain)
         await db_session.flush()
@@ -1064,10 +1090,12 @@ class TestGetDomainsStatsAdditional:
 class TestGetSystemHealthAdditional:
     """Additional tests for GET /api/v1/admin/health."""
 
+    @patch("app.api.routers.admin._worker_status")
     async def test_completely_empty_database(
-        self, client: AsyncClient
+        self, worker_status: MagicMock, client: AsyncClient
     ) -> None:
         """Return warning when database has no domains at all."""
+        worker_status.return_value = _HEALTHY_WORKER
         response = await client.get("/api/v1/admin/health")
         assert response.status_code == 200
 
