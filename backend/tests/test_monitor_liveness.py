@@ -93,14 +93,15 @@ async def test_worker_no_unacked_no_backlog_is_healthy(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_beat_stale_dispatch_with_empty_queues_only_warns():
-    """beat 推不出真实心跳: 长时间无投递只降级 warn, 不再把整体压成 down。"""
+async def test_beat_stale_dispatch_with_empty_queues_is_informational():
+    """beat 推不出真实心跳: 空队列+长间隔无投递 = 信息级, 不参与告警。"""
     import time
 
     stale = time.time() - 34 * 60
     result = await checks.check_beat_activity(recent_dispatch=stale, queue_total=0)
-    assert result["status"] == "degraded"
-    assert result["alarm"] is True
+    assert result["status"] == "healthy"
+    assert result["alarm"] is False
+    assert result.get("beat_signal") == "indeterminate"
 
 
 @pytest.mark.asyncio
@@ -113,6 +114,7 @@ async def test_beat_fresh_dispatch_is_healthy():
 
 
 @pytest.mark.asyncio
-async def test_beat_no_signal_no_queue_only_warns():
+async def test_beat_no_signal_no_queue_is_informational():
     result = await checks.check_beat_activity(recent_dispatch=None, queue_total=0)
-    assert result["status"] == "degraded"
+    assert result["status"] == "healthy"
+    assert result["alarm"] is False

@@ -237,18 +237,24 @@ async def check_beat_activity(recent_dispatch: float | None, queue_total: int) -
          queues are empty AND no recent dispatch, beat may be stopped. This is
          only informational (empty queues can be healthy when workers keep up).
     """
+    # 两处"推不出 beat 信号"都是**信息级**而非告警: beat 无心跳, 空队列+
+    # 无投递 / 低负载长间隔都是常态, 真停滞会由 worker 探针 (队列积压无人
+    # 消费) 与数据新鲜度探针抓住。alarm=True 曾让整体常驻 degraded,
+    # 淹没真告警 (2026-11-28 生产实测: 告警列表被它每天刷一遍)。
     if recent_dispatch is None and queue_total == 0:
-        return warn("无法确定 beat 状态：无任务且队列为空")
+        return ok(
+            note="无法确定 beat 状态：无任务且队列为空 (beat 无心跳, 信息级)",
+            beat_signal="indeterminate",
+        )
     if recent_dispatch is not None:
         age = _utcnow().timestamp() - recent_dispatch
         if age > BEAT_HEARTBEAT_TIMEOUT.total_seconds():
-            # beat 没有心跳, 这里的时间戳其实是「最近一次消息投递」—— 与
-            # worker 探针同一个代理信号。低负载时段长时间不投递是常态,
-            # 只降到 warn: 真宕机会由「队列积压无人消费」(worker 探针) 和
-            # 数据新鲜度探针兜住。(实测: 同一时刻队列全空、任务照常执行,
-            # 本探针却报出 beat critical, 与 worker critical 叠成 overall=down。)
-            return warn(
-                f"最近 {int(age/60)} 分钟无任务投递（队列空时属正常低负载, 无法据此判定 beat 停滞）",
+            return ok(
+                note=(
+                    f"最近 {int(age/60)} 分钟无任务投递 —— 队列空时属正常低负载, "
+                    "不判定 beat 停滞 (信息级)"
+                ),
+                beat_signal="indeterminate",
                 last_dispatch_age_s=round(age, 0),
             )
     return ok(last_dispatch_age_s=round(_utcnow().timestamp() - (recent_dispatch or _utcnow().timestamp()), 0))
