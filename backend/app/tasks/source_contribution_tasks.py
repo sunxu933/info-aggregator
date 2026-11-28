@@ -19,12 +19,18 @@ logger = get_logger(__name__)
 
 @celery_app.task(name="app.tasks.source_contribution_tasks.suspend_ineffective_sources_task")
 def suspend_ineffective_sources_task(
-    dry_run: bool = False,
+    execute: bool = False,
     window_days: int = 30,
 ) -> dict[str, Any]:
-    """评估 active 信源的 30 天产出, 停用持续零贡献的源。"""
+    """评估 active 信源的 30 天产出。
+
+    默认 (beat 每周一触发) **只生成停用名单报告, 不动任何信源** ——
+    停用由人看过名单后以 execute=true 手动执行。这是 2026-11-28 dry-run
+    的教训: 自动停用曾把浙江省住建厅 (政府一手源, 相关性打分短板导致
+    对题率 0%) 列入名单, 一旦误停损失最有价值的信息渠道。
+    """
     try:
-        return asyncio.run(_suspend_async(dry_run=dry_run, window_days=window_days))
+        return asyncio.run(_suspend_async(dry_run=not execute, window_days=window_days))
     except Exception as exc:  # noqa: BLE001
         logger.error(f"suspend_ineffective_sources_task failed: {exc}", exc_info=True)
         return {"success": False, "error": str(exc)}

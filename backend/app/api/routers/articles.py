@@ -162,6 +162,7 @@ async def _read_top20_snapshot(
                 final_score=round(snapshot.final_score, 4),
                 percentile=round(article.final_rank_percentile or 0, 2),
                 excerpt=display_excerpt(article),
+                reasoning=article.p2_reasoning,
                 **policy_fields(article),
             )
         )
@@ -315,7 +316,7 @@ async def get_global_top20(
         # Ownership check: without it any authenticated user could read another
         # tenant's domain name (and, via the count query below, their article
         # volume). require_domain_owner 404s for domains the caller does not own.
-        domain = await require_domain_owner(domain_id, session, current_user)
+        domain = await require_domain_owner(domain_id, session, current_user, readonly=True)
 
     if score_date:
         snapshot = await _read_top20_snapshot(
@@ -410,6 +411,7 @@ async def get_global_top20(
             final_score=round(article.final_rank_score or 0, 4),
             percentile=round(article.final_rank_percentile or 0, 2),
             excerpt=display_excerpt(article),
+            reasoning=article.p2_reasoning,
             **policy_fields(article),
         )
         for idx, article in enumerate(articles)
@@ -444,7 +446,7 @@ async def get_top20(
         Top20 articles list
     """
     # Verify the caller owns this domain before revealing anything about it.
-    domain = await require_domain_owner(domain_id, session, current_user)
+    domain = await require_domain_owner(domain_id, session, current_user, readonly=True)
 
     if score_date:
         snapshot = await _read_top20_snapshot(
@@ -543,6 +545,7 @@ async def get_top20(
             final_score=round(article.final_rank_score or 0, 4),
             percentile=round(article.final_rank_percentile or 0, 2),
             excerpt=display_excerpt(article),
+            reasoning=article.p2_reasoning,
             **policy_fields(article),
         )
         for idx, article in enumerate(articles)

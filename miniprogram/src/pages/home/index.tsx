@@ -156,8 +156,8 @@ export default function HomePage() {
           <Text className='eyebrow'>为你精选</Text>
           <View className='hero-row'>
             <View>
-              <Text className='hero-title'>今天，读点值得的</Text>
-              <Text className='hero-subtitle'>最新资讯优先，质量评分过滤噪音</Text>
+              <Text className='hero-title'>关注领域，一键检索</Text>
+              <Text className='hero-subtitle'>自定义信源，按相关度与时效排序汇总</Text>
             </View>
             <Button
               className={`button button-ghost home-top20-toggle ${top20Only ? 'home-top20-active' : ''}`}

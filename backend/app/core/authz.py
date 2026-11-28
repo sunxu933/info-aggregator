@@ -17,15 +17,38 @@ from app.models.domain import Domain
 from app.models.source import Source
 from app.models.user import User
 
+# 只读观摩角色。2026-11-27: 登录绑定改造后, 新微信账号看到的是空数据 ——
+# 审核员打开提审的小程序同样如此, 必拒("功能不完整")。demo 角色的账号
+# 获得全部聚合内容的**只读**视图: 内容本身是公开网页的聚合, 不含个人
+# 数据; 写端点与领域管理仍严格 owner-only (见 require_domain_owner 的
+# readonly 参数与各写端点的默认行为)。
+READONLY_VIEWER_ROLES = frozenset({"demo"})
 
-def user_domain_ids(user_id: Any) -> Any:
-    """Subquery of domain IDs owned by the given user."""
-    return select(Domain.id).where(Domain.user_id == user_id)
+
+def is_readonly_viewer(user: Any) -> bool:
+    """该账号是否为只读观摩角色 (demo)。"""
+    return getattr(user, "role", None) in READONLY_VIEWER_ROLES
 
 
-def user_source_ids(user_id: Any) -> Any:
-    """Subquery of source IDs owned by the given user."""
-    return select(Source.id).where(Source.user_id == user_id)
+def user_domain_ids(user: Any) -> Any:
+    """Subquery of domain IDs visible to the given user.
+
+    demo 观摩账号可见全部领域 (只读); 其余账号仍按所有权隔离。
+    """
+    if is_readonly_viewer(user):
+        return select(Domain.id)
+    return select(Domain.id).where(Domain.user_id == user.id)
+
+
+def user_source_ids(user: Any) -> Any:
+    """Subquery of source IDs visible to the given user.
+
+    demo 观摩账号可见全部信源 (只读); 其余账号仍按所有权隔离。
+    注意: 参数从 user_id 改为 User 对象 —— 角色判定需要读 role。
+    """
+    if is_readonly_viewer(user):
+        return select(Source.id)
+    return select(Source.id).where(Source.user_id == user.id)
 
 
 def not_deleted_articles() -> Any:
@@ -47,16 +70,23 @@ async def require_domain_owner(
     domain_id: int,
     session: AsyncSession,
     user: User,
+    readonly: bool = False,
 ) -> Domain:
     """
     Return the domain if it exists and belongs to ``user``, else raise 404.
+
+    ``readonly=True`` 的调用点 (GET 端点) 允许 demo 观摩账号通过 ——
+    它们只读, 且此角色只读可见全部领域。写端点保持默认 (owner-only)。
     """
-    domain = await session.scalar(
-        select(Domain).where(
-            Domain.id == domain_id,
-            Domain.user_id == user.id,
+    if readonly and is_readonly_viewer(user):
+        domain = await session.scalar(select(Domain).where(Domain.id == domain_id))
+    else:
+        domain = await session.scalar(
+            select(Domain).where(
+                Domain.id == domain_id,
+                Domain.user_id == user.id,
+            )
         )
-    )
     if domain is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -69,16 +99,22 @@ async def require_source_owner(
     source_id: int,
     session: AsyncSession,
     user: User,
+    readonly: bool = False,
 ) -> Source:
     """
     Return the source if it exists and belongs to ``user``, else raise 404.
+
+    ``readonly=True``: demo 观摩账号放行 (GET 端点用)。
     """
-    source = await session.scalar(
-        select(Source).where(
-            Source.id == source_id,
-            Source.user_id == user.id,
+    if readonly and is_readonly_viewer(user):
+        source = await session.scalar(select(Source).where(Source.id == source_id))
+    else:
+        source = await session.scalar(
+            select(Source).where(
+                Source.id == source_id,
+                Source.user_id == user.id,
+            )
         )
-    )
     if source is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -99,7 +135,7 @@ async def require_article_access(
     article = await session.scalar(
         select(Article).where(
             Article.id == article_id,
-            Article.source_id.in_(user_source_ids(user.id)),
+            Article.source_id.in_(user_source_ids(user)),
         )
     )
     if article is None:

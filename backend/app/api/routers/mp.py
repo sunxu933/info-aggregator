@@ -235,7 +235,10 @@ async def wx_login_alias(
             username=f"wx_{openid[:12]}_{secrets.token_hex(4)}",
             email=f"wx_{openid[:16]}@mp.local",
             password_hash=secrets.token_hex(24),  # 不可逆向登录，仅 openid 通道
-            role="user",
+            # demo 只读观摩: 新微信账号可见全部聚合内容的**只读**视图
+            # (公开网页聚合, 不含个人数据)。写端点仍按所有权隔离。
+            # 2026-11-27 提审需要: 审核员打开小程序必须有内容可看。
+            role="demo",
             openid=openid,
         )
         db.add(user)
@@ -397,7 +400,7 @@ async def mp_feed(
 ) -> dict[str, Any]:
     """内容流轻量响应。与 Web /content/items 同一隔离口径，字段裁剪。"""
     base: list[ColumnElement[bool]] = [
-        Article.source_id.in_(user_source_ids(current_user.id)),
+        Article.source_id.in_(user_source_ids(current_user)),
         Article.hidden_by_feedback.is_not(True),
         Article.is_duplicate.is_not(True),
         Article.is_deleted.is_not(True),
@@ -463,7 +466,7 @@ async def mp_top20(
         Article.hidden_by_feedback.is_not(True),
         Article.is_duplicate.is_not(True),
         Article.final_rank_score.is_not(None),
-        Article.source_id.in_(user_source_ids(current_user.id)),
+        Article.source_id.in_(user_source_ids(current_user)),
     ]
     if domain_id:
         base.append(Article.domain_id == domain_id)
@@ -514,7 +517,7 @@ async def mp_article(
         .join(Domain, Domain.id == Article.domain_id)
         .where(
             Article.id == article_id,
-            Article.source_id.in_(user_source_ids(current_user.id)),
+            Article.source_id.in_(user_source_ids(current_user)),
             Article.is_deleted.is_not(True),
         )
     )).first()

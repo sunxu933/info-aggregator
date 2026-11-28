@@ -9,6 +9,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.article import Article
@@ -116,6 +117,24 @@ async def test_manually_suspended_source_is_not_touched(db_session):
     assert s.status == "inactive"
     # 没有写入 auto_suspended 记录 —— 评估只处理 active 源
     assert not (s.discovery_metadata or {}).get("auto_suspended")
+
+
+@pytest.mark.asyncio
+async def test_gov_source_is_exempt_even_when_ineffective(db_session):
+    """政府域名豁免: 相关性打分对政府站有系统性短板, 满足门槛也不自动停。"""
+    from app.models.source import Source as SourceModel
+
+    s = await _mk_source(db_session, "浙江省住房和城乡建设厅")
+    # 把 url 改成 gov.cn
+    row = await db_session.execute(select(SourceModel).where(SourceModel.id == s.id))
+    gov = row.scalar_one()
+    gov.url = "https://zjj.zj.gov.cn/col/col1229178562/"
+    await _mk_articles(db_session, gov, total=30, on_topic=0)
+
+    report = await suspend_ineffective_sources(db_session, dry_run=False)
+    await db_session.refresh(gov)
+    assert gov.status == "active"
+    assert all(item["source_id"] != s.id for item in report.suspended)
 
 
 @pytest.mark.asyncio

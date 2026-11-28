@@ -97,7 +97,7 @@ async def list_items(
         )
     else:
         query = select(Article).order_by(Article.final_rank_score.desc())
-    query = query.where(Article.source_id.in_(user_source_ids(current_user.id)))
+    query = query.where(Article.source_id.in_(user_source_ids(current_user)))
     query = query.where(Article.hidden_by_feedback.is_not(True))
     query = query.where(not_deleted_articles())
 
@@ -276,7 +276,7 @@ async def get_feed(
 
     cutoff_date = utcnow_naive() - timedelta(days=days)
 
-    domain = await require_domain_owner(domain_id, db, current_user)
+    domain = await require_domain_owner(domain_id, db, current_user, readonly=True)
 
     # Get top quality articles
     query = (
@@ -362,7 +362,7 @@ async def get_trending(
             Article.is_duplicate.is_not(True),
             Article.hidden_by_feedback.is_not(True),
             not_deleted_articles(),
-            Article.source_id.in_(user_source_ids(current_user.id)),
+            Article.source_id.in_(user_source_ids(current_user)),
         )
         .order_by(
             Article.final_rank_score.desc(),
@@ -372,7 +372,7 @@ async def get_trending(
     )
 
     if domain_id is not None:
-        await require_domain_owner(domain_id, db, current_user)
+        await require_domain_owner(domain_id, db, current_user, readonly=True)
         query = query.where(Article.domain_id == domain_id)
 
     result = await db.execute(query)
@@ -443,13 +443,13 @@ async def search_content(
             Article.is_duplicate.is_not(True),
             Article.hidden_by_feedback.is_not(True),
             not_deleted_articles(),
-            Article.source_id.in_(user_source_ids(current_user.id)),
+            Article.source_id.in_(user_source_ids(current_user)),
         )
         .order_by(Article.final_rank_score.desc())
     )
 
     if domain_id is not None:
-        await require_domain_owner(domain_id, db, current_user)
+        await require_domain_owner(domain_id, db, current_user, readonly=True)
         query = query.where(Article.domain_id == domain_id)
     if language is not None:
         query = query.where(Article.language == language)
@@ -518,10 +518,10 @@ async def get_content_stats(
         Article.is_duplicate.is_not(True),
         Article.hidden_by_feedback.is_not(True),
         not_deleted_articles(),
-        Article.source_id.in_(user_source_ids(current_user.id)),
+        Article.source_id.in_(user_source_ids(current_user)),
     ]
     if domain_id is not None:
-        await require_domain_owner(domain_id, db, current_user)
+        await require_domain_owner(domain_id, db, current_user, readonly=True)
         base_conditions.append(Article.domain_id == domain_id)
 
     # Total articles

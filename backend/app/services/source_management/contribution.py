@@ -48,6 +48,11 @@ ON_TOPIC_THRESHOLD = 0.3  # 与 /content 入场门槛同一把尺子
 # 负反馈路径的样本门槛: 3 篇被读者点"差"且 0 次上榜 (无对题率要求,
 # 人工判断比相关性代理可靠; 样本要求比路径 1 低但仍是 3 篇起)
 NEGATIVE_FEEDBACK_MIN = 3
+# 政府域名豁免: 相关性打分对政府站有系统性短板 (词面匹配, 住建厅类
+# 源对题率仅 0~8% 但都是一手权威源且上过榜)。dry-run 实测曾把
+# "浙江省住房和城乡建设厅"列入停用名单 —— 一旦误停, 损失的是最
+# 有价值的信源类别。这类源只进报告, 永不自动停用。
+GOV_EXEMPT_MARKER = ".gov.cn"
 
 
 @dataclass
@@ -186,6 +191,12 @@ async def suspend_ineffective_sources(
             continue
         report.evaluated += 1
         if not is_ineffective(c):
+            continue
+        if GOV_EXEMPT_MARKER in (source.url or ""):
+            logger.warning(
+                "信源 %s (%s) 满足停用门槛但为政府域名 —— 按豁免规则跳过",
+                source.id, source.name,
+            )
             continue
 
         reason = (

@@ -270,6 +270,9 @@ class Top20Item(PolicyFields):
     final_score: float = Field(..., description="Final score")
     percentile: float = Field(..., description="Percentile rank")
     excerpt: str | None = Field(None, description="Article excerpt")
+    reasoning: str | None = Field(
+        None, description="LLM 精排推荐理由 (可解释文本, 卡片展示用)"
+    )
 
     @field_serializer("published_at", when_used="json")
     def serialize_top20_time(self, value: datetime | None) -> str | None:

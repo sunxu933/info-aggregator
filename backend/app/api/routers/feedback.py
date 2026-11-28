@@ -212,7 +212,7 @@ async def get_feedback_stats(
     next_date = query_date + timedelta(days=1)
 
     # Stats only for the caller's own domain.
-    await require_domain_owner(domain_id, session, current_user)
+    await require_domain_owner(domain_id, session, current_user, readonly=True)
 
     # Get feedback for articles in domain on this date
     query = select(ScoringFeedback).join(Article).where(

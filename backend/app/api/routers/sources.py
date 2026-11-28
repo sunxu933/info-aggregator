@@ -99,7 +99,13 @@ async def list_sources(
     Returns:
         Paginated list of sources
     """
-    query = select(Source).where(Source.user_id == current_user.id)
+    # demo 只读观摩账号可见全部信源 (只读; 2026-11-27 提审需要)
+    from app.core.authz import is_readonly_viewer
+
+    if is_readonly_viewer(current_user):
+        query = select(Source)
+    else:
+        query = select(Source).where(Source.user_id == current_user.id)
 
     if domain_id is not None:
         query = query.where(Source.domain_id == domain_id)

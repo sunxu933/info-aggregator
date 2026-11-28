@@ -48,7 +48,8 @@ async def test_unknown_openid_never_takes_existing_account(auth_client, db_sessi
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["user"]["username"].startswith("wx_")
-    assert body["user"]["role"] == "user"
+    # 2026-11-27: 新微信账号 = demo 只读观摩角色
+    assert body["user"]["role"] == "demo"
     assert body["user"]["id"] != str(owner.id)
 
     await db_session.refresh(owner)
@@ -67,6 +68,24 @@ async def test_known_openid_reuses_existing_account(auth_client, db_session):
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["user"]["id"] == str(bound.id)
+
+
+@pytest.mark.asyncio
+async def test_new_wx_account_is_demo_role(auth_client, db_session):
+    """新微信账号 = demo 只读观摩角色 (可见全部聚合内容, 写端点仍隔离)。"""
+    resp = await auth_client.post(
+        "/api/v1/mp/wx-login",
+        json={"code": "dummy"},
+        headers={"x-wx-openid": "openid_new_demo"},
+    )
+    assert resp.status_code == 200, resp.text
+    # token 在 body 里 (小程序用 Authorization header 而非 cookie)
+    token = resp.json()["access_token"]
+    me = await auth_client.get(
+        "/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert me.status_code == 200
+    assert me.json()["role"] == "demo"
 
 
 @pytest.mark.asyncio

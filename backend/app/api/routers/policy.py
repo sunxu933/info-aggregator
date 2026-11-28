@@ -25,7 +25,7 @@ from sqlalchemy import ColumnElement, desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
-from app.core.authz import not_deleted_articles
+from app.core.authz import not_deleted_articles, is_readonly_viewer
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
@@ -67,14 +67,18 @@ _POLICY_LIKE = or_(
 )
 
 
-def _user_article_scope(user_id: "str | UUID") -> ColumnElement[bool]:
+def _user_article_scope(user) -> ColumnElement[bool]:
     """租户隔离：只看自己拥有的信源下的文章。
 
     user_id 运行时是 UUID（``User.id`` 为 PG_UUID(as_uuid=True)），兼容
     直接传 str 的调用，故标为 ``str | UUID``。
     """
     return Article.source_id.in_(
-        select(Source.id).where(Source.user_id == user_id)
+        (
+            select(Source.id)
+            if is_readonly_viewer(user)
+            else select(Source.id).where(Source.user_id == user.id)
+        )
     )
 
 
@@ -95,22 +99,26 @@ def _escape_like(value: str) -> str:
 async def _policy_domains_for(
     session: AsyncSession,
     domain_id: int | None,
-    user_id: "str | UUID",
+    user,
 ) -> list[Domain]:
-    """取参与词表合并的域，全部限定为**当前用户自己的**域。
+    """取参与词表合并的域，全部限定为**当前用户可见的**域。
 
-    为什么必须按 user_id 过滤：域词表（semantic_config）是租户私有配置。
+    为什么必须按用户过滤：域词表（semantic_config）是租户私有配置。
     旧行为在 domain_id=None 时合并**所有租户**活跃域的词表 —— 另一租户配的
     排除词表会静默删掉你的文章，也能被盲测推断他人配置；domain_id 指到
     别人的域则直接读到了别人的配置。统一改为：指定域时非本人域 404，
-    合并时只取本人的活跃域。
+    合并时只取本人（或 demo 观摩账号可见）的活跃域。
     """
     if domain_id is not None:
         domain = (
             await session.execute(
                 select(Domain).where(
                     Domain.id == domain_id,
-                    Domain.user_id == user_id,
+                    *(
+                    []
+                    if is_readonly_viewer(user)
+                    else [Domain.user_id == user.id]
+                ),
                 )
             )
         ).scalar_one_or_none()
@@ -125,7 +133,11 @@ async def _policy_domains_for(
             await session.execute(
                 select(Domain).where(
                     Domain.status == "active",
-                    Domain.user_id == user_id,
+                    *(
+                    []
+                    if is_readonly_viewer(user)
+                    else [Domain.user_id == user.id]
+                ),
                 )
             )
         ).scalars()
@@ -133,14 +145,14 @@ async def _policy_domains_for(
 
 
 async def _required_groups_for(
-    session: AsyncSession, domain_id: int | None, user_id: "str | UUID"
+    session: AsyncSession, domain_id: int | None, user
 ) -> dict[str, list[str]]:
     """取域级"必需语义组"（白名单）。
 
     没指定 domain_id 时，用当前用户所有**配置了白名单**的活跃域合并 ——
     目前只有政策域配了。
     """
-    domains = await _policy_domains_for(session, domain_id, user_id)
+    domains = await _policy_domains_for(session, domain_id, user)
 
     merged: dict[str, list[str]] = {}
     for dom in domains:
@@ -155,7 +167,7 @@ async def _required_groups_for(
 
 
 async def _title_exclude_groups_for(
-    session: AsyncSession, domain_id: int | None, user_id: "str | UUID"
+    session: AsyncSession, domain_id: int | None, user
 ) -> dict[str, list[str]]:
     """取域级"标题层排除组"。
 
@@ -163,7 +175,7 @@ async def _title_exclude_groups_for(
     住建系统的非房产领域）。判定只看标题 —— 摘要里顺带一句"公开征求
     意见"就误杀的情况不能有。
     """
-    domains = await _policy_domains_for(session, domain_id, user_id)
+    domains = await _policy_domains_for(session, domain_id, user)
 
     merged: dict[str, list[str]] = {}
     for dom in domains:
@@ -178,14 +190,14 @@ async def _title_exclude_groups_for(
 
 
 async def _off_topic_groups_for(
-    session: AsyncSession, domain_id: int | None, user_id: "str | UUID"
+    session: AsyncSession, domain_id: int | None, user
 ) -> dict[str, list[str]]:
     """取域级"跑题组"。
 
     榜单在聚合期会硬排除跑题文章，速览必须用同一套 —— 否则速览里会出现
     "榜单上没有、筛选器点了却没结果"的条目。判定只看标题。
     """
-    domains = await _policy_domains_for(session, domain_id, user_id)
+    domains = await _policy_domains_for(session, domain_id, user)
 
     merged: dict[str, list[str]] = {}
     for dom in domains:
@@ -229,7 +241,7 @@ async def list_policy_documents(
         not_deleted_articles(),
         _POLICY_READY,
         _POLICY_LIKE,
-        _user_article_scope(current_user.id),
+        _user_article_scope(current_user),
     ]
 
     if domain_id is not None:
@@ -306,7 +318,7 @@ async def list_policy_documents(
     # Top20 看到的"真政策"就是同一批，只是排序不同。
     #
     # 注意要在**分页之前**过滤，否则 total / pages 会算错。
-    required_groups = await _required_groups_for(session, domain_id, current_user.id)
+    required_groups = await _required_groups_for(session, domain_id, current_user)
     if required_groups:
         rows = [
             r
@@ -317,7 +329,7 @@ async def list_policy_documents(
     # 标题层排除组：与 Top20 同一口径，挡掉征求意见稿和住建系统的
     # 非房产领域文件。也要在**分页之前**过滤，否则 total / pages 算错。
     title_exclude_groups = await _title_exclude_groups_for(
-        session, domain_id, current_user.id
+        session, domain_id, current_user
     )
     if title_exclude_groups:
         rows = [
@@ -328,7 +340,7 @@ async def list_policy_documents(
 
     # 跑题组：榜单在聚合期硬排除的，速览也要排除（同一口径）。
     off_topic_groups = await _off_topic_groups_for(
-        session, domain_id, current_user.id
+        session, domain_id, current_user
     )
     if off_topic_groups:
         rows = [
@@ -383,11 +395,11 @@ async def list_policy_facets(
         not_deleted_articles(),
         _POLICY_READY,
         _POLICY_LIKE,
-        _user_article_scope(current_user.id),
+        _user_article_scope(current_user),
     ]
 
     # 与列表端点同一套白名单过滤（口径不一致的筛选项会误导用户）
-    required_groups = await _required_groups_for(session, None, current_user.id)
+    required_groups = await _required_groups_for(session, None, current_user)
     if not required_groups:
         return PolicyFacetsResponse()
 
@@ -408,7 +420,7 @@ async def list_policy_facets(
     rows = [r for r in rows if hits_required_groups(r[4] or "", required_groups)]
 
     # 排除组也要同样口径 —— 否则筛选器里会出现"点了就没结果"的地区/文种
-    title_exclude_groups = await _title_exclude_groups_for(session, None, current_user.id)
+    title_exclude_groups = await _title_exclude_groups_for(session, None, current_user)
     if title_exclude_groups:
         rows = [
             r
@@ -416,7 +428,7 @@ async def list_policy_facets(
             if not hits_title_exclude_groups(r[4] or "", title_exclude_groups)
         ]
 
-    off_topic_groups = await _off_topic_groups_for(session, None, current_user.id)
+    off_topic_groups = await _off_topic_groups_for(session, None, current_user)
     if off_topic_groups:
         rows = [
             r for r in rows if not hits_off_topic_groups(r[4] or "", off_topic_groups)
@@ -442,7 +454,13 @@ async def list_policy_facets(
         d.id: d.name
         for d in (
             await session.execute(
-                select(Domain).where(Domain.user_id == current_user.id)
+                select(Domain).where(
+                    *(
+                        []
+                        if is_readonly_viewer(current_user)
+                        else [Domain.user_id == current_user.id]
+                    )
+                )
             )
         ).scalars().all()
     }

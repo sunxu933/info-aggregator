@@ -101,7 +101,14 @@ async def list_domains(
     Returns:
         Paginated list of domains
     """
-    query = select(Domain).where(Domain.user_id == current_user.id)
+    # demo 只读观摩账号可见全部领域的**只读**视图 (2026-11-27, 提审需要:
+    # 审核员打开小程序必须有内容; 写端点仍 owner-only)
+    from app.core.authz import is_readonly_viewer
+
+    if is_readonly_viewer(current_user):
+        query = select(Domain)
+    else:
+        query = select(Domain).where(Domain.user_id == current_user.id)
 
     if status_filter:
         query = query.where(Domain.status == status_filter)
