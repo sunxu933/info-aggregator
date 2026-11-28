@@ -65,7 +65,15 @@ async def list_items(
     domain_id: int | None = Query(None, description="Filter by domain ID"),
     source_id: int | None = Query(None, description="Filter by source ID"),
     language: str | None = Query(None, description="Filter by language"),
-    min_score: float | None = Query(0.5, ge=0, le=1, description="Minimum final rank score"),
+    min_score: float | None = Query(
+        None,
+        ge=0,
+        le=1,
+        description=(
+            "Absolute final-score floor (legacy). When omitted, the relative "
+            "gate applies: Top20 or domain percentile >= 80"
+        ),
+    ),
     is_top20: bool | None = Query(None, description="Filter by Top20 status"),
     sort: str = Query("time", description="Sort order: time (newest first, default) or score (quality desc)"),
     skip: int = Query(0, ge=0, description="Number of results to skip"),
@@ -108,10 +116,21 @@ async def list_items(
         query = query.where(Article.source_id == source_id)
     if language is not None:
         query = query.where(Article.language == language)
-    # min_score 是带默认值 0.5 的可选 query 参数，FastAPI 校验后运行时恒为
-    # float（不会是 None），cast 仅为类型收窄。
-    if cast("float", min_score) > 0:
-        query = query.where(Article.final_rank_score >= min_score)
+    # 2026-11-28: 默认门槛从"全局绝对分 >= 0.5"改为**域内相对** ——
+    # 各域分数刻度不可比 (政策域中位 0.45 vs AI 域 0.77), 全局 0.5 曾把
+    # 信息流变成 89% AI 域、政策域 Top20 前 5 只进 1 篇。相对口径 =
+    # Top20 文章 或 域内百分位 >= 80 (每域的头部约 20%)。
+    # 显式传 min_score 仍是绝对分过滤 (兼容旧调用方)。
+    if min_score is not None:
+        if min_score > 0:
+            query = query.where(Article.final_rank_score >= min_score)
+    else:
+        query = query.where(
+            or_(
+                Article.is_top20.is_(True),
+                Article.final_rank_percentile >= 80,
+            )
+        )
     if is_top20 is not None:
         query = query.where(Article.is_top20 == is_top20)
 

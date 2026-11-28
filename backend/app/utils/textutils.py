@@ -29,6 +29,39 @@ _TITLE_SEGMENT_RE = re.compile(r"\s*[|｜\-–—_]\s+")
 # 容得下 "Harvard Business Review" 级别的站点名, 同时不伤正文长段。
 _TITLE_SUFFIX_MAX = 16
 
+# 中文站名的典型结尾: "…通知-广东省住房和城乡建设厅" (无空格分隔)。
+# 机构名结尾字符/词的判定 —— "广东省住房和城乡建设厅" 结尾是"建设厅",
+# 按"住建厅"整词匹配永远打不中, 所以用**结尾字符/短词**判定。
+_ORG_TAIL_RE = re.compile(
+    r"(?:局|厅|委员会|人民政府|研究院|研究所|大学|学院|中心|网站|门户"
+    r"|新闻网|电视台|日报|晚报|时报|平台|协会|学会|馆)$"
+)
+
+# 无空格分隔的机构尾: "…通告-深圳市住房和建设局" (生产 Top20 实测)。
+# 空格分段规则对它无效 (分隔符后无空白), 需单独处理。
+_NO_SPACE_TAIL_MAX = 26  # "广东省住房和城乡建设厅" 11 字, 26 容得下最长的
+_HEAD_MIN = 6            # 标题本体太短时不剥 (避免把短标题剥空)
+
+
+def _strip_nospace_org_tail(text: str) -> str:
+    """剥掉无空格分隔的机构名尾段: "A-某某住建厅" → "A"。
+
+    从最后一个分隔符往右看, 尾段以机构后缀收尾 (局/厅/委/府/大学/
+    网站…) 且长度合理即剥。尾段不是机构名 ("COVID-19" 的 "19") 则
+    不动 —— 保守优先, 剥错比漏剥更伤。
+    """
+    for i in range(len(text) - 1, 3, -1):
+        if text[i] in "|｜-–—_":
+            tail = text[i + 1:]
+            head = text[:i].rstrip("-–—_|｜ ")
+            if (
+                6 <= len(tail) <= _NO_SPACE_TAIL_MAX
+                and _ORG_TAIL_RE.search(tail)
+                and len(head) >= _HEAD_MIN
+            ):
+                return head
+    return text
+
 
 def count_words(text: str | None) -> int:
     """字数: CJK 逐字 + 其余按词。中英文同一把尺子。"""
@@ -74,7 +107,9 @@ _TITLE_ENTITIES = {
     "&hellip;": "…",
 }
 _TITLE_ENTITY_RE = re.compile(
-    "|".join(re.escape(k) for k in _TITLE_ENTITIES), re.IGNORECASE
+    "|".join(re.escape(k) for k in _TITLE_ENTITIES)
+    + r"|&#\d+;|&#x[0-9a-fA-F]+;",
+    re.IGNORECASE,
 )
 
 
@@ -83,9 +118,17 @@ def _decode_title_fragments(text: str) -> str:
     # ("文章标题<br/>站名" 的典型形态); 其余标签剥掉, 常见实体解码。
     text = _TITLE_BR_RE.sub(" - ", text)
     text = _TITLE_TAG_RE.sub("", text)
-    text = _TITLE_ENTITY_RE.sub(
-        lambda m: _TITLE_ENTITIES[m.group(0).lower()], text
-    )
+    def _decode_entity(m: re.Match) -> str:
+        token = m.group(0)
+        named = _TITLE_ENTITIES.get(token.lower())
+        if named:
+            return named
+        # 数字/十六进制实体: &#39; / &#x27;
+        if token.startswith("&#x", 1) or token.lower().startswith("&#x"):
+            return chr(int(token[3:-1], 16))
+        return chr(int(token[2:-1]))
+
+    text = _TITLE_ENTITY_RE.sub(_decode_entity, text)
     return re.sub(r"[\t \u00a0]+", " ", text).strip()
 
 
@@ -103,13 +146,17 @@ def clean_title(title: str | None) -> str:
     text = _decode_title_fragments(title)
     if not text:
         return ""
+    # 无空格机构尾优先: "…通告-深圳市住房和建设局" 不经过空格分段
+    text = _strip_nospace_org_tail(text)
     while True:
         segments = _TITLE_SEGMENT_RE.split(text)
         if len(segments) < 2:
             break
         last = segments[-1].strip()
-        # 末段是站名/栏目的典型形态: 短。再长一点就可能是标题本体。
-        if len(last) > _TITLE_SUFFIX_MAX or not last:
+        # 末段是站名/栏目的典型形态: 短, 或以机构后缀词收尾。
+        # 2026-11-28 补后者: 生产 Top20 实测 "…融合-广东省住房和城乡建设厅"
+        # 这类无空格分隔的政府站名, 由 _strip_nospace_org_tail 处理。
+        if (len(last) > _TITLE_SUFFIX_MAX) or not last:
             break
         text = " - ".join(segments[:-1]).strip()
         if not text:

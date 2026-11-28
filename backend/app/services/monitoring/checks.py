@@ -494,10 +494,20 @@ async def check_wechat_api() -> dict[str, Any]:
     —— 探针只覆盖 DeepSeek/MiniMax。探测点用 sns/oauth2 的空参数请求:
     预期 HTTP 200 + errcode JSON (参数错没关系, 我们只测连通)。
     """
-    return await _probe_http(
+    result = await _probe_http(
         "微信API",
         "GET",
         "https://api.weixin.qq.com/sns/oauth2/access_token?appid=x&secret=x&code=x&grant_type=authorization_code",
         headers=None,
         json_body=None,
     )
+    # 信息级探针: 静默登录走云托管网关注入头, 不依赖此通道; TLS 拦截
+    # (2026-11-27 查明: 出口自签证书) 对业务无影响。alarm=False 使它
+    # 不参与整体状态评分, 只保留诊断可见性。
+    if result.get("alarm"):
+        result = ok(
+            reachable=False,
+            note=f"informational: {result.get('message')}",
+            **{k: v for k, v in result.items() if k not in ("status", "alarm", "message")},
+        )
+    return result

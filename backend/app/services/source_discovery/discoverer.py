@@ -4,6 +4,7 @@ Main Source Discoverer orchestrates all discovery strategies.
 Coordinates multiple discovery strategies to find new information sources,
 validates discoveries, and manages promotion to active sources.
 """
+import html
 import json
 import logging
 from dataclasses import dataclass, field
@@ -1032,7 +1033,9 @@ class SourceDiscoverer:
             "domain_id": domain_id,
             # P0 #7 (2026-06-30): 优先用对齐模型的 `name` 字段, 老 strategy
             # 仍传 `title`, 兼容读取.
-            "name": (
+            # html.unescape: 信源名常带 HTML 实体 (&#x3010;【…】&amp; 等),
+            # 原样入库会让列表/卡片显示乱码 (2026-11-28 生产实测)
+            "name": html.unescape(
                 (discovery_dict.get("name") or discovery_dict.get("title") or discovery_dict["url"])[:200]
             ),
             "url": discovery_dict["url"][:500],

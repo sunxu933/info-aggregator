@@ -59,7 +59,7 @@ export const api = {
       path: '/content/items',
       query: {
         domain_id: params.domainId,
-        min_score: params.minScore ?? 0.5,
+        min_score: params.minScore,
         is_top20: params.top20Only ? true : undefined,
         sort: 'time',
         skip: params.skip ?? 0,

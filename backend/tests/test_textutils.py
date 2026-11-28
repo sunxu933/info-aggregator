@@ -45,6 +45,35 @@ def test_clean_title_keeps_substantive_titles():
     assert clean_title(None) == ""
 
 
+def test_clean_title_strips_nospace_gov_suffix():
+    """生产 Top20 实测: 无空格分隔的政府站名尾段。"""
+    assert clean_title(
+        "广东出台两项重要指引，推动历史文化保护与城市更新深度融合-广东省住房和城乡建设厅"
+    ) == "广东出台两项重要指引，推动历史文化保护与城市更新深度融合"
+    assert clean_title(
+        "关于安居型商品房配售有关事项的通告-深圳市住房和建设局"
+    ) == "关于安居型商品房配售有关事项的通告"
+    assert clean_title("关于XX管理办法的通知_某某省住建厅") == "关于XX管理办法的通知"
+    assert clean_title("住建部关于印发管理办法的通知-某某市住建局") == (
+        "住建部关于印发管理办法的通知"
+    )
+
+
+def test_clean_title_keeps_non_org_nospace_tail():
+    """尾段不是机构名 ("COVID-19" / "-健康报") 则不动 —— 保守优先。"""
+    assert clean_title("COVID-19 variants study shows progress") == (
+        "COVID-19 variants study shows progress"
+    )
+    assert clean_title("研究显示AI辅助诊断准确率提升-健康报") == (
+        "研究显示AI辅助诊断准确率提升-健康报"
+    )
+
+
+def test_clean_title_decodes_numeric_entities():
+    assert clean_title("标题 &#x3010;试点&#x3011; 通知") == "标题 【试点】 通知"
+    assert clean_title("标题 &#39;引用&#39; 通知") == "标题 '引用' 通知"
+
+
 def test_clean_title_never_empties():
     # 极端形态: 全是短段 —— 至少保留一段, 不会清空
     assert clean_title("a - b - c").strip() != ""

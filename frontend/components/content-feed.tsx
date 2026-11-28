@@ -10,7 +10,7 @@ import apiClient from '@/lib/api'
 
 interface ContentFeedProps {
   domainId?: number | null
-  minScore?: number
+  minScore?: number | undefined
   pageSize?: number
   showTop20Toggle?: boolean
   /** 外部重置信号（如切换领域时重置分页） */
@@ -23,7 +23,7 @@ interface ContentFeedProps {
  */
 export function ContentFeed({
   domainId = null,
-  minScore = 0.5,
+  minScore,
   pageSize = 20,
   showTop20Toggle = true,
   resetKey,

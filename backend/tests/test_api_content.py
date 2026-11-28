@@ -266,7 +266,7 @@ class TestListItems:
         await db_session.commit()
 
         response = await client.get(
-            "/api/v1/content/items", params={"domain_id": domain1.id}
+            "/api/v1/content/items", params={"min_score": 0,"domain_id": domain1.id}
         )
         assert response.status_code == 200
 
@@ -301,7 +301,7 @@ class TestListItems:
         await db_session.commit()
 
         response = await client.get(
-            "/api/v1/content/items", params={"source_id": source2.id}
+            "/api/v1/content/items", params={"min_score": 0,"source_id": source2.id}
         )
         assert response.status_code == 200
 
@@ -334,7 +334,7 @@ class TestListItems:
         await db_session.commit()
 
         response = await client.get(
-            "/api/v1/content/items", params={"language": "zh"}
+            "/api/v1/content/items", params={"min_score": 0,"language": "zh"}
         )
         assert response.status_code == 200
 
@@ -437,7 +437,7 @@ class TestListItems:
 
         # First page
         response = await client.get(
-            "/api/v1/content/items", params={"skip": 0, "limit": 2}
+            "/api/v1/content/items", params={"min_score": 0,"skip": 0, "limit": 2}
         )
         assert response.status_code == 200
         data = response.json()
@@ -448,17 +448,57 @@ class TestListItems:
 
         # Second page
         response = await client.get(
-            "/api/v1/content/items", params={"skip": 2, "limit": 2}
+            "/api/v1/content/items", params={"min_score": 0, "skip": 2, "limit": 2}
         )
         assert response.status_code == 200
         data = response.json()
         assert data["total"] == 5
         assert len(data["items"]) == 2
 
-    async def test_default_min_score_filter(
+    async def test_default_relative_gate(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
-        """Default min_score of 0.5 filters out low-scoring articles."""
+        """2026-11-28: 默认门槛 = Top20 或 域内百分位 >= 80。
+
+        全局绝对 0.5 曾让信息流 89% 被 AI 域霸占 (各域分数刻度不可比)。
+        """
+        domain = _seed_domain(db_session, "Domain")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = _seed_source(db_session, domain.id, "Source")
+        db_session.add(source)
+        await db_session.flush()
+
+        a_head = _seed_article(
+            db_session, source.id, domain.id, "Domain Head",
+            final_rank_score=0.45, final_rank_percentile=90,
+        )
+        a_top20 = _seed_article(
+            db_session, source.id, domain.id, "Top20 Member",
+            final_rank_score=0.35, final_rank_percentile=50, is_top20=True,
+        )
+        a_tail = _seed_article(
+            db_session, source.id, domain.id, "Domain Tail",
+            final_rank_score=0.8, final_rank_percentile=30,
+        )
+        db_session.add(a_head)
+        db_session.add(a_top20)
+        db_session.add(a_tail)
+        await db_session.commit()
+
+        # 默认 (无 min_score): 域内头部 + Top20 可见; 高绝对分但非头部不可见
+        response = await client.get("/api/v1/content/items")
+        assert response.status_code == 200
+
+        data = response.json()
+        titles = {i["title"] for i in data["items"]}
+        assert titles == {"Domain Head", "Top20 Member"}
+
+    async def test_legacy_absolute_min_score(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """显式 min_score 仍是绝对分过滤 (兼容旧调用方)。"""
         domain = _seed_domain(db_session, "Domain")
         db_session.add(domain)
         await db_session.flush()
@@ -469,18 +509,19 @@ class TestListItems:
 
         a_low = _seed_article(
             db_session, source.id, domain.id, "Low Score",
-            final_rank_score=0.2,
+            final_rank_score=0.2, final_rank_percentile=90,
         )
         a_high = _seed_article(
             db_session, source.id, domain.id, "High Score",
-            final_rank_score=0.8,
+            final_rank_score=0.8, final_rank_percentile=90,
         )
         db_session.add(a_low)
         db_session.add(a_high)
         await db_session.commit()
 
-        # Default min_score is 0.5, so only the high-scoring article appears
-        response = await client.get("/api/v1/content/items")
+        response = await client.get(
+            "/api/v1/content/items", params={"min_score": 0.5}
+        )
         assert response.status_code == 200
 
         data = response.json()
