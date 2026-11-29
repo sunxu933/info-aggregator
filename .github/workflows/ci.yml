@@ -1,8 +1,9 @@
 name: CI
 
 # 最小 CI (2026-11-27): 此前仓库无任何 CI —— 测试 8.6 万行但只在本地跑,
-# 回归要靠人肉记得执行。三条链: 后端 pytest / 小程序 tsc+vitest / PC tsc。
-# e2e (playwright) 不在 CI 里 —— 需要起完整栈, 留本地。
+# 回归要靠人肉记得执行。三条链: 后端 pytest / 小程序 tsc+vitest / PC tsc+e2e。
+# PC e2e (2026-11-29 起进 CI): 全部接口走 mock, 不需要真实后端;
+# 本机跑不了 (Playwright 浏览器 CDN 不可达), 只能靠 CI。
 
 on:
   push:
@@ -64,3 +65,8 @@ jobs:
       - name: Typecheck
         working-directory: frontend
         run: npx tsc --noEmit
+      - name: E2E (Playwright)
+        working-directory: frontend
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e

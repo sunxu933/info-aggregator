@@ -382,6 +382,13 @@ async def get_trending(
             Article.hidden_by_feedback.is_not(True),
             not_deleted_articles(),
             Article.source_id.in_(user_source_ids(current_user)),
+            # 2026-11-29: 与内容流同口径的域内相对门槛 —— 此前"窗口内分数
+            # 最高"的弱域垃圾 (研讨会报名页/行情页) 能直接占据趋势位;
+            # 门槛后趋势是精选流的子集 (Top20 或域内百分位 >= 80)。
+            or_(
+                Article.is_top20.is_(True),
+                Article.final_rank_percentile >= 80,
+            ),
         )
         .order_by(
             Article.final_rank_score.desc(),

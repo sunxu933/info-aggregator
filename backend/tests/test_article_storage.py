@@ -411,6 +411,49 @@ class TestUpdateArticle:
         assert result.author == "Author Name"
 
     @pytest.mark.asyncio
+    async def test_heals_future_published_at(self) -> None:
+        """自愈闸: 存量行的未来日期在更新路径被置空。
+
+        2026-11-25 起插入路径丢弃不可信日期, 但此前入库的遗留行 (研讨会页)
+        走更新路径时永远不被治愈 —— 现在每次重抓都会重跑同一把尺子。
+        """
+        from datetime import timedelta, UTC
+
+        existing = Article(
+            id=1, source_id=1, title="Test", url="https://example.com",
+            content="content",
+            published_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(days=30),
+            processing_status="pending", is_duplicate=False,
+            extra_metadata={},
+        )
+        mock_session = AsyncMock(spec=AsyncSession)
+        storage = ArticleStorage(db_session=mock_session)
+
+        result = await storage._update_article(existing, _make_article_data())
+
+        assert result.published_at is None
+
+    @pytest.mark.asyncio
+    async def test_keeps_plausible_published_at(self) -> None:
+        """自愈闸不伤及可信日期。"""
+        from datetime import timedelta, UTC
+
+        plausible = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=2)
+        existing = Article(
+            id=1, source_id=1, title="Test", url="https://example.com",
+            content="content",
+            published_at=plausible,
+            processing_status="pending", is_duplicate=False,
+            extra_metadata={},
+        )
+        mock_session = AsyncMock(spec=AsyncSession)
+        storage = ArticleStorage(db_session=mock_session)
+
+        result = await storage._update_article(existing, _make_article_data())
+
+        assert result.published_at == plausible
+
+    @pytest.mark.asyncio
     async def test_merges_metadata(self) -> None:
         existing = Article(
             id=1, source_id=1, title="Test", url="https://example.com",

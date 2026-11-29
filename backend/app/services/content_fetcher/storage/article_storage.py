@@ -263,6 +263,14 @@ class ArticleStorage:
         # Update fields if they're missing
         update_needed = False
 
+        # 自愈闸 (2026-11-29): 插入路径自 2026-11-25 起丢弃明显未来/过旧的
+        # 源站日期, 但更新路径此前只补缺失字段、不碰 published_at —— 闸上线
+        # 前入库的未来日期 (研讨会页写活动日期) 永远不会被治愈。这里对存量
+        # 行重跑同一把尺子, 不可信日期置空 (展示层回退 fetched_at)。
+        if existing.published_at is not None and sanitize_published_at(existing.published_at) is None:
+            existing.published_at = None
+            update_needed = True
+
         if not existing.content and article_data.content:
             existing.content = article_data.content
             update_needed = True

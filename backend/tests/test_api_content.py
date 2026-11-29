@@ -815,17 +815,20 @@ class TestGetTrending:
         articles = [
             _seed_article(
                 db_session, source.id, domain.id, "Trending 1",
-                final_rank_score=0.9, published_at=now - timedelta(hours=2),
+                final_rank_score=0.9, final_rank_percentile=90.0,
+                published_at=now - timedelta(hours=2),
                 is_duplicate=False,
             ),
             _seed_article(
                 db_session, source.id, domain.id, "Trending 2",
-                final_rank_score=0.7, published_at=now - timedelta(hours=5),
+                final_rank_score=0.7, final_rank_percentile=85.0,
+                published_at=now - timedelta(hours=5),
                 is_duplicate=False,
             ),
             _seed_article(
                 db_session, source.id, domain.id, "Duplicate Trending",
-                final_rank_score=0.8, published_at=now - timedelta(hours=3),
+                final_rank_score=0.8, final_rank_percentile=95.0,
+                published_at=now - timedelta(hours=3),
                 is_duplicate=True,
             ),
         ]
@@ -862,12 +865,14 @@ class TestGetTrending:
         now = datetime.utcnow()
         a1 = _seed_article(
             db_session, source1.id, domain1.id, "Tech Trending",
-            final_rank_score=0.8, published_at=now - timedelta(hours=1),
+            final_rank_score=0.8, final_rank_percentile=90.0,
+            published_at=now - timedelta(hours=1),
             is_duplicate=False,
         )
         a2 = _seed_article(
             db_session, source2.id, domain2.id, "Science Trending",
-            final_rank_score=0.9, published_at=now - timedelta(hours=1),
+            final_rank_score=0.9, final_rank_percentile=90.0,
+            published_at=now - timedelta(hours=1),
             is_duplicate=False,
         )
         db_session.add(a1)
@@ -897,7 +902,8 @@ class TestGetTrending:
         # Article within 48 hours
         recent = _seed_article(
             db_session, source.id, domain.id, "Recent 48h",
-            final_rank_score=0.9, published_at=now - timedelta(hours=36),
+            final_rank_score=0.9, final_rank_percentile=90.0,
+            published_at=now - timedelta(hours=36),
             is_duplicate=False,
         )
         # Article older than 48 hours
@@ -942,6 +948,7 @@ class TestGetTrending:
             article = _seed_article(
                 db_session, source.id, domain.id, f"Trending {i}",
                 final_rank_score=0.9 - i * 0.1,
+                final_rank_percentile=90.0,
                 published_at=now - timedelta(hours=i),
                 is_duplicate=False,
             )
@@ -956,6 +963,48 @@ class TestGetTrending:
         data = response.json()
         assert len(data["items"]) == 3
         assert data["items"][0]["title"] == "Trending 0"
+
+    async def test_relative_gate_excludes_weak_percentile(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """与内容流同口径的相对门槛: 域内百分位 < 80 且非 Top20 不进趋势。
+
+        研讨会报名页等"窗口内分数最高"的弱域垃圾曾直接占据趋势位;
+        门槛后趋势是精选流的子集。
+        """
+        domain = _seed_domain(db_session, "Tech")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = _seed_source(db_session, domain.id, "TechSource")
+        db_session.add(source)
+        await db_session.flush()
+
+        now = datetime.utcnow()
+        gated_out = _seed_article(
+            db_session, source.id, domain.id, "Gated Out Trending",
+            final_rank_score=0.9,
+            final_rank_percentile=50.0,
+            published_at=now - timedelta(hours=1),
+            is_duplicate=False,
+        )
+        gated_in = _seed_article(
+            db_session, source.id, domain.id, "Gated In Trending",
+            final_rank_score=0.6,
+            final_rank_percentile=95.0,
+            published_at=now - timedelta(hours=2),
+            is_duplicate=False,
+        )
+        db_session.add(gated_out)
+        db_session.add(gated_in)
+        await db_session.commit()
+
+        response = await client.get("/api/v1/content/trending")
+        assert response.status_code == 200
+
+        titles = [item["title"] for item in response.json()["items"]]
+        assert "Gated In Trending" in titles
+        assert "Gated Out Trending" not in titles
 
     async def test_empty_database(self, client: AsyncClient) -> None:
         """Return empty trending list when no articles exist."""

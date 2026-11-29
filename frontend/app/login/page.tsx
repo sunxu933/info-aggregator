@@ -87,12 +87,12 @@ function LoginInner() {
             <div className="rounded-md border border-dashed bg-muted/40 p-3 text-xs text-muted-foreground">
               <p className="font-medium text-foreground">登录说明</p>
               <p className="mt-1">首次使用请先注册账号；管理员账号由后端管理员创建。</p>
-              {/* 默认不显示测试账号: 生产口令不能出现在页面源码里。
-                  仅当显式设置 NEXT_PUBLIC_SHOW_TEST_ACCOUNT=true 时展示 */}
+              {/* 默认不显示测试账号; 即使显式开启也只提示账号名 —— 口令一律
+                  不写入前端包 (2026-11-29: 此前连包里都留着口令字符串) */}
               {process.env.NEXT_PUBLIC_SHOW_TEST_ACCOUNT === 'true' && (
                 <p className="mt-1">
-                  测试账号：<span className="font-mono">admin / Admin@123456</span>
-                  <span className="ml-1 opacity-80">（管理员）</span>
+                  管理员账号：<span className="font-mono">admin</span>
+                  <span className="ml-1 opacity-80">（口令不写入前端代码）</span>
                 </p>
               )}
             </div>
