@@ -74,7 +74,9 @@ function DailyTop20Inner() {
         />
       )}
 
-      {!domains?.items?.length && (
+      {/* 仅当查询已返回且确为空时才提示; domains 未返回时这里是 false,
+          避免"暂无活跃领域"在加载期间先闪一下再被替换掉 */}
+      {domains?.items?.length === 0 && (
         <Card>
           <CardContent className="py-12 text-center">
             <p className="text-muted-foreground mb-2">暂无活跃领域</p>

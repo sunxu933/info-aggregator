@@ -21,6 +21,7 @@ import {
   parseKeywordsInput,
   type DomainFormValues,
 } from '@/components/domain-form-fields'
+import { invalidateDomainLists } from '@/lib/query-keys'
 
 interface DomainLike {
   id: number
@@ -62,8 +63,8 @@ export function EditDomainDialog({ open, onOpenChange, domain, onSuccess }: Edit
   const updateMutation = useMutation({
     mutationFn: (payload: any) => apiClient.domains.update(domain!.id, payload),
     onSuccess: (data) => {
-      // 同时刷新领域列表与详情，确保两个视图都看到最新数据
-      queryClient.invalidateQueries({ queryKey: ['domains'] })
+      // 刷新全部展示领域列表的缓存 + 当前领域的详情/统计
+      invalidateDomainLists(queryClient)
       queryClient.invalidateQueries({ queryKey: ['domain', domain!.id] })
       queryClient.invalidateQueries({ queryKey: ['domain-stats', domain!.id] })
       toast({

@@ -20,6 +20,7 @@ import {
   parseKeywordsInput,
   type DomainFormValues,
 } from '@/components/domain-form-fields'
+import { invalidateDomainLists } from '@/lib/query-keys'
 
 interface CreateDomainDialogProps {
   open: boolean
@@ -38,7 +39,8 @@ export function CreateDomainDialog({ open, onOpenChange, onSuccess }: CreateDoma
   const createMutation = useMutation({
     mutationFn: (payload: any) => apiClient.domains.create(payload),
     onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['domains'] })
+      // 刷新全部展示领域列表的缓存 (各页面缓存键不同, ['domains'] 谁都不命中)
+      invalidateDomainLists(queryClient)
       toast({ title: '领域已创建', description: `「${data.name}」已成功创建` })
       reset()
       onOpenChange(false)

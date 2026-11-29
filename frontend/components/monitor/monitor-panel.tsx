@@ -73,6 +73,15 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
     refetchInterval: 30000,
     retry: 1,
   })
+  // 告警列表 / overall_status / checked_at 只在 /monitor/status 返回
+  // (/monitor/metrics 的顶层只有指标明细)。此前从 metrics 里读告警,
+  // 读出来恒为空 —— 监控页永远"无活跃告警", 也无法确认告警。
+  const { data: summary } = useQuery<MonitorStatus>({
+    queryKey: ['monitor-summary'],
+    queryFn: () => apiClient.monitor.getStatus(),
+    refetchInterval: 30000,
+    retry: 1,
+  })
   const { data: historyData } = useQuery({
     queryKey: ['monitor-history'],
     queryFn: () => apiClient.monitor.getHistory(24),
@@ -80,7 +89,10 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
   })
   const ackMutation = useMutation({
     mutationFn: (id: number) => apiClient.monitor.ackAlert(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['monitor-status'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['monitor-status'] })
+      void qc.invalidateQueries({ queryKey: ['monitor-summary'] })
+    },
     onError: (err: any) => {
       // 确认失败不能静默：与其他面板保持同一套 toast 错误提示
       toast({
@@ -95,10 +107,12 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
   const infra = m.infrastructure || {}
   const fresh = m.freshness || {}
   const ext = m.external || {}
-  const overall = status?.overall_status || 'unknown'
+  const overall = summary?.overall_status || status?.overall_status || 'unknown'
   const oStyle = STATUS_STYLE[overall] || STATUS_STYLE.unknown
-  const checkedAt = status?.checked_at
-    ? formatDistanceToNow(parseApiDate(status.checked_at), { addSuffix: true, locale: zhCN })
+  const alertCount = summary?.alert_count ?? 0
+  const checkedAtRaw = summary?.checked_at ?? status?.checked_at
+  const checkedAt = checkedAtRaw
+    ? formatDistanceToNow(parseApiDate(checkedAtRaw), { addSuffix: true, locale: zhCN })
     : '尚未巡检'
 
   const chartData = (historyData?.history || []).map((h: any) => ({
@@ -108,7 +122,7 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
     'LLM空分率': h.values?.['llm_failure_rate'] != null ? +(h.values['llm_failure_rate'] * 100).toFixed(1) : null,
     '信源失效率': h.values?.['source_failure_rate'] != null ? +(h.values['source_failure_rate'] * 100).toFixed(1) : null,
   }))
-  const alerts = status?.active_alerts || []
+  const alerts = summary?.active_alerts || []
 
   return (
     <div className="space-y-6">
@@ -130,7 +144,7 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
           <div className="flex-1">
             <p className="text-lg font-semibold">系统状态: {oStyle.label}</p>
             <p className="text-sm text-muted-foreground">
-              {status?.alert_count ? `${status.alert_count} 项告警需要关注` : '所有服务运行正常'}
+              {alertCount ? `${alertCount} 项告警需要关注` : '所有服务运行正常'}
               {' · '}最后巡检 {checkedAt}
             </p>
           </div>
@@ -197,7 +211,7 @@ export function MonitorPanel({ compact = false }: { compact?: boolean }) {
       <div>
         <h3 className="text-base font-semibold mb-3 flex items-center gap-2">
           <Bell className="h-5 w-5" /> 活跃告警
-          {status?.alert_count ? <Badge variant="destructive">{status.alert_count}</Badge> : null}
+          {alertCount ? <Badge variant="destructive">{alertCount}</Badge> : null}
         </h3>
         <Card>
           <CardContent className="p-0">

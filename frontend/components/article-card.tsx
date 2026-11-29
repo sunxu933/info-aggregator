@@ -35,6 +35,11 @@ interface ArticleCardProps {
     uniqueness_score?: number
     /** LLM 精排的推荐理由 (可解释文本, 替代裸分数给用户讲"为什么推荐") */
     reasoning?: string | null
+    /** 内容流/搜索/趋势接口里同一字段的名称 (Top20 接口叫 reasoning) */
+    p2_reasoning?: string | null
+    /** 域内百分位: 内容流/详情叫 final_rank_percentile, Top20 叫 percentile */
+    final_rank_percentile?: number | null
+    percentile?: number | null
     is_top20?: boolean
     daily_rank?: number
     content_summary?: string
@@ -90,6 +95,10 @@ function freshnessClasses(d: Date): string {
 export function ArticleCard({ article, showRank = false, actions }: ArticleCardProps) {
   const score = article.final_score ?? article.final_rank_score
   const summary = article.content_summary || article.excerpt
+  // 推荐理由: Top20 接口字段叫 reasoning, 其余接口叫 p2_reasoning
+  const reasoning = article.reasoning ?? article.p2_reasoning
+  // 域内百分位: 内容流/详情叫 final_rank_percentile, Top20 叫 percentile
+  const percentile = article.final_rank_percentile ?? article.percentile ?? null
 
   // ---- 时间口径 ----
   // 发布时间（真实）优先；源站没给日期（estimated）时回退收录时间并如实
@@ -188,7 +197,7 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
               )}
 
               {score !== undefined && score !== null && (
-                <QualityBadge score={score} />
+                <QualityBadge score={score} percentile={percentile} />
               )}
 
               {article.is_top20 && (
@@ -198,7 +207,7 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
               )}
             </div>
 
-            {article.reasoning && (
+            {reasoning && (
               <div
                 className="mt-2 w-full rounded-md bg-muted/60 px-2 py-1.5 text-xs text-muted-foreground"
                 title="LLM 精排推荐理由"

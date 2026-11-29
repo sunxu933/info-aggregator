@@ -85,7 +85,8 @@ export default function DomainDetailPage() {
           <TabsTrigger value="top20">今日Top20</TabsTrigger>
         </TabsList>
         <TabsContent value="feed">
-          <ContentFeed domainId={domainId} minScore={0.6} showTop20Toggle={false} />
+          {/* 不传 minScore: 与首页内容流一致, 走服务端的域内相对门槛 */}
+          <ContentFeed domainId={domainId} showTop20Toggle={false} />
         </TabsContent>
         <TabsContent value="top20">
           <Top20List domainId={domainId} />

@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
+import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -10,13 +11,20 @@ import { Label } from '@/components/ui/label'
 import { useAuth } from '@/lib/auth-context'
 import apiClient from '@/lib/api'
 
-export default function LoginPage() {
+function LoginInner() {
   const router = useRouter()
+  const searchParams = useSearchParams()
   const { login } = useAuth()
   const [username, setUsername] = React.useState('')
   const [password, setPassword] = React.useState('')
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState('')
+  // 401 拦截器跳转时带的参数: 登录成功后回到原页面, 并提示会话已过期
+  const nextParam = searchParams.get('next')
+  const expired = searchParams.get('expired') === '1'
+  // 只允许站内路径, 防开放重定向
+  const next =
+    nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//') ? nextParam : null
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -25,7 +33,7 @@ export default function LoginPage() {
     try {
       const data = await apiClient.auth.login({ username, password })
       login(data.user)
-      router.push('/')
+      router.push(next || '/')
     } catch (err: any) {
       setError(err?.response?.data?.detail || '登录失败，请检查用户名和密码')
     } finally {
@@ -42,6 +50,9 @@ export default function LoginPage() {
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
+            {expired && (
+              <p className="text-sm text-amber-600">登录已过期，请重新登录</p>
+            )}
             <div className="space-y-2">
               <Label htmlFor="username">用户名 / 邮箱</Label>
               <Input
@@ -74,13 +85,12 @@ export default function LoginPage() {
             <div className="rounded-md border border-dashed bg-muted/40 p-3 text-xs text-muted-foreground">
               <p className="font-medium text-foreground">登录说明</p>
               <p className="mt-1">首次使用请先注册账号；管理员账号由后端管理员创建。</p>
-              {process.env.NEXT_PUBLIC_SHOW_TEST_ACCOUNT !== 'false' && (
+              {/* 默认不显示测试账号: 生产口令不能出现在页面源码里。
+                  仅当显式设置 NEXT_PUBLIC_SHOW_TEST_ACCOUNT=true 时展示 */}
+              {process.env.NEXT_PUBLIC_SHOW_TEST_ACCOUNT === 'true' && (
                 <p className="mt-1">
-                  本地实测账号：<span className="font-mono">admin / Admin@123456</span>
-                  <span className="ml-1 opacity-80">
-                    （管理员，拥有全部领域；部署到非本机环境时用
-                    NEXT_PUBLIC_SHOW_TEST_ACCOUNT=false 关闭）
-                  </span>
+                  测试账号：<span className="font-mono">admin / Admin@123456</span>
+                  <span className="ml-1 opacity-80">（管理员）</span>
                 </p>
               )}
             </div>
@@ -93,5 +103,20 @@ export default function LoginPage() {
         </CardContent>
       </Card>
     </div>
+  )
+}
+
+export default function LoginPage() {
+  // useSearchParams 需要 Suspense 边界 (Next 14 对静态预渲染页面的要求)
+  return (
+    <React.Suspense
+      fallback={
+        <div className="flex min-h-[calc(100vh-3.5rem)] items-center justify-center text-muted-foreground">
+          加载中...
+        </div>
+      }
+    >
+      <LoginInner />
+    </React.Suspense>
   )
 }

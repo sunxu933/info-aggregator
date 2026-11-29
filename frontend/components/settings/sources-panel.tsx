@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Plus, Pencil, Trash2, RefreshCw, ExternalLink } from 'lucide-react'
+import { Plus, Pencil, Trash2, RefreshCw, ExternalLink, Pause, Play } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -27,6 +27,8 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
   suspended: { label: '暂停', cls: 'bg-yellow-100 text-yellow-700 border-yellow-200' },
   quarantined: { label: '已隔离', cls: 'bg-red-100 text-red-700 border-red-200' },
   inactive: { label: '停用', cls: 'bg-gray-100 text-gray-600 border-gray-200' },
+  validating: { label: '验证中', cls: 'bg-blue-100 text-blue-700 border-blue-200' },
+  deleted: { label: '已删除', cls: 'bg-gray-100 text-gray-400 border-gray-200' },
 }
 
 /** 设置中心 - 信源管理：跨领域信源表格 + 创建/编辑/删除 */
@@ -43,6 +45,7 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
   const [showInactive, setShowInactive] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<any | null>(null)
+  const [deleting, setDeleting] = useState<any | null>(null)
   const pageSize = 50
 
   useEffect(() => {
@@ -77,6 +80,22 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
     onError: (err: any) => {
       toast({
         title: '删除失败',
+        description: err?.response?.data?.detail || err?.message || '未知错误',
+        variant: 'destructive',
+      })
+    },
+  })
+
+  // 暂停/恢复采集: is_active 是调度开关 (调度器只抓 is_active 且 status=active 的源)
+  const toggleActiveMutation = useMutation({
+    mutationFn: (s: any) => apiClient.sources.update(s.id, { is_active: !s.is_active }),
+    onSuccess: (_data, s: any) => {
+      queryClient.invalidateQueries({ queryKey: ['settings-sources'] })
+      toast({ title: s.is_active ? '已暂停采集' : '已恢复采集' })
+    },
+    onError: (err: any) => {
+      toast({
+        title: '操作失败',
         description: err?.response?.data?.detail || err?.message || '未知错误',
         variant: 'destructive',
       })
@@ -189,6 +208,11 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
                         </TableCell>
                         <TableCell>
                           <Badge variant="outline" className={st.cls}>{st.label}</Badge>
+                          {/* status 与 is_active 是两回事: 生产上大量源 status=active
+                              但调度已关 (is_active=false), 只看 status 会误判为健康 */}
+                          <div className="mt-0.5 text-xs text-muted-foreground">
+                            {s.is_active ? '调度: 开' : '调度: 关'}
+                          </div>
                         </TableCell>
                         <TableCell className="text-muted-foreground">
                           {s.last_fetch_at
@@ -196,6 +220,17 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
                             : '从未'}
                         </TableCell>
                         <TableCell className="text-right whitespace-nowrap">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            aria-label={s.is_active ? '暂停采集' : '恢复采集'}
+                            title={s.is_active ? '暂停采集' : '恢复采集'}
+                            disabled={toggleActiveMutation.isPending}
+                            onClick={() => toggleActiveMutation.mutate(s)}
+                          >
+                            {s.is_active ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                          </Button>
                           <Button
                             variant="ghost"
                             size="icon"
@@ -210,7 +245,7 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
                             size="icon"
                             className="h-8 w-8 text-red-600"
                             aria-label="删除信源"
-                            onClick={() => deleteMutation.mutate(s.id)}
+                            onClick={() => setDeleting(s)}
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>
@@ -259,6 +294,30 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
           }}
         />
       )}
+
+      {/* 删除确认: 删除按钮紧挨编辑按钮, 误触代价高, 与领域删除保持一致的二次确认 */}
+      <Dialog open={!!deleting} onOpenChange={(o) => { if (!o) setDeleting(null) }}>
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>确认删除信源</DialogTitle>
+            <DialogDescription>
+              确定要删除信源「{deleting?.name || ''}」吗？删除后不再采集，此操作不可撤销。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleting(null)}>取消</Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                if (deleting) deleteMutation.mutate(deleting.id)
+                setDeleting(null)
+              }}
+            >
+              删除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
@@ -357,6 +416,7 @@ function SourceDialog({
                 <SelectContent>
                   <SelectItem value="rss">rss</SelectItem>
                   <SelectItem value="web_scrape">web_scrape</SelectItem>
+                  <SelectItem value="search">search</SelectItem>
                   <SelectItem value="api">api</SelectItem>
                 </SelectContent>
               </Select>
@@ -366,6 +426,9 @@ function SourceDialog({
               <Select value={form.source_type} onValueChange={(v) => setForm((f) => ({ ...f, source_type: v }))}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
+                  {/* web 是发现流水线写入的主流类型 (生产 1946 个源里 1616 个),
+                      缺了它编辑 web 源时下拉为空、新建时选不到 */}
+                  <SelectItem value="web">web</SelectItem>
                   <SelectItem value="news">news</SelectItem>
                   <SelectItem value="blog">blog</SelectItem>
                   <SelectItem value="rss">rss</SelectItem>
