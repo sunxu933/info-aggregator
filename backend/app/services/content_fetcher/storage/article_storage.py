@@ -216,7 +216,9 @@ class ArticleStorage:
         # Workers (rss/api) emit tz-aware datetimes; asyncpg rejects mixed tz/naive.
         # sanitize_published_at 丢弃明显未来/过旧的源站日期 (研讨会页写"12月
         # 举行"被当成发布日期, 生产时间榜曾全是未来日期), 丢掉后回退 fetched_at。
-        pub_naive = sanitize_published_at(article_data.published_at)
+        # normalize_naive=True: naive 且带时间分量的按 +08:00 归一 (中文站
+        # "北京时间无标记"原样当 UTC 会凭空"新" 8 小时, 生产实测 62 篇)。
+        pub_naive = sanitize_published_at(article_data.published_at, normalize_naive=True)
         if pub_naive is not None and pub_naive.tzinfo is not None:
             pub_naive = pub_naive.astimezone(UTC).replace(tzinfo=None)
 

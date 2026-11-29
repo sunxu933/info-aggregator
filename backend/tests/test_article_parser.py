@@ -869,6 +869,34 @@ class TestParseIsoDateAdditional:
         assert result is not None
         assert result.year == 2024
 
+    def test_naive_with_time_keeps_time_component(self) -> None:
+        """naive 原样透传 (时区归一在存储层统一做), 时间分量不丢。
+
+        2026-11-29: 此前宽松路径的纯日期提取器先跑, "2024-01-15 20:07"
+        被掐成零点 —— 归一因此失效, 也让精确到时分的中国站日期全丢。
+        """
+        parser = ArticleParser()
+        result = parser._parse_iso_date("2024-01-15T20:07:31")
+        assert result is not None
+        assert result.strftime("%H:%M") == "20:07"
+        loose = parser._parse_loose_date("2024-01-15 20:07")
+        assert loose is not None
+        assert loose.strftime("%H:%M") == "20:07"
+
+    def test_naive_date_only_stays_midnight(self) -> None:
+        """纯日期无时间分量, 时区归属无从谈起, 保持零点。"""
+        parser = ArticleParser()
+        result = parser._parse_iso_date("2024-01-15")
+        assert result is not None
+        assert (result.hour, result.minute, result.second) == (0, 0, 0)
+
+    def test_aware_dates_unaffected(self) -> None:
+        """带时区的日期行为不变: +08:00 → UTC 归一。"""
+        parser = ArticleParser()
+        result = parser._parse_iso_date("2024-01-15T20:07:31+08:00")
+        assert result is not None
+        assert result.strftime("%Y-%m-%d %H:%M") == "2024-01-15 12:07"
+
     def test_returns_none_for_attribute_error(self) -> None:
         """Passing a non-string (e.g., int) should return None via AttributeError."""
         parser = ArticleParser()

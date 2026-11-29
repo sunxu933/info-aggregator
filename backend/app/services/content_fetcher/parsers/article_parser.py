@@ -7,7 +7,7 @@ Uses trafilatura for main content extraction with fallback strategies.
 import asyncio
 import hashlib
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, cast
 from urllib.parse import urljoin
 
@@ -405,6 +405,10 @@ class ArticleParser:
         ``articles.published_at`` 是 TIMESTAMP WITHOUT TIME ZONE，而页面上的
         日期常带时区（Z / +08:00）。直接写库会报
         "can't subtract offset-naive and offset-aware datetimes"。
+
+        naive 值原样透传 —— "北京时间无标记"的归一在存储层的
+        ``sanitize_published_at(normalize_naive=True)`` 统一做 (rss/api
+        路径同享), 这里再归一会双重移位。
         """
         if value.tzinfo is None:
             return value
@@ -421,13 +425,10 @@ class ArticleParser:
 
         text = str(date_string).strip()
 
-        # 纯日期文本直接走共用提取器（支持 2026-10-29 / 2026.10.29 /
-        # 2026/10/29 / 2026年10月29日）
-        parsed = parse_date_from_text(text)
-        if parsed is not None:
-            return parsed
-
-        # 带时间的 ISO 变体："2026-10-29T10:00:00+08:00" / "2026-10-29 10:00"
+        # 带时间的 ISO 变体先试："2026-10-29T10:00:00+08:00" / "2026-10-29 10:00"。
+        # 2026-11-29 调整顺序: 此前纯日期提取器先跑, 会把 "2026-10-29 10:00"
+        # 掐成零点丢掉时间分量 —— 时区归一 (naive 按 +08:00) 因此失效。
+        # ISO 分支对纯日期同样得到零点, 与旧序结果一致。
         iso_ish = text.replace("/", "-")
         try:
             return self._to_naive_utc(
@@ -435,6 +436,12 @@ class ArticleParser:
             )
         except (ValueError, AttributeError):
             pass
+
+        # 纯日期文本走共用提取器（支持 2026-10-29 / 2026.10.29 /
+        # 2026/10/29 / 2026年10月29日）
+        parsed = parse_date_from_text(text)
+        if parsed is not None:
+            return parsed
 
         try:
             from dateutil import parser as date_parser

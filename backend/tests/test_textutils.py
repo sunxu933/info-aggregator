@@ -109,3 +109,47 @@ def test_clean_title_strips_html_and_entities():
 
 def test_clean_title_html_in_suffix_segment():
     assert clean_title("关于印发管理办法的通知<br/>某某网站") == "关于印发管理办法的通知"
+
+
+# ---------------------------------------------------------------------------
+# sanitize_published_at(normalize_naive=True) —— 中文站"北京时间无标记"
+# ---------------------------------------------------------------------------
+
+
+class TestSanitizeNormalizeNaive:
+    def test_naive_with_time_shifted_minus_8h(self) -> None:
+        from datetime import datetime as dt
+
+        v = sanitize_published_at(dt(2026, 11, 28, 20, 7, 31), normalize_naive=True)
+        assert v is not None
+        assert v.strftime("%Y-%m-%d %H:%M") == "2026-11-28 12:07"
+
+    def test_naive_date_only_stays_midnight(self) -> None:
+        from datetime import datetime as dt
+
+        v = sanitize_published_at(dt(2026, 11, 28), normalize_naive=True)
+        assert v == dt(2026, 11, 28)
+
+    def test_aware_value_normalized_as_before(self) -> None:
+        from datetime import datetime as dt, timedelta, timezone
+
+        v = sanitize_published_at(
+            dt(2026, 11, 28, 20, 7, 31, tzinfo=timezone(timedelta(hours=8))),
+            normalize_naive=True,
+        )
+        assert v is not None
+        assert v.strftime("%Y-%m-%d %H:%M") == "2026-11-28 12:07"
+
+    def test_default_keeps_naive_passthrough(self) -> None:
+        """不传 normalize_naive 时行为不变 (校验型调用方不受影响)。"""
+        from datetime import datetime as dt
+
+        v = sanitize_published_at(dt(2026, 11, 28, 20, 7, 31))
+        assert v == dt(2026, 11, 28, 20, 7, 31)
+
+    def test_future_after_shift_still_dropped(self) -> None:
+        """移位之后再做未来判定: 研讨会"12月举行"照样被丢。"""
+        from datetime import datetime as dt
+
+        v = sanitize_published_at(dt(2026, 12, 24, 10, 0, 0), normalize_naive=True)
+        assert v is None

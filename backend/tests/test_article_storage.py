@@ -810,6 +810,7 @@ class TestCreateArticleAdditional:
         mock_session.flush = AsyncMock()
 
         storage = ArticleStorage(db_session=mock_session)
+        # naive 带时间 → 入库按 +08:00 归一 (北京时间 08:00 = 00:00 UTC)
         published = datetime(2024, 5, 10, 8, 0, 0)
         article_data = _make_article_data(
             title="Full Article",
@@ -828,7 +829,7 @@ class TestCreateArticleAdditional:
         assert result.content == "Full content with enough words for reading time calculation."
         assert result.excerpt == "Full excerpt"
         assert result.author == "Full Author"
-        assert result.published_at == published
+        assert result.published_at == datetime(2024, 5, 10, 0, 0, 0)
         assert result.source_id == 1
         assert result.domain_id == 10
         assert result.processing_status == "pending"

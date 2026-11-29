@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 _CJK_CHAR = re.compile(r"[\u4e00-\u9fff]")
 _NON_CJK_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9'’\-]*")
@@ -170,6 +170,7 @@ def sanitize_published_at(
     now: datetime | None = None,
     max_future: timedelta = timedelta(hours=24),
     max_age: timedelta = timedelta(days=20 * 365),
+    normalize_naive: bool = False,
 ) -> datetime | None:
     """发布时间的合理性闸门: 明显在未来或过旧的日期一律丢弃。
 
@@ -177,13 +178,33 @@ def sanitize_published_at(
     发布日期 (生产实测时间榜前 4 名全是未来日期), 一年前的 lastmod
     让旧文顶着新鲜日期上榜。丢掉后存储层回退 fetched_at, 前端显示
     "收录于"而不是冒充发布时间。
+
+    normalize_naive=True (仅存储层入库路径使用): naive 且带时间分量的
+    值按 +08:00 归一为 UTC。中文站 (InfoQ 中文/住建系统) 的 meta 是
+    "北京时间且无时区标记", 原样当 UTC 入库让文章凭空"新" 8 小时
+    —— 生产实测 62 篇, 偏移整齐落在 7~7.7h (= 8h - 抓取延迟)。
+    纯日期 (零点, 无时间分量) 的时区归属无从谈起, 保持零点。
+    只在入库时调用: 对已按本约定存好的存量值二次归一会双重移位。
     """
     if published_at is None:
         return None
     ref = now or datetime.now(UTC)
     dt = published_at
+    # 归一只针对"输入即为 naive"的值 —— aware 值先转 UTC 再判 naive 会
+    # 双重移位 (12:07 UTC 又被当北京时间 +8 回去)
+    was_naive = dt.tzinfo is None
     if dt.tzinfo is not None:
         dt = dt.astimezone(UTC).replace(tzinfo=None)
+    if (
+        normalize_naive
+        and was_naive
+        and (dt.hour, dt.minute, dt.second, dt.microsecond) != (0, 0, 0, 0)
+    ):
+        dt = (
+            dt.replace(tzinfo=timezone(timedelta(hours=8)))
+            .astimezone(UTC)
+            .replace(tzinfo=None)
+        )
     if ref.tzinfo is not None:
         ref = ref.replace(tzinfo=None)
     if dt > ref + max_future:
