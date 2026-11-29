@@ -794,6 +794,28 @@ class TestPromptGeneration:
         assert "独特性评分" in prompt
         assert "相关性精排" in prompt
 
+    def test_prompt_is_genre_aware(self) -> None:
+        """2026-11-29 文体感知校准: 公文不再被"分析型"锚定系统性压低。
+
+        离线 A/B (生产 40 篇分层样本): 政策域深度中位 0.21→0.75 (噪声底
+        0.055), AI 域变化全在噪声内。守卫三处关键措辞, 防提示词回退。
+        """
+        prompt = get_quality_scoring_prompt(
+            title="某市住房公积金政策调整通知",
+            summary="全文",
+            content_preview="正文",
+            keywords="房地产政策",
+            published_date="2026-11-28",
+            language="zh",
+        )
+        # 文体分诊 + 文体内上限锚定
+        assert "先判断文体" in prompt
+        assert "同文体内的信息密度上限" in prompt
+        # 公文可上 0.7-0.9 的明确许可
+        assert "0.7-0.9" in prompt
+        # 相关性精排未动
+        assert "相关性精排" in prompt
+
     def test_get_quality_scoring_prompt_english(self) -> None:
         """Test generating English scoring prompt."""
         prompt = get_quality_scoring_prompt(

@@ -2,6 +2,11 @@
 LLM Scoring Prompts
 
 Prompt templates for article quality scoring.
+
+2026-11-29 文体感知校准: 旧版深度/独特性档位按"分析型内容"锚定, 政策
+公文/通知怎么写都上不了 0.5, 政策域文章被系统性压低 (离线 A/B: 现行
+深度中位 0.21 vs 文体感知 0.75, 幅度为噪声底 0.055 的 ~9 倍; AI 域
+变化全部在噪声内, 无膨胀)。新标准按"同文体内的信息密度上限"评分。
 """
 
 QUALITY_SCORING_PROMPT = """你是一个专业的内容质量评估专家。请严格按照以下标准对文章进行评分。
@@ -16,18 +21,14 @@ QUALITY_SCORING_PROMPT = """你是一个专业的内容质量评估专家。请�
 【评分标准】请严格按照以下标准，不要偏离：
 
 1. 深度评分 (0-1之间的小数)
-   - 0.9-1.0: 有原创数据分析、行业洞察、技术细节
-   - 0.7-0.9: 有深入分析，引用数据或案例，观点明确
-   - 0.5-0.7: 有基本分析，但数据支撑不足
-   - 0.3-0.5: 仅描述现象，无深入分析
-   - 0-0.3: 纯新闻简讯或转载
+   先判断文体：政策公文/通知/公告、新闻报道、分析研究/深度解读、产品/官网页、博客观点/经验分享。
+   按【同文体内的信息密度上限】评分：要素齐全、表述严谨的政策公文在其文体内可达 0.7-0.9，
+   不应因文体天然缺乏数据分析而一律压到 0.5 以下；有原创数据与洞察的分析文章仍在 0.7-1.0；
+   信息量天然极低的文体（目录页、活动预告、纯转载）才落在 0-0.3；营销软文照旧压低。
 
 2. 独特性评分 (0-1之间的小数)
-   - 0.9-1.0: 独家观点或数据，行业内首发
-   - 0.7-0.9: 角度独特，非主流观点但有价值
-   - 0.5-0.7: 常规角度，但有自己的见解
-   - 0.3-0.5: 常规观点，与主流认知一致
-   - 0-0.3: 完全重复或转载
+   同样按文体内判断：官方首发文件/一手信源在其文体内属"独家"可 0.7-0.9；
+   常规角度但有自己见解 0.5-0.7；转载/通稿/复述 0-0.3。
 
 3. 相关性精排 (0-1之间的小数)
    - 0.9-1.0: 完全命中领域核心话题
@@ -57,18 +58,19 @@ Published Date: {published_date}
 【Scoring Standards】
 
 1. Depth Score (0-1)
-   - 0.9-1.0: Original data analysis, industry insights, technical details
-   - 0.7-0.9: In-depth analysis with data/citations, clear viewpoints
-   - 0.5-0.7: Basic analysis but insufficient data support
-   - 0.3-0.5: Only describes phenomena, no in-depth analysis
-   - 0-0.3: Pure news brief or repost
+   First identify the genre: policy document/notice/announcement, news report,
+   analysis/research piece, product/company page, or blog/opinion piece.
+   Score by the [information-density ceiling WITHIN the genre]: a complete,
+   rigorous policy document can reach 0.7-0.9 within its genre and must not
+   be capped below 0.5 merely for lacking data analysis; analysis pieces with
+   original data and insight still belong in 0.7-1.0; only genres with
+   inherently low information content (index pages, event announcements,
+   reposts) fall in 0-0.3; marketing fluff stays suppressed.
 
 2. Uniqueness Score (0-1)
-   - 0.9-1.0: Exclusive viewpoint or data, industry first
-   - 0.7-0.9: Unique angle, non-mainstream but valuable
-   - 0.5-0.7: Conventional angle but with own insights
-   - 0.3-0.5: Conventional viewpoint, consistent with mainstream
-   - 0-0.3: Complete duplicate or repost
+   Judge within genre as well: an official first-hand document/source is
+   "exclusive" within its genre and can reach 0.7-0.9; conventional angle
+   with own insight 0.5-0.7; repost/press-release paraphrase 0-0.3.
 
 3. Relevance Score (0-1)
    - 0.9-1.0: Perfectly matches core domain topics
