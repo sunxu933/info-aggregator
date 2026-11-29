@@ -1029,6 +1029,57 @@ class TestSearchContent:
         assert data["total"] == 0
         assert data["items"] == []
 
+    async def test_sort_parameter(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """sort=score 默认按质量分; sort=time 按发布时间倒排 (回退收录时间)."""
+        domain = _seed_domain(db_session, "SortDom")
+        db_session.add(domain)
+        await db_session.flush()
+
+        source = _seed_source(db_session, domain.id, "SortSrc")
+        db_session.add(source)
+        await db_session.flush()
+
+        now = datetime.utcnow()
+        old_high = _seed_article(
+            db_session, source.id, domain.id, "SortTarget old high",
+            final_rank_score=0.9,
+            published_at=now - timedelta(days=3),
+            is_duplicate=False,
+        )
+        new_low = _seed_article(
+            db_session, source.id, domain.id, "SortTarget new low",
+            final_rank_score=0.5,
+            published_at=now,
+            is_duplicate=False,
+        )
+        undated = _seed_article(
+            db_session, source.id, domain.id, "SortTarget undated",
+            final_rank_score=0.7,
+            published_at=None,
+            fetched_at=now - timedelta(days=1),
+            is_duplicate=False,
+        )
+        db_session.add_all([old_high, new_low, undated])
+        await db_session.commit()
+
+        # 默认 score: 0.9 > 0.7 > 0.5
+        resp = await client.get(
+            "/api/v1/content/search", params={"q": "SortTarget"}
+        )
+        assert resp.status_code == 200
+        ids = [item["id"] for item in resp.json()["items"]]
+        assert ids == [old_high.id, undated.id, new_low.id]
+
+        # sort=time: 新的在前, 无发布时间的回退收录时间排中
+        resp = await client.get(
+            "/api/v1/content/search", params={"q": "SortTarget", "sort": "time"}
+        )
+        assert resp.status_code == 200
+        ids = [item["id"] for item in resp.json()["items"]]
+        assert ids == [new_low.id, undated.id, old_high.id]
+
     async def test_with_domain_id_filter(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:

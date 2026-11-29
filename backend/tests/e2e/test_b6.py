@@ -437,9 +437,20 @@ async def test_top20_generation_marks_top_articles(
     db_session.add(source)
     await db_session.flush()
 
+    # 1782aee 起 Top20 有单源多样性上限 (TOP20_MAX_PER_SOURCE=3):
+    # 5 篇候选分摊到两个源, 使总数 5 仍可达 (3+2), 同时覆盖分摊场景。
+    source2 = Source(
+        name="Top20 Source B",
+        url="https://top20-b.example.com",
+        domain_id=domain.id,
+        is_active=True,
+    )
+    db_session.add(source2)
+    await db_session.flush()
+
     articles = [
         Article(
-            source_id=source.id,
+            source_id=source.id if i < 3 else source2.id,
             domain_id=domain.id,
             title=f"Top20 candidate {i}",
             url=f"https://top20.example.com/article-{i}",

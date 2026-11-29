@@ -160,9 +160,11 @@ class _FakeArticle:
         p2_cross_link_score: float | None,
         p2_relevance_score: float | None,
         p2_raw_score: float | None,
-        is_duplicate: bool,
-        source: Any | None,
-        domain: Any | None,
+        # 24eceff 起序列化器读取 LLM 精排推荐理由 (p2_reasoning)
+        p2_reasoning: str | None = None,
+        is_duplicate: bool = False,
+        source: Any | None = None,
+        domain: Any | None = None,
     ) -> None:
         # Store as a fresh dict to avoid mutating a shared template.
         self.__dict__.update(
@@ -190,6 +192,7 @@ class _FakeArticle:
                 "p2_cross_link_score": p2_cross_link_score,
                 "p2_raw_score": p2_raw_score,
                 "p2_relevance_score": p2_relevance_score,
+                "p2_reasoning": p2_reasoning,
                 "is_duplicate": is_duplicate,
                 "source": source,
                 "domain": domain,

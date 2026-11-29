@@ -425,6 +425,10 @@ async def search_content(
     q: str = Query(..., min_length=2, description="Search query"),
     domain_id: int | None = Query(None, description="Filter by domain"),
     language: str | None = Query(None, description="Filter by language"),
+    sort: str = Query(
+        "score",
+        description="Sort order: score (quality desc, default) or time (newest first)",
+    ),
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
@@ -437,6 +441,7 @@ async def search_content(
         q: Search query string
         domain_id: Optional domain filter
         language: Optional language filter
+        sort: "score" (quality desc, default) or "time" (newest first)
         skip: Pagination offset
         limit: Maximum results
         db: Database session
@@ -464,8 +469,14 @@ async def search_content(
             not_deleted_articles(),
             Article.source_id.in_(user_source_ids(current_user)),
         )
-        .order_by(Article.final_rank_score.desc())
     )
+    # sort=time: 最新优先, 无发布时间回退收录时间 (与 /content/items 同口径)
+    if sort == "time":
+        query = query.order_by(
+            func.coalesce(Article.published_at, Article.fetched_at).desc()
+        )
+    else:
+        query = query.order_by(Article.final_rank_score.desc())
 
     if domain_id is not None:
         await require_domain_owner(domain_id, db, current_user, readonly=True)
