@@ -8,6 +8,9 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/unit/**/*.test.ts'],
+    // CI (Node 20) 的 forks 池起 jsdom 环境报 "Cannot read properties of
+    // undefined (reading 'bind')" —— threads 池无此问题
+    pool: 'threads',
   },
   resolve: {
     alias: {
