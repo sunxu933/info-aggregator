@@ -4,12 +4,33 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from '@/components/ui/table'
 import { DomainFilter } from '@/components/domain-filter'
 import { useToast } from '@/components/ui/use-toast'
 import apiClient from '@/lib/api'
+import { parseApiDate } from '@/lib/time'
 import { PlayCircle, RefreshCw, Search, Star, Zap } from 'lucide-react'
 
-/** 设置中心 - 采集与任务：手动触发 + 任务统计 + 维护 */
+const TASK_STATUS_BADGE: Record<string, { label: string; cls: string }> = {
+  completed: { label: '已完成', cls: 'bg-green-100 text-green-700 border-green-200' },
+  failed: { label: '失败', cls: 'bg-red-100 text-red-700 border-red-200' },
+  running: { label: '运行中', cls: 'bg-blue-100 text-blue-700 border-blue-200' },
+  pending: { label: '等待', cls: 'bg-gray-100 text-gray-600 border-gray-200' },
+}
+
+function formatDuration(startedAt?: string | null, completedAt?: string | null): string {
+  if (!startedAt) return '—'
+  const start = parseApiDate(startedAt)
+  const end = completedAt ? parseApiDate(completedAt) : new Date()
+  const sec = Math.max(0, Math.round((end.getTime() - start.getTime()) / 1000))
+  if (sec < 90) return `${sec}s`
+  return `${Math.floor(sec / 60)}m${sec % 60}s`
+}
+
+/** 设置中心 - 采集与任务：手动触发 + 任务统计 + 最近任务 + 维护 */
 export function TasksPanel() {
   const { toast } = useToast()
   const queryClient = useQueryClient()
@@ -17,12 +38,21 @@ export function TasksPanel() {
 
   const { data: domains } = useQuery({
     queryKey: ['settings-domains-tasks'],
-    queryFn: () => apiClient.domains.list(),
+    // 只列活跃域: 已归档域不应再被手动触发采集/评分
+    queryFn: () => apiClient.domains.list({ limit: 50, status: 'active' }),
   })
 
   const { data: stats, refetch: refetchStats, isFetching } = useQuery({
     queryKey: ['settings-task-stats'],
     queryFn: () => apiClient.tasks.getStats(),
+    refetchInterval: 30_000,
+  })
+
+  // 最近任务: 失败原因 (error_message) 是本列表存在的意义 —— 此前面板只有
+  // 一个"失败 5441"总数, 看不到是什么任务、为什么失败
+  const { data: recentTasks, refetch: refetchTasks, isFetching: fetchingTasks } = useQuery({
+    queryKey: ['settings-recent-tasks'],
+    queryFn: () => apiClient.tasks.list({ limit: 15 }),
     refetchInterval: 30_000,
   })
 
@@ -48,6 +78,7 @@ export function TasksPanel() {
         description: `${data?.message ?? '已进入队列'}（任务 ${String(data?.task_id ?? '').slice(0, 8)}）`,
       })
       queryClient.invalidateQueries({ queryKey: ['settings-task-stats'] })
+      queryClient.invalidateQueries({ queryKey: ['settings-recent-tasks'] })
     },
     onError: (err: any) => {
       toast({
@@ -75,6 +106,11 @@ export function TasksPanel() {
     { title: '已完成', value: stats?.completed_tasks ?? '-' },
     { title: '失败', value: stats?.failed_tasks ?? '-' },
   ]
+
+  const domainMap = new Map<number, string>(
+    (domains?.items ?? []).map((d: any) => [d.id, d.name] as [number, string]),
+  )
+  const taskItems = recentTasks?.items ?? []
 
   return (
     <div className="space-y-6">
@@ -143,6 +179,73 @@ export function TasksPanel() {
               </div>
             ))}
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <CardTitle className="text-base">最近任务</CardTitle>
+          <Button variant="outline" size="sm" onClick={() => refetchTasks()} disabled={fetchingTasks}>
+            <RefreshCw className={`h-3.5 w-3.5 mr-1 ${fetchingTasks ? 'animate-spin' : ''}`} />
+            刷新
+          </Button>
+        </CardHeader>
+        <CardContent className="p-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>状态</TableHead>
+                <TableHead>类型</TableHead>
+                <TableHead>领域</TableHead>
+                <TableHead>开始</TableHead>
+                <TableHead>耗时</TableHead>
+                <TableHead>详情 / 失败原因</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {taskItems.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                    暂无任务记录
+                  </TableCell>
+                </TableRow>
+              ) : (
+                taskItems.map((t: any) => {
+                  const st = TASK_STATUS_BADGE[t.status] ?? TASK_STATUS_BADGE.pending
+                  return (
+                    <TableRow key={t.id}>
+                      <TableCell>
+                        <Badge variant="outline" className={st.cls}>{st.label}</Badge>
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">{t.task_type}</TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {t.domain_id ? domainMap.get(t.domain_id) ?? `#${t.domain_id}` : '—'}
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {t.started_at
+                          ? parseApiDate(t.started_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+                          : '—'}
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {formatDuration(t.started_at, t.completed_at)}
+                      </TableCell>
+                      <TableCell className="max-w-[320px]">
+                        {t.status === 'failed' && t.error_message ? (
+                          <span className="text-xs text-red-600 line-clamp-2" title={t.error_message}>
+                            {t.error_message}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">
+                            {t.result ? JSON.stringify(t.result).slice(0, 60) : '—'}
+                          </span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })
+              )}
+            </TableBody>
+          </Table>
         </CardContent>
       </Card>
 

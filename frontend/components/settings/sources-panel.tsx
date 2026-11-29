@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Plus, Pencil, Trash2, RefreshCw, ExternalLink, Pause, Play } from 'lucide-react'
+import { Plus, Pencil, Trash2, RefreshCw, ExternalLink, Pause, Play, Zap } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -102,6 +102,24 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
     },
   })
 
+  // 单源测试抓取: 真实进抓取队列走一遍
+  const testFetchMutation = useMutation({
+    mutationFn: (s: any) => apiClient.sources.triggerFetch(s.id),
+    onSuccess: (data: any) => {
+      toast({
+        title: '测试抓取已加入队列',
+        description: `${data?.message ?? '稍后在任务列表查看结果'}（任务 ${String(data?.task_id ?? '').slice(0, 8)}）`,
+      })
+    },
+    onError: (err: any) => {
+      toast({
+        title: '触发失败',
+        description: err?.response?.data?.detail || err?.message || '未知错误',
+        variant: 'destructive',
+      })
+    },
+  })
+
   const items = sources?.items ?? []
   const total = sources?.total ?? 0
   const pages = Math.ceil(total / pageSize)
@@ -167,21 +185,22 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
       ) : (
         <Card>
           <CardContent className="p-0">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>信源名称</TableHead>
-                  <TableHead>领域</TableHead>
-                  <TableHead>类型/策略</TableHead>
-                  <TableHead>状态</TableHead>
-                  <TableHead>最近抓取</TableHead>
-                  <TableHead className="text-right">操作</TableHead>
-                </TableRow>
-              </TableHeader>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>信源名称</TableHead>
+                    <TableHead>领域</TableHead>
+                    <TableHead>类型/策略</TableHead>
+                    <TableHead>状态</TableHead>
+                    <TableHead>健康</TableHead>
+                    <TableHead>最近抓取</TableHead>
+                    <TableHead className="text-right">操作</TableHead>
+                  </TableRow>
+                </TableHeader>
               <TableBody>
                 {items.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
+                    <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
                       暂无信源
                     </TableCell>
                   </TableRow>
@@ -215,11 +234,35 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
                           </div>
                         </TableCell>
                         <TableCell className="text-muted-foreground">
+                          {/* 抓取成功率 (0-1) 与连续失败次数 —— 停源/换源的依据 */}
+                          <div>
+                            {s.crawl_success_rate != null
+                              ? `${Math.round(s.crawl_success_rate * 100)}%`
+                              : '—'}
+                            {(s.consecutive_failures ?? 0) > 0 && (
+                              <span className="ml-1.5 text-xs text-red-600">
+                                连败×{s.consecutive_failures}
+                              </span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">
                           {s.last_fetch_at
                             ? parseApiDate(s.last_fetch_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
                             : '从未'}
                         </TableCell>
                         <TableCell className="text-right whitespace-nowrap">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            aria-label="测试抓取"
+                            title="测试抓取"
+                            disabled={testFetchMutation.isPending}
+                            onClick={() => testFetchMutation.mutate(s)}
+                          >
+                            <Zap className="h-4 w-4" />
+                          </Button>
                           <Button
                             variant="ghost"
                             size="icon"

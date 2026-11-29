@@ -5,15 +5,26 @@ import { useQuery } from '@tanstack/react-query'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import apiClient from '@/lib/api'
+import { parseApiDate } from '@/lib/time'
 import { Activity, Database, Globe, Newspaper, Zap } from 'lucide-react'
 
-/** 设置中心 - 概览：系统统计 + 快速操作 + 系统信息 */
+/** 设置中心 - 概览：系统统计 + 按领域统计 + 快速操作 + 系统信息 */
 export function OverviewPanel() {
   const { data: overview, isLoading, isError, error } = useQuery({
     queryKey: ['settings-overview'],
     queryFn: () => apiClient.analytics.getOverview(),
   })
   const statsData = overview?.stats ?? overview
+  // 每个领域的产出: /analytics/overview 已返回 domains[] —— 此前页面只用了 4 个总数
+  const domainRows: Array<{
+    domain_id: number
+    domain_name: string
+    source_count: number
+    article_count: number
+    last_activity: string | null
+  }> = [...(overview?.domains ?? [])].sort(
+    (a: any, b: any) => (b.article_count ?? 0) - (a.article_count ?? 0),
+  )
 
   const stats = [
     { title: '总领域数', value: statsData?.total_domains ?? '-', icon: Globe, description: '已配置的资讯领域' },
@@ -52,6 +63,49 @@ export function OverviewPanel() {
           </Card>
         ))}
       </div>
+
+      <Card>
+        <CardHeader><CardTitle>按领域</CardTitle></CardHeader>
+        <CardContent className="p-0">
+          {domainRows.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              {isLoading ? '加载中...' : '暂无领域数据'}
+            </p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b text-left text-xs text-muted-foreground">
+                  <th className="px-6 py-2 font-medium">领域</th>
+                  <th className="px-4 py-2 font-medium">信源</th>
+                  <th className="px-4 py-2 font-medium">累计文章</th>
+                  <th className="px-6 py-2 font-medium">最近活动</th>
+                </tr>
+              </thead>
+              <tbody>
+                {domainRows.map((d) => (
+                  <tr key={d.domain_id} className="border-b last:border-0">
+                    <td className="px-6 py-2.5">
+                      <Link
+                        href={`/domains/${d.domain_id}`}
+                        className="font-medium hover:text-primary hover:underline"
+                      >
+                        {d.domain_name}
+                      </Link>
+                    </td>
+                    <td className="px-4 py-2.5 text-muted-foreground">{d.source_count}</td>
+                    <td className="px-4 py-2.5 text-muted-foreground">{d.article_count}</td>
+                    <td className="px-6 py-2.5 text-muted-foreground">
+                      {d.last_activity
+                        ? parseApiDate(d.last_activity).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+                        : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
