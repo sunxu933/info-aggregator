@@ -9,6 +9,7 @@ import { Top20List } from '@/components/top20-list'
 import { DateSwitcher } from '@/components/date-switcher'
 import { DomainFilter } from '@/components/domain-filter'
 import apiClient from '@/lib/api'
+import { PageTitle } from '@/components/page-title'
 import { ArrowLeft, Calendar } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 
@@ -47,6 +48,7 @@ function DailyTop20Inner() {
 
   return (
     <div className="space-y-6">
+      <PageTitle title="每日Top20" />
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
           <Link href="/">

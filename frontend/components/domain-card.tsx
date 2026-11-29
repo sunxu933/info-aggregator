@@ -83,7 +83,7 @@ export function DomainCard({ domain, onEdit, onDelete }: DomainCardProps) {
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity"
+                    className="h-7 w-7"
                     onClick={handleEditClick}
                     title="编辑领域"
                     aria-label="编辑领域"
@@ -95,7 +95,7 @@ export function DomainCard({ domain, onEdit, onDelete }: DomainCardProps) {
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-50 hover:text-red-600"
+                    className="h-7 w-7 hover:bg-red-50 hover:text-red-600"
                     onClick={handleTrashClick}
                     title="删除领域"
                     aria-label="删除领域"

@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useAuth } from '@/lib/auth-context'
+import { PageTitle } from '@/components/page-title'
 import apiClient from '@/lib/api'
 
 function LoginInner() {
@@ -43,6 +44,7 @@ function LoginInner() {
 
   return (
     <div className="flex min-h-[calc(100vh-3.5rem)] items-center justify-center px-4">
+      <PageTitle title="登录" />
       <Card className="w-full max-w-md">
         <CardHeader>
           <CardTitle>登录</CardTitle>

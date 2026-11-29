@@ -117,6 +117,8 @@ export function FeedbackForm({ articleId: _articleId, onSubmit }: FeedbackFormPr
       <span className="ml-2 inline-flex items-center gap-1 text-xs text-muted-foreground/70">
         <Gauge className="h-3.5 w-3.5" />
         质量
+        {/* 未选时不造假数据: 后端要求必填, 提交时按相关性计, 明示出来让数据可解释 */}
+        {quality == null && <span className="opacity-70">(未评, 按相关性计)</span>}
       </span>
       {QUALITY_ACTIONS.map(({ value, label }) => (
         <button

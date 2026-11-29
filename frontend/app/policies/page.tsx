@@ -1,11 +1,13 @@
 'use client'
 
-import { useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { PageTitle } from '@/components/page-title'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ExternalLink, Filter, Landmark, RefreshCw } from 'lucide-react'
 import apiClient from '@/lib/api'
@@ -13,6 +15,7 @@ import { formatDistanceToNow } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
 import { parseApiDate } from '@/lib/time'
 import { trackInterest } from '@/lib/track'
+import { useToast } from '@/components/ui/use-toast'
 
 const ALL = 'all'
 
@@ -25,22 +28,27 @@ const RANGES: { value: string; label: string; days?: number }[] = [
   { value: '365', label: '最近一年', days: 365 },
 ]
 
-function formatDate(value?: string | null): string {
-  if (!value) return '无日期'
-  const d = parseApiDate(value)
-  if (Number.isNaN(d.getTime())) return '无日期'
-  return d.toLocaleDateString('zh-CN')
-}
+const EXPORT_MAX = 1000
 
-export default function PoliciesPage() {
-  const [region, setRegion] = useState(ALL)
-  const [docType, setDocType] = useState(ALL)
-  const [authority, setAuthority] = useState(ALL)
-  const [range, setRange] = useState(ALL)
-  const [keyword, setKeyword] = useState('')
-  const [appliedKeyword, setAppliedKeyword] = useState('')
-  const [skip, setSkip] = useState(0)
+function PoliciesInner() {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const { toast } = useToast()
+  // 筛选条件全部以 URL 为事实源: 可分享、可后退、刷新不丢
+  const region = searchParams.get('region') ?? ALL
+  const docType = searchParams.get('doc_type') ?? ALL
+  const authority = searchParams.get('authority') ?? ALL
+  const range = searchParams.get('range') ?? ALL
+  const keyword = searchParams.get('q') ?? ''
+  const skip = Math.max(0, parseInt(searchParams.get('skip') ?? '0', 10) || 0)
   const limit = 20
+
+  const [keywordInput, setKeywordInput] = useState(keyword)
+  const [exporting, setExporting] = useState(false)
+  // URL 上的关键词变化 (重置/后退) 时同步回输入框
+  useEffect(() => {
+    setKeywordInput(keyword)
+  }, [keyword])
 
   const { data: facets } = useQuery({
     queryKey: ['policy-facets'],
@@ -50,18 +58,19 @@ export default function PoliciesPage() {
   const days = RANGES.find((r) => r.value === range)?.days
 
   const { data, isLoading, isError, error, isFetching, refetch } = useQuery({
-    queryKey: ['policy-documents', region, docType, authority, range, appliedKeyword, skip],
+    queryKey: ['policy-documents', region, docType, authority, range, keyword, skip],
     queryFn: () =>
       apiClient.policy.documents({
         ...(region !== ALL ? { region } : {}),
         ...(docType !== ALL ? { doc_type: docType } : {}),
         ...(authority !== ALL ? { authority } : {}),
         ...(days ? { days } : {}),
-        ...(appliedKeyword ? { q: appliedKeyword } : {}),
+        ...(keyword ? { q: keyword } : {}),
         sort: 'published_at',
         skip,
         limit,
       }),
+    placeholderData: (prev: any) => prev,
   })
 
   const items = data?.items ?? []
@@ -69,23 +78,82 @@ export default function PoliciesPage() {
   const pages = data?.pages ?? 0
   const page = data?.page ?? 1
 
-  function applyKeyword() {
-    setSkip(0)
-    setAppliedKeyword(keyword.trim())
+  function navigate(next: { region?: string; doc_type?: string; authority?: string; range?: string; q?: string; skip?: number }) {
+    const params = new URLSearchParams()
+    const n = {
+      region: next.region ?? region,
+      doc_type: next.doc_type ?? docType,
+      authority: next.authority ?? authority,
+      range: next.range ?? range,
+      q: next.q ?? keyword,
+      // 筛选变化一律回第一页; 显式传 skip 才翻页
+      skip: next.skip ?? 0,
+    }
+    if (n.region !== ALL) params.set('region', n.region)
+    if (n.doc_type !== ALL) params.set('doc_type', n.doc_type)
+    if (n.authority !== ALL) params.set('authority', n.authority)
+    if (n.range !== ALL) params.set('range', n.range)
+    if (n.q) params.set('q', n.q)
+    if (n.skip > 0) params.set('skip', String(n.skip))
+    router.replace(`/policies${params.toString() ? `?${params.toString()}` : ''}`)
+  }
+
+  /** 与列表查询完全同一组筛选条件, 逐页拉满 EXPORT_MAX 条导出 */
+  async function exportCsv() {
+    setExporting(true)
+    try {
+      const base = {
+        ...(region !== ALL ? { region } : {}),
+        ...(docType !== ALL ? { doc_type: docType } : {}),
+        ...(authority !== ALL ? { authority } : {}),
+        ...(days ? { days } : {}),
+        ...(keyword ? { q: keyword } : {}),
+        sort: 'published_at' as const,
+      }
+      const rows: any[] = []
+      for (let p = 0; p * 100 < EXPORT_MAX; p++) {
+        const res = await apiClient.policy.documents({ ...base, skip: p * 100, limit: 100 })
+        const batch = res?.items ?? []
+        rows.push(...batch)
+        if (batch.length < 100 || rows.length >= (res?.total ?? 0)) break
+      }
+      if (rows.length === 0) {
+        toast({ title: '没有可导出的数据' })
+        return
+      }
+      const header = ['标题', '文号', '文种', '地区', '发文机关', '施行日期', '发布时间', '来源', '链接']
+      const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
+      const lines = [
+        header.join(','),
+        ...rows.map((d) =>
+          [d.title, d.doc_number, d.doc_type, d.doc_region, d.doc_issuing_authority, d.doc_effective_date, d.published_at, d.source_name, d.url]
+            .map(esc)
+            .join(','),
+        ),
+      ]
+      // BOM: 让 Excel 识别 UTF-8 中文
+      const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = `新政速览_${new Date().toISOString().slice(0, 10)}.csv`
+      a.click()
+      URL.revokeObjectURL(a.href)
+      toast({ title: `已导出 ${rows.length} 份文件` })
+    } catch {
+      toast({ title: '导出失败，请稍后重试', variant: 'destructive' })
+    } finally {
+      setExporting(false)
+    }
   }
 
   function resetFilters() {
-    setRegion(ALL)
-    setDocType(ALL)
-    setAuthority(ALL)
-    setRange(ALL)
-    setKeyword('')
-    setAppliedKeyword('')
-    setSkip(0)
+    setKeywordInput('')
+    router.replace('/policies')
   }
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
+      <PageTitle title="新政速览" />
       <div className="text-center">
         <h1 className="flex items-center justify-center gap-2 text-2xl font-bold">
           <Landmark className="h-6 w-6 text-primary" />
@@ -103,7 +171,7 @@ export default function PoliciesPage() {
             <Filter className="h-4 w-4 text-muted-foreground" />
             <Select
               value={region}
-              onValueChange={(v) => { setRegion(v); setSkip(0) }}
+              onValueChange={(v) => navigate({ region: v })}
             >
               <SelectTrigger className="w-32"><SelectValue placeholder="地区" /></SelectTrigger>
               <SelectContent>
@@ -116,7 +184,7 @@ export default function PoliciesPage() {
 
             <Select
               value={docType}
-              onValueChange={(v) => { setDocType(v); setSkip(0) }}
+              onValueChange={(v) => navigate({ doc_type: v })}
             >
               <SelectTrigger className="w-32"><SelectValue placeholder="文种" /></SelectTrigger>
               <SelectContent>
@@ -129,7 +197,7 @@ export default function PoliciesPage() {
 
             <Select
               value={authority}
-              onValueChange={(v) => { setAuthority(v); setSkip(0) }}
+              onValueChange={(v) => navigate({ authority: v })}
             >
               <SelectTrigger className="w-44"><SelectValue placeholder="发文机关" /></SelectTrigger>
               <SelectContent>
@@ -142,7 +210,7 @@ export default function PoliciesPage() {
 
             <Select
               value={range}
-              onValueChange={(v) => { setRange(v); setSkip(0) }}
+              onValueChange={(v) => navigate({ range: v })}
             >
               <SelectTrigger className="w-32"><SelectValue placeholder="时间" /></SelectTrigger>
               <SelectContent>
@@ -154,19 +222,24 @@ export default function PoliciesPage() {
 
             <div className="flex gap-2">
               <Input
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') applyKeyword() }}
+                value={keywordInput}
+                onChange={(e) => setKeywordInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') navigate({ q: keywordInput.trim() }) }}
                 placeholder="标题 / 文号 / 机关"
                 className="w-56"
               />
-              <Button variant="outline" onClick={applyKeyword}>筛选</Button>
+              <Button variant="outline" onClick={() => navigate({ q: keywordInput.trim() })}>筛选</Button>
             </div>
 
-            <Button variant="ghost" size="sm" onClick={resetFilters} className="ml-auto">
-              <RefreshCw className="mr-1 h-3.5 w-3.5" />
-              重置
-            </Button>
+            <div className="ml-auto flex items-center gap-2">
+              <Button variant="outline" size="sm" onClick={exportCsv} disabled={exporting}>
+                {exporting ? '导出中...' : '导出 CSV'}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={resetFilters}>
+                <RefreshCw className="mr-1 h-3.5 w-3.5" />
+                重置
+              </Button>
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -204,15 +277,13 @@ export default function PoliciesPage() {
             items.map((doc: any) => (
               <Card key={doc.id} className="hover:shadow-md transition-shadow">
                 <CardContent className="py-4">
+                  {/* 主链接进站内详情页 (本地快照可读, 不丢上下文); 原网站作辅助入口 */}
                   <a
-                    href={doc.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    href={`/articles/${doc.id}`}
                     onClick={() => trackInterest('article_click', { articleId: Number(doc.id) })}
-                    className="font-medium text-lg leading-snug hover:text-primary"
+                    className="block font-medium text-lg leading-snug hover:text-primary"
                   >
                     {doc.title}
-                    <ExternalLink className="ml-1 inline h-3.5 w-3.5" />
                   </a>
 
                   <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -234,11 +305,17 @@ export default function PoliciesPage() {
                   </div>
 
                   <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                    <span>{formatDate(doc.published_at)}</span>
+                    <span>{formatDistanceToNow(parseApiDate(doc.published_at), { addSuffix: true, locale: zhCN })}</span>
                     {doc.source_name && <span>来源：{doc.source_name}</span>}
-                    {doc.final_score !== null && doc.final_score !== undefined && (
-                      <span>得分 {doc.final_score.toFixed(3)}</span>
-                    )}
+                    <a
+                      href={doc.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 hover:text-primary hover:underline"
+                    >
+                      原文链接
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
                   </div>
                 </CardContent>
               </Card>
@@ -250,8 +327,8 @@ export default function PoliciesPage() {
               <Button
                 variant="outline"
                 size="sm"
-                disabled={skip === 0}
-                onClick={() => setSkip(Math.max(0, skip - limit))}
+                disabled={skip === 0 || isFetching}
+                onClick={() => navigate({ skip: Math.max(0, skip - limit) })}
               >
                 上一页
               </Button>
@@ -259,8 +336,8 @@ export default function PoliciesPage() {
               <Button
                 variant="outline"
                 size="sm"
-                disabled={page >= pages}
-                onClick={() => setSkip(skip + limit)}
+                disabled={page >= pages || isFetching}
+                onClick={() => navigate({ skip: skip + limit })}
               >
                 下一页
               </Button>
@@ -269,5 +346,14 @@ export default function PoliciesPage() {
         </div>
       )}
     </div>
+  )
+}
+
+export default function PoliciesPage() {
+  // useSearchParams 需要 Suspense 边界 (Next 14 对静态预渲染页面的要求)
+  return (
+    <Suspense fallback={<div className="py-20 text-center text-muted-foreground">加载中...</div>}>
+      <PoliciesInner />
+    </Suspense>
   )
 }

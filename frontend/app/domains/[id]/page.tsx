@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect } from 'react'
 import { useParams } from 'next/navigation'
 import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
@@ -20,6 +21,13 @@ export default function DomainDetailPage() {
     queryFn: () => apiClient.domains.get(domainId),
     enabled: !!domainId,
   })
+
+  // 动态页标题: 领域名
+  useEffect(() => {
+    if (domain) {
+      document.title = `${domain.name} · IA秒知零一`
+    }
+  }, [domain])
 
   if (isLoading) {
     return (

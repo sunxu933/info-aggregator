@@ -40,7 +40,8 @@ export function NavHeader() {
           <span className="flex h-5 w-5 items-center justify-center rounded bg-primary text-[10px] font-bold text-primary-foreground">
             IA
           </span>
-          <span>Info Aggregator</span>
+          {/* 与小程序同一产品名 (此前 PC 叫 Info Aggregator, 两个端各叫各的) */}
+          <span>IA秒知零一</span>
         </Link>
         <nav className="flex items-center gap-6 text-sm font-medium">
           {READER_NAV.map((item) => {

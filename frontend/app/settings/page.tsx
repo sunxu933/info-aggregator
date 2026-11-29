@@ -2,6 +2,7 @@
 
 import { Suspense } from 'react'
 import { useSearchParams } from 'next/navigation'
+import { PageTitle } from '@/components/page-title'
 import { SettingsLayout, SETTINGS_SECTIONS } from '@/components/settings-layout'
 import { OverviewPanel } from '@/components/settings/overview-panel'
 import { DomainsPanel } from '@/components/settings/domains-panel'
@@ -20,9 +21,11 @@ function SettingsInner() {
       ? parsedDomainId
       : null
   const valid = SETTINGS_SECTIONS.some((s) => s.id === tab) ? tab : 'overview'
+  const tabLabel = SETTINGS_SECTIONS.find((s) => s.id === valid)?.label
 
   return (
     <SettingsLayout active={valid}>
+      <PageTitle title={tabLabel ? `设置 · ${tabLabel}` : '设置'} />
       {valid === 'overview' && <OverviewPanel />}
       {valid === 'domains' && <DomainsPanel />}
       {valid === 'sources' && (

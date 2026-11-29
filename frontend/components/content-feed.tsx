@@ -144,7 +144,12 @@ export function ContentFeed({
       ) : (
         <>
           {items.map((article: any) => (
-            <ArticleCard key={article.id ?? article.article_id} article={article} />
+            <ArticleCard
+              key={article.id ?? article.article_id}
+              article={article}
+              // "全部领域"视图下展示领域标签; 已选定领域时标签是冗余的
+              showDomain={domainId == null}
+            />
           ))}
           {hasMore && (
             <div className="flex justify-center pt-2">

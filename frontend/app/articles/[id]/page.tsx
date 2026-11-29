@@ -218,6 +218,11 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
 
   const displayTitle = detail?.title_zh || detail?.title
 
+  // 动态页标题: 文章标题
+  useEffect(() => {
+    document.title = displayTitle ? `${displayTitle} · IA秒知零一` : '文章 · IA秒知零一'
+  }, [displayTitle])
+
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-3">

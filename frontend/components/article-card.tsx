@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { useState } from 'react'
 import { formatDistanceToNow } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
 import { ExternalLink } from 'lucide-react'
@@ -8,9 +9,12 @@ import { Button } from '@/components/ui/button'
 import { QualityBadge } from './quality-badge'
 import { cn } from '@/lib/utils'
 import { trackInterest } from '@/lib/track'
+import { markArticleVisited } from '@/lib/visited'
 import { parseApiDate } from '@/lib/time'
 
 interface ArticleCardProps {
+  /** "全部领域"视图下展示领域标签 (选定了领域时标签是冗余的) */
+  showDomain?: boolean
   article: {
     id?: number
     article_id?: number
@@ -40,6 +44,9 @@ interface ArticleCardProps {
     /** 域内百分位: 内容流/详情叫 final_rank_percentile, Top20 叫 percentile */
     final_rank_percentile?: number | null
     percentile?: number | null
+    /** 所属领域 (内容流/搜索/趋势返回; "全部领域"视图下展示成可点标签) */
+    domain_id?: number | null
+    domain_name?: string | null
     is_top20?: boolean
     daily_rank?: number
     content_summary?: string
@@ -92,13 +99,24 @@ function freshnessClasses(d: Date): string {
   return 'bg-muted text-muted-foreground'
 }
 
-export function ArticleCard({ article, showRank = false, actions }: ArticleCardProps) {
+export function ArticleCard({ article, showRank = false, actions, showDomain = false }: ArticleCardProps) {
   const score = article.final_score ?? article.final_rank_score
   const summary = article.content_summary || article.excerpt
   // 推荐理由: Top20 接口字段叫 reasoning, 其余接口叫 p2_reasoning
   const reasoning = article.reasoning ?? article.p2_reasoning
   // 域内百分位: 内容流/详情叫 final_rank_percentile, Top20 叫 percentile
   const percentile = article.final_rank_percentile ?? article.percentile ?? null
+  // 已读标记: 点开过的文章标题变灰, 帮用户扫出新内容
+  const articleId = article.article_id ?? article.id
+  const [visited, setVisited] = useState(false)
+
+  function handleClick() {
+    if (articleId != null) {
+      trackInterest('article_click', { articleId: Number(articleId) })
+      markArticleVisited(Number(articleId))
+      setVisited(true)
+    }
+  }
 
   // ---- 时间口径 ----
   // 发布时间（真实）优先；源站没给日期（estimated）时回退收录时间并如实
@@ -138,11 +156,11 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
           <div className="flex-1 min-w-0">
             <Link
               href={`/articles/${article.article_id ?? article.id}`}
-              className="font-medium text-lg hover:text-primary transition-colors line-clamp-2"
-              onClick={() => {
-                const id = article.article_id ?? article.id
-                if (id != null) trackInterest('article_click', { articleId: Number(id) })
-              }}
+              className={cn(
+                'font-medium text-lg hover:text-primary transition-colors line-clamp-2',
+                visited && 'text-muted-foreground',
+              )}
+              onClick={handleClick}
             >
               {article.title}
             </Link>
@@ -154,6 +172,16 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
             )}
 
             <div className="flex flex-wrap items-center gap-3 mt-2 text-sm">
+              {showDomain && article.domain_id != null && article.domain_name && (
+                <Link href={`/domains/${article.domain_id}`} className="group/domain">
+                  <Badge
+                    variant="outline"
+                    className="text-xs text-muted-foreground group-hover/domain:border-primary group-hover/domain:text-primary"
+                  >
+                    {article.domain_name}
+                  </Badge>
+                </Link>
+              )}
               {article.source_name && (
                 <span className="text-muted-foreground">
                   来源: {article.source_name}
@@ -268,10 +296,7 @@ export function ArticleCard({ article, showRank = false, actions }: ArticleCardP
                 asChild
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  const id = article.article_id ?? article.id
-                  if (id != null) trackInterest('article_click', { articleId: Number(id) })
-                }}
+                onClick={handleClick}
               >
                 <a href={article.url} target="_blank" rel="noopener noreferrer">
                   阅读原文

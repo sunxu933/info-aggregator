@@ -8,8 +8,10 @@ import { Button } from '@/components/ui/button'
 import { ContentFeed } from '@/components/content-feed'
 import { DomainFilter } from '@/components/domain-filter'
 import { InterestRecs } from '@/components/interest-recs'
+import { PageTitle } from '@/components/page-title'
 import apiClient from '@/lib/api'
 import { trackInterest } from '@/lib/track'
+import { markArticleVisited } from '@/lib/visited'
 import { TrendingUp } from 'lucide-react'
 
 function Top20Sidebar({ domainId }: { domainId: number | null }) {
@@ -52,7 +54,10 @@ function Top20Sidebar({ domainId }: { domainId: number | null }) {
                     href={`/articles/${article.article_id ?? article.id}`}
                     onClick={() => {
                       const id = article.article_id ?? article.id
-                      if (id != null) trackInterest('article_click', { articleId: Number(id) })
+                      if (id != null) {
+                        trackInterest('article_click', { articleId: Number(id) })
+                        markArticleVisited(Number(id))
+                      }
                     }}
                     className="line-clamp-2 text-sm font-medium hover:text-primary"
                   >
@@ -106,7 +111,10 @@ function TrendingSidebar({ domainId }: { domainId: number | null }) {
                   href={`/articles/${article.article_id ?? article.id}`}
                   onClick={() => {
                     const id = article.article_id ?? article.id
-                    if (id != null) trackInterest('article_click', { articleId: Number(id) })
+                    if (id != null) {
+                      trackInterest('article_click', { articleId: Number(id) })
+                      markArticleVisited(Number(id))
+                    }
                   }}
                   className="line-clamp-2 text-sm hover:text-primary"
                 >
@@ -135,6 +143,7 @@ export default function Home() {
 
   return (
     <div className="space-y-6">
+      <PageTitle title="内容流" />
       <div className="flex flex-col gap-4 md:flex-row">
         <div className="min-w-0 flex-1">
           <div className="mb-4">

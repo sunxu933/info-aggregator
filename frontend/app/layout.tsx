@@ -11,7 +11,11 @@ import { AppShell } from '@/components/app-shell'
 const inter = Inter({ subsets: ['latin'] })
 
 export const metadata: Metadata = {
-  title: 'Info Aggregator - 智能信息聚合平台',
+  title: {
+    // 与小程序同一产品名; 客户端页面由 components/page-title.tsx 设置具体页标题
+    default: 'IA秒知零一 · 信息聚合平台',
+    template: '%s · IA秒知零一',
+  },
   description: '自动发现、采集、评分、聚合高质量信息',
 }
 
