@@ -28,7 +28,9 @@ api.interceptors.response.use(
       if (path !== '/login' && path !== '/register' && !isHandling401) {
         isHandling401 = true
         localStorage.removeItem('user')
-        window.location.href = '/login'
+        // 带上当前地址: 重新登录后回到原页面; expired=1 让登录页提示"会话已过期"
+        const next = encodeURIComponent(window.location.pathname + window.location.search)
+        window.location.href = `/login?next=${next}&expired=1`
         // 跳转去抖后必须复位标志：否则 isHandling401 永久为 true，
         // 之后的 401（如重新登录后 cookie 再过期）不会再触发登出跳转。
         // 同一瞬间的并发 401 仍由标志去重，1s 后复位无循环风险。

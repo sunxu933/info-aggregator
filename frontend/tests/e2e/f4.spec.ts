@@ -49,11 +49,18 @@ const TASK_STATS = {
   avg_duration_seconds: 30,
 }
 
-const MONITOR = {
+// /monitor/status 与 /monitor/metrics 是两个接口: 告警列表/overall 只在
+// status 返回, 指标明细只在 metrics 返回 (监控面板 2026-11-29 起分开读)。
+const MONITOR_SUMMARY = {
   overall_status: 'healthy',
   checked_at: '2026-08-06T09:00:00+08:00',
   alert_count: 0,
   active_alerts: [],
+}
+
+const MONITOR_METRICS = {
+  checked_at: '2026-08-06T09:00:00+08:00',
+  overall_status: 'healthy',
   metrics: {
     infrastructure: {
       postgres: { status: 'healthy', alarm: false, latency_ms: 10 },
@@ -71,7 +78,8 @@ async function mockSettings(page: Page) {
     { method: 'GET', matcher: '/analytics/overview', response: OVERVIEW },
     { method: 'GET', matcher: '/sources/', response: SOURCES },
     { method: 'GET', matcher: '/tasks/stats', response: TASK_STATS },
-    { method: 'GET', matcher: '/monitor/status', response: MONITOR },
+    { method: 'GET', matcher: '/monitor/status', response: MONITOR_SUMMARY },
+    { method: 'GET', matcher: '/monitor/metrics', response: MONITOR_METRICS },
   ])
 }
 

@@ -13,6 +13,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { apiClient } from '@/lib/api'
 import { QualityBadge } from '@/components/quality-badge'
+import { sanitizeRichHtml } from '@/lib/sanitize'
 
 type Detail = {
   id: number
@@ -33,6 +34,9 @@ type Detail = {
   fetched_at?: string | null
   published_at_estimated?: boolean
   final_rank_score?: number | null
+  final_rank_percentile?: number | null
+  /** LLM 精排推荐理由 (列表接口同名字段是 p2_reasoning) */
+  p2_reasoning?: string | null
   is_top20?: boolean
   word_count?: number | null
 }
@@ -108,29 +112,6 @@ function mergeImagesIntoZh(paragraphs: string[], images: string[]): ZhBlock[] {
   return blocks
 }
 
-
-/** 白名单净化快照 HTML: 只保留安全标签/属性, 图片仅允许 http(s) 外链 */
-function sanitizeRichHtml(html: string): string {
-  let out = html
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<(iframe|object|embed|form|input|button|nav|header|footer|aside)\b[\s\S]*?<\/\1>/gi, '')
-    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1="#"')
-  // 图片: 仅保留 http(s)/data 外链
-  out = out.replace(/<img\b([^>]*)>/gi, (match, attrs: string) => {
-    const srcMatch = attrs.match(/src\s*=\s*(["'])([^"']+)\1/i)
-    if (!srcMatch || !/^https?:\/\//i.test(srcMatch[2])) return ''
-    const safeAttrs = attrs
-      .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      .replace(/srcset\s*=\s*("[^"]*"|'[^']*')/gi, '')
-    return `<img loading="lazy" ${safeAttrs} style="max-width:100%;height:auto;border-radius:8px;margin:12px 0" />`
-  })
-  // 链接: 一律新窗口
-  out = out.replace(/<a\b([^>]*)>/gi, '<a$1 target="_blank" rel="noopener noreferrer">')
-  return out
-}
-
 function formatDate(value?: string | null, estimated?: boolean): string {
   if (!value) return ''
   const d = new Date(value)
@@ -175,8 +156,9 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
           setTranslating(true)
           apiClient.content
             .translateContent(articleId)
-            .then((result: { content_zh: string; cached: boolean }) => {
-              if (!cancelled) setContentZh(result.content_zh)
+            .then((result: { content_zh: string | null; cached: boolean; skipped?: string }) => {
+              // skipped=zh/moderated 时不覆盖: 前者按钮已隐藏, 后者由手动重试给出提示
+              if (!cancelled && result.content_zh) setContentZh(result.content_zh)
             })
             .catch(() => {
               // 自动翻译失败静默: 原文仍可读
@@ -219,8 +201,14 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
     setTranslateError(null)
     try {
       const result = await apiClient.content.translateContent(articleId)
-      setContentZh(result.content_zh)
-      setShowZh(true)
+      if (result.content_zh) {
+        setContentZh(result.content_zh)
+        setShowZh(true)
+      } else if (result.skipped === 'moderated') {
+        setTranslateError('该内容被翻译服务风控拦截，无法提供译文')
+      } else {
+        setTranslateError('翻译失败，请稍后重试')
+      }
     } catch {
       setTranslateError('翻译失败，请稍后重试')
     } finally {
@@ -261,7 +249,10 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
                 )}
                 {detail.is_top20 && <Badge>Top20</Badge>}
                 {typeof detail.final_rank_score === 'number' && (
-                  <QualityBadge score={detail.final_rank_score} />
+                  <QualityBadge
+                    score={detail.final_rank_score}
+                    percentile={detail.final_rank_percentile}
+                  />
                 )}
                 {detail.language && detail.language !== 'zh' && (
                   <Badge variant="outline" className="font-mono uppercase">
@@ -286,24 +277,35 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
                 )}
               </div>
 
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={translating}
-                  onClick={() => (hasTranslation ? setShowZh(!showZh) : void retryTranslate())}
+              {detail.p2_reasoning && (
+                <div
+                  className="mt-3 rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground"
+                  title="LLM 精排推荐理由"
                 >
-                  <Languages className="mr-1 h-4 w-4" />
-                  {translating
-                    ? '正在翻译…'
-                    : hasTranslation
-                      ? showZh
-                        ? '阅读原文'
-                        : '阅读中文翻译'
-                      : isChineseArticle
-                        ? '中文原文'
+                  💡 {detail.p2_reasoning}
+                </div>
+              )}
+
+              <div className="mt-4 flex flex-wrap gap-2">
+                {/* 中文正文没有翻译可切换, 不渲染按钮 (此前渲染成点了没反应的"中文原文")。
+                    译文与外链的叫法区分开: 此前切换按钮也叫"阅读原文", 与右侧外链按钮同名 */}
+                {!isChineseArticle && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={translating}
+                    onClick={() => (hasTranslation ? setShowZh(!showZh) : void retryTranslate())}
+                  >
+                    <Languages className="mr-1 h-4 w-4" />
+                    {translating
+                      ? '正在翻译…'
+                      : hasTranslation
+                        ? showZh
+                          ? '查看原文'
+                          : '查看译文'
                         : '翻译成中文'}
-                </Button>
+                  </Button>
+                )}
                 <Button asChild variant="outline" size="sm">
                   <a href={detail.url} target="_blank" rel="noopener noreferrer">
                     阅读原文

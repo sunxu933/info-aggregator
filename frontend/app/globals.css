@@ -57,3 +57,28 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* 正文快照富文本 (详情页 dangerouslySetInnerHTML): 图片/表格的兜底排版。
+   图片的 max-width 等内联样式改为统一样式, 净化后不再注入 style 属性 */
+.article-rich-content img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  margin: 12px 0;
+}
+.article-rich-content table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.article-rich-content th,
+.article-rich-content td {
+  border: 1px solid hsl(var(--border));
+  padding: 6px 10px;
+  text-align: left;
+}
+.article-rich-content pre {
+  overflow-x: auto;
+  background: hsl(var(--muted));
+  padding: 12px;
+  border-radius: 8px;
+}
