@@ -14,13 +14,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { DomainFormFields } from '@/components/domain-form-fields'
 import {
-  DomainFormFields,
   createInitialValues,
   formatKeywordsForInput,
   parseKeywordsInput,
   type DomainFormValues,
-} from '@/components/domain-form-fields'
+} from '@/lib/domain-form'
 import { invalidateDomainLists } from '@/lib/query-keys'
 
 interface DomainLike {

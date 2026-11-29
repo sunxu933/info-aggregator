@@ -181,6 +181,7 @@ function SearchInner() {
                   key={article.id ?? article.article_id}
                   article={article}
                   showDomain={domainParam === 'all'}
+                  highlight={q}
                 />
               ))}
               {hasMore && (

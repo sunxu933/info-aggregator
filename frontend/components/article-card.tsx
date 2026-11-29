@@ -15,6 +15,8 @@ import { parseApiDate } from '@/lib/time'
 interface ArticleCardProps {
   /** "全部领域"视图下展示领域标签 (选定了领域时标签是冗余的) */
   showDomain?: boolean
+  /** 搜索页传入查询词: 标题/摘要里的命中片段高亮 (纯文本切分, 不碰 innerHTML) */
+  highlight?: string
   article: {
     id?: number
     article_id?: number
@@ -71,6 +73,49 @@ function formatTime(value?: string): string | null {
   return formatDistanceToNow(d, { addSuffix: true, locale: zhCN })
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * 按 (多个) 查询词高亮文本。split 带捕获组会把命中片段原样返回,
+ * 与词表做不区分大小写的全等比对识别命中 —— 不用正则 test (gi 的
+ * lastIndex 陷阱), 也不拼 HTML (XSS 面为零)。
+ */
+function HighlightText({
+  text,
+  query,
+  className,
+}: {
+  text: string
+  query?: string
+  className?: string
+}) {
+  const terms = (query ?? '').trim().split(/\s+/).filter(Boolean)
+  if (!terms.length || !text) {
+    return <span className={className}>{text}</span>
+  }
+  const lowerTerms = terms.map((t) => t.toLowerCase())
+  const re = new RegExp(`(${terms.map(escapeRegExp).join('|')})`, 'gi')
+  const parts = text.split(re)
+  return (
+    <span className={className}>
+      {parts.map((part, i) =>
+        lowerTerms.includes(part.toLowerCase()) ? (
+          <mark
+            key={i}
+            className="bg-yellow-200 text-inherit dark:bg-yellow-800/60"
+          >
+            {part}
+          </mark>
+        ) : (
+          <span key={i}>{part}</span>
+        ),
+      )}
+    </span>
+  )
+}
+
 /** 绝对时间（hover 提示用），如 "2026/11/03 14:22"。 */
 function formatAbsolute(d: Date): string {
   const p = (n: number) => String(n).padStart(2, '0')
@@ -99,7 +144,13 @@ function freshnessClasses(d: Date): string {
   return 'bg-muted text-muted-foreground'
 }
 
-export function ArticleCard({ article, showRank = false, actions, showDomain = false }: ArticleCardProps) {
+export function ArticleCard({
+  article,
+  showRank = false,
+  actions,
+  showDomain = false,
+  highlight,
+}: ArticleCardProps) {
   const score = article.final_score ?? article.final_rank_score
   const summary = article.content_summary || article.excerpt
   // 推荐理由: Top20 接口字段叫 reasoning, 其余接口叫 p2_reasoning
@@ -162,7 +213,11 @@ export function ArticleCard({ article, showRank = false, actions, showDomain = f
               )}
               onClick={handleClick}
             >
-              {article.title}
+              {highlight ? (
+                <HighlightText text={article.title} query={highlight} />
+              ) : (
+                article.title
+              )}
             </Link>
 
             {article.translated && article.title_original && (
@@ -287,7 +342,11 @@ export function ArticleCard({ article, showRank = false, actions, showDomain = f
 
             {summary && (
               <p className="mt-3 text-sm text-muted-foreground line-clamp-2">
-                {summary}
+                {highlight ? (
+                  <HighlightText text={summary} query={highlight} />
+                ) : (
+                  summary
+                )}
               </p>
             )}
 

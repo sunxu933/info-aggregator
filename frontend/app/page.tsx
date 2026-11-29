@@ -1,10 +1,10 @@
 'use client'
 
-import { useState } from 'react'
+import { Suspense } from 'react'
 import Link from 'next/link'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
 import { Card, CardContent } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
 import { ContentFeed } from '@/components/content-feed'
 import { DomainFilter } from '@/components/domain-filter'
 import { InterestRecs } from '@/components/interest-recs'
@@ -132,8 +132,17 @@ function TrendingSidebar({ domainId }: { domainId: number | null }) {
   )
 }
 
-export default function Home() {
-  const [domainId, setDomainId] = useState<number | null>(null)
+function HomeInner() {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  // 选中领域进地址栏 (?domain=): 刷新/分享/后退不再丢 —— 与搜索/新政页同口径
+  const domainParam = searchParams.get('domain')
+  const parsed = domainParam ? parseInt(domainParam, 10) : NaN
+  const domainId = Number.isFinite(parsed) && parsed > 0 ? parsed : null
+
+  function setDomain(id: number | null) {
+    router.replace(id == null ? '/' : `/?domain=${id}`)
+  }
 
   const { data: domains } = useQuery({
     queryKey: ['home-domains'],
@@ -154,7 +163,7 @@ export default function Home() {
             <DomainFilter
               domains={(domains?.items ?? []).map((d: any) => ({ id: d.id, name: d.name }))}
               value={domainId}
-              onChange={setDomainId}
+              onChange={setDomain}
             />
           </div>
           <ContentFeed domainId={domainId} resetKey={domainId == null ? 'all' : `d${domainId}`} />
@@ -167,5 +176,14 @@ export default function Home() {
         </aside>
       </div>
     </div>
+  )
+}
+
+export default function Home() {
+  // useSearchParams 需要 Suspense 边界 (Next 14 对静态预渲染页面的要求)
+  return (
+    <Suspense fallback={<div className="py-20 text-center text-muted-foreground">加载中...</div>}>
+      <HomeInner />
+    </Suspense>
   )
 }

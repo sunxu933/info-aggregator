@@ -65,6 +65,9 @@ jobs:
       - name: Typecheck
         working-directory: frontend
         run: npx tsc --noEmit
+      - name: Unit tests
+        working-directory: frontend
+        run: npx vitest run
       - name: E2E (Playwright)
         working-directory: frontend
         run: |

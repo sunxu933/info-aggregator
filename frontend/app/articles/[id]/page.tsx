@@ -13,6 +13,8 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { apiClient } from '@/lib/api'
 import { QualityBadge } from '@/components/quality-badge'
+import { FeedbackForm } from '@/components/feedback-form'
+import { useToast } from '@/components/ui/use-toast'
 import { sanitizeRichHtml } from '@/lib/sanitize'
 
 type Detail = {
@@ -119,6 +121,54 @@ function formatDate(value?: string | null, estimated?: boolean): string {
   const p = (n: number) => String(n).padStart(2, '0')
   const s = `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
   return `${estimated ? '收录于' : '发布于'} ${s}`
+}
+
+/**
+ * 详情页的反馈区: 此前反馈入口只在 Top20 榜单 —— 相关性/质量信号因此
+ * 只覆盖上榜文章。详情页是读完内容的地方, 反馈最有信息量。
+ */
+function FeedbackSection({ articleId }: { articleId: number }) {
+  const { toast } = useToast()
+  const [open, setOpen] = useState(false)
+
+  return (
+    <Card>
+      <CardContent className="py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">
+            这篇文章的相关性和质量如何？反馈直接用于信源治理与排序优化。
+          </p>
+          <Button variant="outline" size="sm" onClick={() => setOpen((v) => !v)}>
+            {open ? '收起' : '写反馈'}
+          </Button>
+        </div>
+        {open && (
+          <div className="mt-2 border-t pt-2">
+            <FeedbackForm
+              onSubmit={async (feedback) => {
+                try {
+                  await apiClient.feedback.submit({
+                    article_id: articleId,
+                    relevance_score: feedback.relevance_score,
+                    quality_score: feedback.quality_score,
+                    notes: feedback.notes,
+                  })
+                  toast({ title: '反馈已提交', description: '感谢您的评分！' })
+                } catch (err: any) {
+                  toast({
+                    title: '提交失败',
+                    description: err?.response?.data?.detail || err?.message || '请稍后重试',
+                    variant: 'destructive',
+                  })
+                  throw err
+                }
+              }}
+            />
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
 }
 
 export default function ArticleDetailPage({ params }: { params: { id: string } }) {
@@ -392,6 +442,8 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
               )}
             </CardContent>
           </Card>
+
+          <FeedbackSection articleId={articleId} />
 
           <p className="text-center text-xs text-muted-foreground">
             正文为本站抓取的本地快照；内容来自原始信源，版权归原作者所有。

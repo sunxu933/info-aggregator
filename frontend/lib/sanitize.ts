@@ -8,7 +8,9 @@
  */
 import DOMPurify from 'dompurify'
 
-// afterSanitizeAttributes 钩子全局注册一次: 链接一律新窗口打开, 图片懒加载
+// afterSanitizeAttributes 钩子全局注册一次: 链接一律新窗口打开, 图片懒加载;
+// 图片 src 只允许 http(s)/站内相对 —— DOMPurify 默认对 img 放行 data: URI
+// (单测实证), 比旧正则方案弱, 这里显式堵上
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   const el = node as Element
   if (el.tagName === 'A') {
@@ -16,14 +18,24 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
     el.setAttribute('rel', 'noopener noreferrer')
   }
   if (el.tagName === 'IMG') {
+    const src = (el.getAttribute('src') || '').trim()
+    if (src && !/^(https?:|\/)/i.test(src)) {
+      el.removeAttribute('src')
+    }
     el.setAttribute('loading', 'lazy')
   }
 })
 
 /**
  * 净化富文本 HTML。DOMPurify 默认配置即拒绝 script/style、事件属性与
- * javascript:/data: URI；srcset 等危险属性同样被剥掉。
+ * javascript: URI；srcset 等危险属性同样被剥掉。
+ *
+ * URI 白名单比 DOMPurify 默认更紧: 默认仍放行 data: URI (单测实证),
+ * 这里只放行 http(s)/mailto/tel 与站内相对路径 (/、#、? 开头) ——
+ * 与旧正则方案"图片仅 http(s)"的约束等价或更严。
  */
 export function sanitizeRichHtml(html: string): string {
-  return DOMPurify.sanitize(html)
+  return DOMPurify.sanitize(html, {
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel):|[/#?])/i,
+  })
 }
