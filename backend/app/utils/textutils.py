@@ -168,7 +168,7 @@ def sanitize_published_at(
     published_at: datetime | None,
     *,
     now: datetime | None = None,
-    max_future: timedelta = timedelta(hours=24),
+    max_future: timedelta = timedelta(hours=2),
     max_age: timedelta = timedelta(days=20 * 365),
     normalize_naive: bool = False,
 ) -> datetime | None:
@@ -178,6 +178,9 @@ def sanitize_published_at(
     发布日期 (生产实测时间榜前 4 名全是未来日期), 一年前的 lastmod
     让旧文顶着新鲜日期上榜。丢掉后存储层回退 fetched_at, 前端显示
     "收录于"而不是冒充发布时间。
+    未来容忍 2026-11-29 从 24h 收紧到 2h: 时区双算已由 normalize_naive
+    根治, 24h 的旧容忍只剩放行"活动日期型"垃圾 (研讨会明天开场) 的作用;
+    2h 足以覆盖源站时钟偏差。
 
     normalize_naive=True (仅存储层入库路径使用): naive 且带时间分量的
     值按 +08:00 归一为 UTC。中文站 (InfoQ 中文/住建系统) 的 meta 是

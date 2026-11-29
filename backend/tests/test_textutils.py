@@ -82,8 +82,10 @@ def test_clean_title_never_empties():
 def test_sanitize_published_at_future_date_dropped():
     now = datetime.now(UTC)
     assert sanitize_published_at(now + timedelta(days=30), now=now) is None
-    # 24 小时以内的轻微未来偏移容忍 (源站时区误差)
-    assert sanitize_published_at(now + timedelta(hours=2), now=now) is not None
+    # 2 小时以内的轻微未来偏移容忍 (源站时钟偏差; 时区双算已由
+    # normalize_naive 根治, 24h 的旧容忍只会放行"活动日期型"垃圾)
+    assert sanitize_published_at(now + timedelta(minutes=30), now=now) is not None
+    assert sanitize_published_at(now + timedelta(hours=6), now=now) is None
 
 
 def test_sanitize_published_at_stale_date_dropped():
