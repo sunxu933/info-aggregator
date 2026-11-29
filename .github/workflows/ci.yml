@@ -12,6 +12,22 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    # PostgreSQL 冒烟: SQLite 套件的类型补丁会掩掉方言级缺陷 (asyncpg 参数
+    # 绑定/JSONB/UUID 真实列), 这里起真库跑完整迁移链 + test_pg_smoke.py
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: alembic_smoke
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,7 +38,7 @@ jobs:
       - name: Install dependencies
         working-directory: backend
         run: pip install -r requirements/requirements.txt
-      - name: Pytest
+      - name: Pytest (SQLite)
         working-directory: backend
         env:
           # 测试自建 SQLite 内存库 (conftest), 不需要任何外部服务;
@@ -30,6 +46,31 @@ jobs:
           DATABASE_URL: "sqlite+aiosqlite:///:memory:"
           CELERY_ALWAYS_EAGER: "true"
         run: pytest tests -q --no-cov --ignore=tests/e2e
+      - name: Alembic upgrade head (真实 PostgreSQL)
+        working-directory: backend
+        env:
+          DATABASE_URL: "postgresql+asyncpg://postgres:postgres@127.0.0.1:5433/alembic_smoke"
+        run: |
+          python -c "
+          import asyncio
+          import asyncpg
+
+          async def main():
+              conn = await asyncpg.connect(
+                  'postgresql://postgres:postgres@127.0.0.1:5433/alembic_smoke'
+              )
+              await conn.execute('create extension if not exists vector')
+              await conn.close()
+
+          asyncio.run(main())
+          "
+          python -m alembic upgrade head
+      - name: Pytest PostgreSQL 冒烟
+        working-directory: backend
+        env:
+          TEST_PG_SMOKE: "1"
+          TEST_PG_DSN: "postgresql+asyncpg://postgres:postgres@127.0.0.1:5433/alembic_smoke"
+        run: pytest tests/test_pg_smoke.py -q --no-cov
 
   miniprogram:
     runs-on: ubuntu-latest

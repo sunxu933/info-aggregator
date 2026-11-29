@@ -143,7 +143,11 @@ def _patch_models_for_sqlite() -> None:
 
 
 # Apply SQLite type patches at module load time; SQL semantics are never rewritten.
-_patch_models_for_sqlite()
+# 例外: TEST_PG_SMOKE=1 的 PostgreSQL 冒烟会话 (只收集 test_pg_smoke.py) 需要
+# 真实列类型 —— 补丁会把 UUID 改成 String(36), 与迁移建出的 uuid 列冲突
+# (DatatypeMismatchError: 字段 id 类型为 uuid, 表达式类型为 character varying)。
+if os.environ.get("TEST_PG_SMOKE") != "1":
+    _patch_models_for_sqlite()
 
 # ---------------------------------------------------------------------------
 # Celery: force non-eager mode in tests
