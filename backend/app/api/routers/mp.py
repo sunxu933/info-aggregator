@@ -26,7 +26,7 @@ from app.api.routers._display import (
     translation_fields,
 )
 from app.core.auth import get_current_user
-from app.core.authz import require_article_access, user_source_ids
+from app.core.authz import not_low_quality_articles, require_article_access, user_source_ids
 from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.core.security import create_access_token
@@ -402,6 +402,7 @@ async def mp_feed(
     base: list[ColumnElement[bool]] = [
         Article.source_id.in_(user_source_ids(current_user)),
         Article.hidden_by_feedback.is_not(True),
+            not_low_quality_articles(),
         Article.is_duplicate.is_not(True),
         Article.is_deleted.is_not(True),
         Article.final_rank_score.is_not(None),
@@ -464,6 +465,7 @@ async def mp_top20(
     base: list[ColumnElement[bool]] = [
         Article.is_top20.is_(True),
         Article.hidden_by_feedback.is_not(True),
+            not_low_quality_articles(),
         Article.is_duplicate.is_not(True),
         Article.final_rank_score.is_not(None),
         Article.source_id.in_(user_source_ids(current_user)),

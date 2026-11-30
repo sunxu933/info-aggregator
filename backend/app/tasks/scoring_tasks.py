@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, cast
 from celery import chain
 from sqlalchemy import ColumnElement, CursorResult, and_, delete, desc, func, or_, select, update
 
+from app.core.authz import not_low_quality_articles
 from app.core.config import settings
 from app.db.base import get_db_context
 from app.models.article import Article, ProcessingStatus
@@ -1121,6 +1122,7 @@ async def _score_stage2_async(
             scored_count = 0
             parse_failed_count = 0
             error_count = 0
+            gate_rejected_count = 0
             for article, score_result in zip(candidates, scores, strict=False):
                 if score_result.get("error"):
                     # 降级项(LLM 调用失败 / 日配额耗尽)不能静默丢弃。
@@ -1160,6 +1162,16 @@ async def _score_stage2_async(
                 article.p2_citation_score = article.p2_depth_score
                 article.p2_cross_link_score = article.p2_uniqueness_score
 
+                # AI 收录质量门槛 (2026-11-30): depth 低于阈值 → 读者侧全部
+                # 隐藏。栏目导航页/词典页 p1 相关性可到 0.85, 只按相关性
+                # 拦不住; LLM 的质量分才是判定。分数保留可审计。
+                if (
+                    settings.quality_gate_enabled
+                    and article.p2_depth_score < settings.quality_gate_depth_min
+                ):
+                    article.is_low_quality = True
+                    gate_rejected_count += 1
+
                 # 阶段二原始分数: 委托 ScoreAggregator (设计 6.3: 5 维加和)
                 article.p2_raw_score = _SCORE_AGGREGATOR.aggregate_stage2({
                     "depth_score": article.p2_depth_score,
@@ -1197,6 +1209,7 @@ async def _score_stage2_async(
                 "candidate_count": len(candidates),
                 "parse_failed": parse_failed_count,
                 "skipped": error_count,
+                "gate_rejected": gate_rejected_count,
             }
 
         except Exception as e:
@@ -1998,6 +2011,7 @@ async def _generate_top20_async(
                     score_date_condition,
                     Article.final_rank_score.is_not(None),
                     Article.hidden_by_feedback.is_not(True),
+                    not_low_quality_articles(),
                     Article.is_duplicate == False,  # noqa: E712
                     Article.is_deleted == False,  # noqa: E712
                     *([age_condition] if age_condition is not None else []),

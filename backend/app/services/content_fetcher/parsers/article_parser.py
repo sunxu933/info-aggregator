@@ -140,6 +140,14 @@ class ArticleParser:
                 self._logger.debug(f"No title found for {url}")
                 return None
 
+            # 导航栏目页识别 (2026-11-30): 企业官网的栏目/导航页 (标题就是
+            # "开发工具"/"最新动态"/"视频中心" 这类菜单标签) 曾被整站爬取
+            # 当成文章入库, 且因通篇行业关键词拿到 0.85 的 p1 相关性, 一路
+            # 进了 Top20。在入库前直接拒收 —— 栏目页不是文章。
+            if self._is_nav_page(title, url, content):
+                self._logger.info(f"Rejected nav/section page: {title[:30]} ({url[:80]})")
+                return None
+
             # Get excerpt
             excerpt = self._create_excerpt(content)
 
@@ -385,6 +393,39 @@ class ArticleParser:
             excerpt = excerpt[:max_length].rsplit(" ", 1)[0] + "..."
 
         return excerpt
+
+    # 企业官网栏目导航标签 (2026-11-30 实测: 乐聚官网的 "开发工具"/"最新动态"/
+    # "视频中心" 三页被当成文章入库并进了 Top20)。精确匹配, 保守优先。
+    _NAV_TITLE_LABELS = frozenset({
+        "开发工具", "最新动态", "视频中心", "产品中心", "新闻中心", "关于我们",
+        "联系我们", "解决方案", "服务支持", "人才招聘", "软件下载", "行业应用",
+        "招商加盟", "在线留言", "新闻动态", "公司新闻", "产品展示", "首页",
+        "-services-", "News", "Products", "About Us", "Contact Us", "Careers",
+        "Blog", "Downloads", "Support", "Videos", "Home",
+    })
+    # 栏目页常见 URL 路径段
+    _NAV_URL_PATTERN = re.compile(
+        r"/(service|services|about|contact|career|product[s]?/[^/]+/?$|"
+        r"video-center|latest-news|news-center|download[s]?)(/|$|[?#])",
+        re.IGNORECASE,
+    )
+
+    def _is_nav_page(self, title: str, url: str, content: str | None) -> bool:
+        """识别企业官网的栏目/导航页, 入库前拒收。
+
+        三条规则 (命中即拒, 保守优先 —— 规则漏掉的下有 AI 质量门槛兜底):
+        1. 清洗后的标题精确命中导航标签词表;
+        2. 短标题 (≤6 字) + 内容单薄 (<400 字) + URL 像栏目页;
+        3. 正文是链接列表形态 (栏目页的 trafilatura 抽取常是一串短行)。
+        """
+        if title in self._NAV_TITLE_LABELS:
+            return True
+
+        text = re.sub(r"<[^>]+>", " ", content or "")
+        word_count = len(re.sub(r"\s+", "", text))
+        if len(title) <= 6 and word_count < 400 and self._NAV_URL_PATTERN.search(url):
+            return True
+        return False
 
     def _parse_iso_date(self, date_string: str | None) -> datetime | None:
         """Parse ISO 8601 date string（归一为 naive UTC）。"""

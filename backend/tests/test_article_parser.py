@@ -999,3 +999,50 @@ class TestDetectCanonicalAdditional:
         html = '<html><head><meta property="og:url" content=""></head><body></body></html>'
         result = parser.detect_canonical(html)
         assert result is None
+
+
+# ---------------------------------------------------------------------------
+# 导航栏目页识别 (2026-11-30)
+# ---------------------------------------------------------------------------
+
+
+class TestNavPageDetection:
+    """企业官网栏目/导航页在入库前拒收。
+
+    实测: 乐聚官网 "开发工具"/"最新动态"/"视频中心" 三页被当成文章入库,
+    靠通篇行业关键词拿到 p1 相关性 0.85 进了 Top20。
+    """
+
+    def _parse(self, parser, title, url, content_html):
+        html = f"<html><head><title>{title}</title></head><body>{content_html}</body></html>"
+        return parser.parse(url, html)
+
+    @pytest.mark.asyncio
+    async def test_nav_title_rejected(self) -> None:
+        parser = ArticleParser()
+        nav_html = "<ul><li><a>LeMotion</a></li><li><a>运动控制</a></li><li><a>动作重定向</a></li></ul>"
+        result = await self._parse(parser, "开发工具 - 乐聚机器人", "https://www.lejurobot.com/zh/service/developer-tools", nav_html)
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_short_title_thin_content_nav_url_rejected(self) -> None:
+        parser = ArticleParser()
+        nav_html = "<ul><li><a>机器人</a></li>" * 30 + "</ul>"
+        result = await self._parse(parser, "视频中心", "https://www.lejurobot.com/zh/news/video-center", nav_html)
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_real_article_passes(self) -> None:
+        parser = ArticleParser()
+        body = "".join(f"<p>具身智能是人工智能与机器人学交叉的前沿方向，第{i}段讨论了运动控制与多模态感知的融合路径，并给出实验数据与分析。</p>" for i in range(12))
+        result = await self._parse(parser, "具身智能运动控制研究综述", "https://example.com/articles/2026/embodied-ai-review", body)
+        assert result is not None
+        assert result.title == "具身智能运动控制研究综述"
+
+    @pytest.mark.asyncio
+    async def test_short_title_with_real_content_passes(self) -> None:
+        """短标题但正文有料的真文章不误伤 (URL 不像栏目页即可)。"""
+        parser = ArticleParser()
+        body = "".join(f"<p>人形机器人关节模组的力矩密度是制约整机性能的关键指标，第{i}段给出测试数据。</p>" for i in range(12))
+        result = await self._parse(parser, "突破", "https://example.com/insights/2026/actuator-breakthrough", body)
+        assert result is not None

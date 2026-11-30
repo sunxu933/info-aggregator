@@ -281,6 +281,16 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
         nullable=False,
         comment="True if a negative feedback (score<=2) hid this from Top20",
     )
+    # AI 收录质量门槛 (2026-11-30): stage-2 LLM 判定深度低于阈值的文章
+    # (栏目导航页/词典页/纯转载类) 从读者侧全部隐藏 —— 相关性再高也不收录。
+    # 分数保留, 详情页仍可按 id 打开 (审计)。
+    is_low_quality: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+        server_default=sa_text("false"),
+        comment="True if the LLM quality gate rejected this article at scoring",
+    )
     duplicate_of: Mapped[int | None] = mapped_column(
         BigInteger,
         ForeignKey("articles.id", ondelete="SET NULL"),

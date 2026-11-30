@@ -20,6 +20,7 @@ from sqlalchemy.orm import selectinload
 from app.core.auth import get_current_user
 from app.core.authz import (
     not_deleted_articles,
+    not_low_quality_articles,
     require_article_access,
     require_domain_owner,
     user_source_ids,
@@ -108,6 +109,7 @@ async def list_items(
     query = query.where(Article.source_id.in_(user_source_ids(current_user)))
     query = query.where(Article.hidden_by_feedback.is_not(True))
     query = query.where(not_deleted_articles())
+    query = query.where(not_low_quality_articles())
 
     # Apply filters
     if domain_id is not None:
@@ -310,6 +312,7 @@ async def get_feed(
             Article.is_duplicate.is_not(True),
             Article.hidden_by_feedback.is_not(True),
             not_deleted_articles(),
+            not_low_quality_articles(),
         )
         .order_by(Article.final_rank_score.desc())
         .limit(limit)
@@ -381,6 +384,7 @@ async def get_trending(
             Article.is_duplicate.is_not(True),
             Article.hidden_by_feedback.is_not(True),
             not_deleted_articles(),
+            not_low_quality_articles(),
             Article.source_id.in_(user_source_ids(current_user)),
             # 2026-11-29: 与内容流同口径的域内相对门槛 —— 此前"窗口内分数
             # 最高"的弱域垃圾 (研讨会报名页/行情页) 能直接占据趋势位;
@@ -474,6 +478,7 @@ async def search_content(
             Article.is_duplicate.is_not(True),
             Article.hidden_by_feedback.is_not(True),
             not_deleted_articles(),
+            not_low_quality_articles(),
             Article.source_id.in_(user_source_ids(current_user)),
         )
     )
@@ -555,6 +560,7 @@ async def get_content_stats(
         Article.is_duplicate.is_not(True),
         Article.hidden_by_feedback.is_not(True),
         not_deleted_articles(),
+        not_low_quality_articles(),
         Article.source_id.in_(user_source_ids(current_user)),
     ]
     if domain_id is not None:

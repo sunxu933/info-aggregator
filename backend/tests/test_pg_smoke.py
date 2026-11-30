@@ -35,7 +35,7 @@ async def test_alembic_head_reached(pg_dsn: str) -> None:
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    EXPECTED_HEAD = "c4d5e6f7a8b9"
+    EXPECTED_HEAD = "d5e6f7a8b9c0"
     engine = create_async_engine(pg_dsn)
     try:
         async with engine.connect() as conn:

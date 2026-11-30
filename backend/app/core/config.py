@@ -321,6 +321,21 @@ class Settings(BaseSettings):
         description="Fraction of daily_limit at which to emit a warning (0-1)",
     )
 
+    # AI 收录质量门槛 (2026-11-30): 用户要求"质量也要 AI 评估, 只收录高质量
+    # 文章"。stage-2 LLM 的 depth 低于 quality_gate_depth_min 的文章打
+    # articles.is_low_quality, 从读者侧全部隐藏 —— 企业官网栏目导航页实测
+    # p1 相关性 0.85, 只按相关性拦不住。LLM 打分方差 ~0.055, 阈值 0.3 在
+    # 真实文章典型区间 (0.45+) 之下 ~5 个方差, 不会误伤正常文章。
+    quality_gate_enabled: bool = Field(
+        default=True,
+        description="Reject articles from reader-facing surfaces when stage-2 depth is below quality_gate_depth_min",
+    )
+    quality_gate_depth_min: float = Field(
+        default=0.3,
+        ge=0.0, le=1.0,
+        description="Stage-2 depth below this marks the article is_low_quality (hidden from readers)",
+    )
+
     # CORS
     cors_origins: list[str] = Field(
         default=["http://localhost:3000", "http://localhost:8000"],

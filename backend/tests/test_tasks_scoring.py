@@ -471,6 +471,47 @@ class TestStage2ScoringAsync:
             assert result["success"] is True
             assert result["articles_scored"] > 0
 
+    async def test_quality_gate_marks_low_depth_as_low_quality(
+        self, db_session: AsyncSession, sample_domain: Domain, sample_articles: list[Article]
+    ) -> None:
+        """AI 收录质量门槛: stage-2 depth 低于阈值 → is_low_quality=True。
+
+        用户要求 (2026-11-30): 只按相关性筛选拦不住企业官网栏目页
+        (p1 相关性可到 0.85), 质量必须由 AI 评估并决定收录。
+        """
+        await db_session.flush()
+
+        with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)):
+            await _score_stage1_async(domain_id=sample_domain.id, date=None)
+
+        with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)),              patch("app.tasks.scoring_tasks.create_llm_client"),              patch("app.tasks.scoring_tasks.BatchScorer") as mock_batch_scorer_cls:
+            # 交替给低深度 / 高深度: 同批文章一半被门槛拒收
+            scores = [
+                {"depth_score": 0.1 if i % 2 == 0 else 0.7,
+                 "uniqueness_score": 0.2,
+                 "relevance_score": 0.9,
+                 "reasoning": "gate test"}
+                for i in range(10)
+            ]
+            mock_scorer = AsyncMock()
+            mock_scorer.batch_score = AsyncMock(return_value=scores)
+            mock_batch_scorer_cls.return_value = mock_scorer
+
+            result = await _score_stage2_async(domain_id=sample_domain.id, date=None, candidate_count=10)
+
+            assert result["success"] is True
+            assert result["gate_rejected"] == 5
+
+        scored = [a for a in sample_articles if a.p2_raw_score is not None]
+        rejected = [a for a in scored if a.is_low_quality]
+        passed = [a for a in scored if not a.is_low_quality]
+        assert len(rejected) == 5
+        assert len(passed) == 5
+        for a in rejected:
+            assert a.p2_depth_score < 0.3
+        for a in passed:
+            assert a.p2_depth_score >= 0.3
+
     async def test_stage2_without_stage1(self, db_session: AsyncSession, sample_domain: Domain) -> None:
         """Test Stage 2 scoring when Stage 1 not completed."""
         with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)):

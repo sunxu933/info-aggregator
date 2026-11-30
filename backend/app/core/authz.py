@@ -66,6 +66,20 @@ def not_deleted_articles() -> Any:
     return Article.is_deleted.is_not(True)
 
 
+def not_low_quality_articles() -> Any:
+    """过滤掉被 AI 收录质量门槛拒绝的文章 (2026-11-30)。
+
+    用户要求"不只按相关性筛选, 质量也要 AI 评估, 只收录高质量文章":
+    stage-2 LLM 评出的 depth 低于 settings.quality_gate_depth_min 的文章
+    打 ``articles.is_low_quality`` 标记 —— 企业官网栏目导航页实测 p1 相关性
+    0.85, 只按相关性永远拦不住, 必须按质量拒收。
+
+    与 ``not_deleted_articles`` 同口径: 所有读者侧列表 (内容流/搜索/趋势/
+    Top20/小程序) 都要带上; 单篇详情不过滤 (按 id 仍可打开, 便于审计)。
+    """
+    return Article.is_low_quality.is_not(True)
+
+
 async def require_domain_owner(
     domain_id: int,
     session: AsyncSession,
