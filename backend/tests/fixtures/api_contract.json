@@ -58,6 +58,7 @@
   "GET /health",
   "POST /api/v1/admin/maintenance/reset-stuck-tasks",
   "POST /api/v1/admin/maintenance/reaggregate-scale",
+  "POST /api/v1/admin/maintenance/backfill-quality-gate",
   "GET /api/v1/admin/llm-health",
   "POST /api/v1/admin/tasks/discover",
   "POST /api/v1/admin/tasks/fetch",
