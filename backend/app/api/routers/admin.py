@@ -884,3 +884,49 @@ async def reaggregate_score_scale(db: AsyncSession = Depends(get_db)) -> dict[st
         "final_rescored": _count(res_final),
         "note": "人工反馈校准将由下一轮聚合 tick 自动叠加 (≤30 分钟)",
     }
+
+
+@router.post("/maintenance/backfill-quality-gate")
+async def backfill_quality_gate(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """存量文章按 AI 收录质量门槛回标 (2026-11-30)。
+
+    与 gate 运行时判定同一标准: stage-2 depth 低于
+    ``settings.quality_gate_depth_min`` 的已评分文章打
+    ``articles.is_low_quality`` (读者侧全部隐藏)。幂等 —— 只处理未标记的,
+    重复调用返回 0。判定在库内执行 (阈值与在线 gate 同源), 不重新调 LLM。
+
+    存在理由: 门槛上线的存量回标一次性操作, 与 reaggregate-scale 同模式;
+    之外不依赖任何外部直连数据库通道。
+    """
+    from sqlalchemy import func, update
+
+    from app.core.config import settings
+
+    if not settings.quality_gate_enabled:
+        return {"success": False, "message": "quality_gate_enabled=false, 门槛未启用"}
+
+    res = await db.execute(
+        update(Article)
+        .where(
+            Article.p2_depth_score.is_not(None),
+            Article.p2_depth_score < settings.quality_gate_depth_min,
+            Article.is_low_quality == False,  # noqa: E712
+        )
+        .values(is_low_quality=True)
+    )
+    await db.commit()
+
+    flagged = getattr(res, "rowcount", 0) or 0
+    total = (
+        await db.execute(
+            select(func.count()).select_from(Article).where(Article.is_low_quality == True)  # noqa: E712
+        )
+    ).scalar_one()
+
+    return {
+        "success": True,
+        "depth_threshold": settings.quality_gate_depth_min,
+        "newly_flagged": flagged,
+        "total_flagged": int(total),
+        "note": "同标准幂等; 新文章由 stage-2 的在线 gate 实时标记",
+    }

@@ -1917,3 +1917,76 @@ class TestTriggerTop20TaskAdditionalCoverage:
         assert data["date"] == "2025-06-15"
         assert data["task_id"] == "fake-task-id-123"
         assert data["estimated_time_seconds"] == 30
+
+
+# ---------------------------------------------------------------------------
+# POST /admin/maintenance/backfill-quality-gate
+# ---------------------------------------------------------------------------
+
+
+class TestBackfillQualityGate:
+    """Test POST /api/v1/admin/maintenance/backfill-quality-gate."""
+
+    async def _seed_scored(
+        self, db_session: AsyncSession, depth: float, *, reuse_domain: bool = False
+    ) -> Article:
+        if reuse_domain:
+            from sqlalchemy import select
+
+            domain = (
+                await db_session.execute(select(Domain).where(Domain.name == "TestDomain"))
+            ).scalar_one()
+            await db_session.flush()
+        else:
+            domain = _seed_domain(db_session)
+            db_session.add(domain)
+            await db_session.flush()
+        source = _seed_source(db_session, domain.id)
+        db_session.add(source)
+        await db_session.flush()
+        article = _seed_article(
+            db_session,
+            source.id,
+            domain.id,
+            f"Gate article depth={depth}",
+        )
+        article.p2_depth_score = depth
+        article.p2_uniqueness_score = 0.5
+        article.p2_relevance_score = 0.5
+        article.p2_raw_score = 0.5
+        db_session.add(article)
+        await db_session.commit()
+        return article
+
+    @pytest.mark.asyncio
+    async def test_backfills_low_depth_articles(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """depth < 阈值的已评分文章被标记 is_low_quality, 其余不动。"""
+        low = await self._seed_scored(db_session, 0.1)
+        ok = await self._seed_scored(db_session, 0.7, reuse_domain=True)
+
+        response = await client.post("/api/v1/admin/maintenance/backfill-quality-gate")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["success"] is True
+        assert data["newly_flagged"] >= 1
+
+        await db_session.refresh(low)
+        await db_session.refresh(ok)
+        assert low.is_low_quality is True
+        assert ok.is_low_quality is False
+
+    @pytest.mark.asyncio
+    async def test_is_idempotent(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """重复调用幂等: 已标记的不重复计数。"""
+        await self._seed_scored(db_session, 0.1)
+        first = await client.post("/api/v1/admin/maintenance/backfill-quality-gate")
+        assert first.status_code == 200
+        assert first.json()["newly_flagged"] >= 1
+
+        second = await client.post("/api/v1/admin/maintenance/backfill-quality-gate")
+        assert second.status_code == 200
+        assert second.json()["newly_flagged"] == 0
