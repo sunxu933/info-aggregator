@@ -9,12 +9,14 @@ Prompt templates for article quality scoring.
 变化全部在噪声内, 无膨胀)。新标准按"同文体内的信息密度上限"评分。
 """
 
+QUALITY_SCORING_PROMPT_VERSION = "2026-12-01.section-coverage.v2"
+
 QUALITY_SCORING_PROMPT = """你是一个专业的内容质量评估专家。请严格按照以下标准对文章进行评分。
 
 【输入信息】
 文章标题: {title}
 文章摘要: {summary}
-正文前500字: {content_preview}
+正文分段采样（开头/中部/结尾，覆盖全文结构）: {content_preview}
 领域关键词: {keywords}
 发布时间: {published_date}
 

@@ -6,6 +6,7 @@ coding plan, 套餐同样可能限流。备用 = MiniMax (token plan)。
 用 httpx.MockTransport 模拟主选/备用的 HTTP 行为, 不打真实 API。
 """
 import json
+
 import httpx
 import pytest
 
@@ -52,7 +53,6 @@ def _mk_pair(primary_status: int, *, fallback_ok: bool = True):
 @pytest.mark.asyncio
 async def test_fallback_takes_over_when_primary_throttled():
     """主选 429 重试耗尽 -> 备用接管并返回正文。"""
-    import asyncio
 
     primary, calls = _mk_pair(429)
     # 缩短重试间隔
@@ -70,7 +70,6 @@ async def test_fallback_takes_over_when_primary_throttled():
 @pytest.mark.asyncio
 async def test_fallback_payload_strips_primary_extras_and_bumps_budget():
     """转发给备用时: 剥掉主选专属参数 (GLM thinking), 换备用模型名, 兜底 max_tokens。"""
-    import asyncio
 
     captured: dict = {}
     primary, calls = _mk_pair(500)
@@ -109,7 +108,6 @@ async def test_no_fallback_when_primary_healthy():
 @pytest.mark.asyncio
 async def test_primary_error_raised_when_fallback_also_fails():
     """备用也挂 -> 抛主选的原错误 (调用方按主选失败处理)。"""
-    import asyncio
 
     primary, calls = _mk_pair(429, fallback_ok=False)
     with pytest.raises(httpx.HTTPStatusError) as exc_info:
@@ -129,7 +127,7 @@ async def test_minimax_payload_level_error_is_rejected():
     minimax = MiniMaxClient(api_key="f-key")
     _install_transport(
         minimax,
-        lambda request: httpx.Response(200, json={
+        lambda _request: httpx.Response(200, json={
             "choices": None, "usage": None,
             "base_resp": {"status_code": 2069, "status_msg": "model no longer available"},
         }),

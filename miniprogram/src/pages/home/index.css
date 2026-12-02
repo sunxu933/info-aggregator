@@ -1,28 +1,86 @@
-.home-top20-toggle {
-  flex: 0 0 auto;
-  min-width: 156rpx;
-  margin-left: 16rpx;
-}
-
-.home-top20-active {
-  background: var(--primary-soft);
-  color: var(--primary);
-}
-
-.home-list-heading {
+.home-hero {
   display: flex;
-  min-height: 64rpx;
   align-items: center;
   justify-content: space-between;
-  gap: 16rpx;
-  padding: 12rpx 4rpx 18rpx;
+  gap: 20rpx;
 }
 
-.home-cache {
-  overflow: hidden;
-  max-width: 55%;
+.home-manage {
+  flex-shrink: 0;
+  padding: 0 24rpx;
+}
+
+.home-sync {
+  display: flex;
+  min-height: 112rpx;
+  align-items: center;
+  gap: 18rpx;
+  margin-top: 22rpx;
+  padding: 22rpx 24rpx;
+}
+
+.home-sync-dot {
+  width: 16rpx;
+  height: 16rpx;
+  flex: 0 0 16rpx;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.home-sync-dot-warning {
+  background: var(--warning);
+}
+
+.home-sync-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.home-sync-title {
+  color: var(--text);
+  font-size: 25rpx;
+  font-weight: 600;
+}
+
+.home-sync-time {
+  margin-top: 4rpx;
   color: var(--muted);
-  font-size: 20rpx;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 21rpx;
+}
+
+.home-domain-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 16rpx;
+  margin-top: 22rpx;
+  color: var(--text-secondary);
+  font-size: 23rpx;
+}
+
+.home-domain-warning {
+  color: var(--warning);
+}
+
+.home-domain-actions {
+  display: flex;
+  gap: 14rpx;
+  margin-top: 22rpx;
+}
+
+.home-domain-actions .button {
+  min-height: 80rpx;
+  flex: 1;
+}
+
+.metric-danger {
+  color: var(--danger);
+}
+
+@media (max-width: 360px) {
+  .home-hero {
+    align-items: flex-start;
+    flex-direction: column;
+  }
 }

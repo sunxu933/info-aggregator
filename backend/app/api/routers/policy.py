@@ -21,11 +21,16 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import ColumnElement, desc, or_, select
+from sqlalchemy import ColumnElement, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
-from app.core.authz import not_deleted_articles, is_readonly_viewer
+from app.core.authz import (
+    is_readonly_viewer,
+    not_deleted_articles,
+    not_low_quality_articles,
+    user_source_ids,
+)
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.domain import Domain
@@ -44,7 +49,7 @@ from app.services.policy.fields import (
 )
 
 if TYPE_CHECKING:
-    from uuid import UUID
+    pass
 
 router = APIRouter(prefix="/policy", tags=["policy"])
 
@@ -67,19 +72,9 @@ _POLICY_LIKE = or_(
 )
 
 
-def _user_article_scope(user) -> ColumnElement[bool]:
-    """租户隔离：只看自己拥有的信源下的文章。
-
-    user_id 运行时是 UUID（``User.id`` 为 PG_UUID(as_uuid=True)），兼容
-    直接传 str 的调用，故标为 ``str | UUID``。
-    """
-    return Article.source_id.in_(
-        (
-            select(Source.id)
-            if is_readonly_viewer(user)
-            else select(Source.id).where(Source.user_id == user.id)
-        )
-    )
+def _user_article_scope(user: User) -> ColumnElement[bool]:
+    """租户隔离：只看自己拥有的信源下的文章，demo 也不例外。"""
+    return Article.source_id.in_(user_source_ids(user))
 
 
 def _escape_like(value: str) -> str:
@@ -96,10 +91,18 @@ def _escape_like(value: str) -> str:
     )
 
 
+def _flatten_groups(groups: dict[str, list[str]]) -> list[str]:
+    return list(dict.fromkeys(word for words in groups.values() for word in words if word))
+
+
+def _title_matches_any(words: list[str]) -> ColumnElement[bool]:
+    return or_(*[Article.title.ilike(f"%{_escape_like(word)}%", escape="\\") for word in words])
+
+
 async def _policy_domains_for(
     session: AsyncSession,
     domain_id: int | None,
-    user,
+    user: User,
 ) -> list[Domain]:
     """取参与词表合并的域，全部限定为**当前用户可见的**域。
 
@@ -145,7 +148,7 @@ async def _policy_domains_for(
 
 
 async def _required_groups_for(
-    session: AsyncSession, domain_id: int | None, user
+    session: AsyncSession, domain_id: int | None, user: User
 ) -> dict[str, list[str]]:
     """取域级"必需语义组"（白名单）。
 
@@ -167,7 +170,7 @@ async def _required_groups_for(
 
 
 async def _title_exclude_groups_for(
-    session: AsyncSession, domain_id: int | None, user
+    session: AsyncSession, domain_id: int | None, user: User
 ) -> dict[str, list[str]]:
     """取域级"标题层排除组"。
 
@@ -190,7 +193,7 @@ async def _title_exclude_groups_for(
 
 
 async def _off_topic_groups_for(
-    session: AsyncSession, domain_id: int | None, user
+    session: AsyncSession, domain_id: int | None, user: User
 ) -> dict[str, list[str]]:
     """取域级"跑题组"。
 
@@ -239,6 +242,7 @@ async def list_policy_documents(
     """
     conditions = [
         not_deleted_articles(),
+        not_low_quality_articles(),
         _POLICY_READY,
         _POLICY_LIKE,
         _user_article_scope(current_user),
@@ -287,28 +291,45 @@ async def list_policy_documents(
     # 只取响应需要的列：Article 带 Text 正文和 768 维 embedding，全实体
     # 加载会把最多 2000 行的大字段白白拉进 Python（粗筛本身就要全部行做
     # 词表精筛，裁列是唯一既省内存又不改语义的办法）。
-    result = await session.execute(
-        select(
-            Article.id,
-            Article.title,
-            Article.url,
-            Article.domain_id,
-            Article.published_at,
-            Article.doc_issuing_authority,
-            Article.doc_region,
-            Article.doc_number,
-            Article.doc_type,
-            Article.doc_effective_date,
-            Article.final_rank_score,
-            Article.excerpt,
-            Source.name.label("source_name"),
-        )
-        .join(Source, Source.id == Article.source_id)
-        .where(*conditions)
-        .order_by(order, desc(Article.id))
+    required_groups = await _required_groups_for(session, domain_id, current_user)
+    if required_groups:
+        conditions.append(_title_matches_any(_flatten_groups(required_groups)))
+    title_exclude_groups = await _title_exclude_groups_for(session, domain_id, current_user)
+    if title_exclude_groups:
+        conditions.append(~_title_matches_any(_flatten_groups(title_exclude_groups)))
+    off_topic_groups = await _off_topic_groups_for(session, domain_id, current_user)
+    if off_topic_groups:
+        conditions.append(~_title_matches_any(_flatten_groups(off_topic_groups)))
 
-    )
-    rows = result.all()
+    total = (
+        await session.scalar(
+            select(func.count()).select_from(Article).join(Source, Source.id == Article.source_id).where(*conditions)
+        )
+    ) or 0
+    rows = (
+        await session.execute(
+            select(
+                Article.id,
+                Article.title,
+                Article.url,
+                Article.domain_id,
+                Article.published_at,
+                Article.doc_issuing_authority,
+                Article.doc_region,
+                Article.doc_number,
+                Article.doc_type,
+                Article.doc_effective_date,
+                Article.final_rank_score,
+                Article.excerpt,
+                Source.name.label("source_name"),
+            )
+            .join(Source, Source.id == Article.source_id)
+            .where(*conditions)
+            .order_by(order, desc(Article.id))
+            .offset(skip)
+            .limit(limit)
+        )
+    ).all()
 
     # 域级白名单精确过滤：与 Top20 同一口径（"真新政" = 命中公文文种或新政信号）。
     #
@@ -318,39 +339,14 @@ async def list_policy_documents(
     # Top20 看到的"真政策"就是同一批，只是排序不同。
     #
     # 注意要在**分页之前**过滤，否则 total / pages 会算错。
-    required_groups = await _required_groups_for(session, domain_id, current_user)
-    if required_groups:
-        rows = [
-            r
-            for r in rows
-            if hits_required_groups(r.title or "", required_groups)
-        ]
+    # Filters and pagination are evaluated in SQL.
 
     # 标题层排除组：与 Top20 同一口径，挡掉征求意见稿和住建系统的
     # 非房产领域文件。也要在**分页之前**过滤，否则 total / pages 算错。
-    title_exclude_groups = await _title_exclude_groups_for(
-        session, domain_id, current_user
-    )
-    if title_exclude_groups:
-        rows = [
-            r
-            for r in rows
-            if not hits_title_exclude_groups(r.title or "", title_exclude_groups)
-        ]
+    # Exclusion groups are also applied in SQL.
 
     # 跑题组：榜单在聚合期硬排除的，速览也要排除（同一口径）。
-    off_topic_groups = await _off_topic_groups_for(
-        session, domain_id, current_user
-    )
-    if off_topic_groups:
-        rows = [
-            r
-            for r in rows
-            if not hits_off_topic_groups(r.title or "", off_topic_groups)
-        ]
-
-    total = len(rows)
-    page_rows = rows[skip : skip + limit]
+    page_rows = rows
 
     items = [
         PolicyDocumentItem(
@@ -393,6 +389,7 @@ async def list_policy_facets(
     """返回可筛选的地区 / 文种 / 发文机关 / 领域清单。"""
     base = [
         not_deleted_articles(),
+        not_low_quality_articles(),
         _POLICY_READY,
         _POLICY_LIKE,
         _user_article_scope(current_user),

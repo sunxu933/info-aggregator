@@ -404,7 +404,7 @@ class LinkDiffusionStrategy:
                 )
                 written += 1
             if written:
-                await self._session.flush()
+                await self._session.commit()
         return written
 
     async def _process_source(

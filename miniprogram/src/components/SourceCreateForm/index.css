@@ -1,0 +1,14 @@
+.source-create {
+  margin-top: 22rpx;
+}
+
+.source-create-form {
+  margin-top: 24rpx;
+}
+
+.source-create-message {
+  display: block;
+  margin-top: 16rpx;
+  color: var(--text-secondary);
+  font-size: 23rpx;
+}

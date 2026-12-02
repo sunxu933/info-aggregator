@@ -31,6 +31,7 @@ from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
+from sqlalchemy import text
 
 from app.api.routers import api_router
 from app.core.config import settings
@@ -138,6 +139,51 @@ def create_app() -> FastAPI:
                 "app": settings.app_name,
                 "environment": settings.app_env,
             }
+        )
+
+    @app.get("/ready")
+    async def readiness_check() -> JSONResponse:
+        """Readiness: database, Redis and a recent worker monitoring snapshot."""
+        from datetime import UTC, datetime, timedelta
+
+        from app.db.base import engine
+        from app.db.redis import get_redis
+
+        checks: dict[str, str] = {}
+        try:
+            async with engine.connect() as connection:
+                await connection.execute(text("SELECT 1"))
+            checks["database"] = "ready"
+        except Exception:
+            checks["database"] = "unavailable"
+
+        try:
+            redis = await get_redis()
+            await redis.ping()
+            checks["redis"] = "ready"
+        except Exception:
+            checks["redis"] = "unavailable"
+
+        if settings.app_env == "production":
+            try:
+                async with engine.connect() as connection:
+                    checked_at = await connection.scalar(
+                        text("SELECT checked_at FROM monitoring_snapshots "
+                             "ORDER BY checked_at DESC LIMIT 1")
+                    )
+                cutoff = datetime.now(UTC) - timedelta(minutes=15)
+                checks["workers"] = (
+                    "ready" if checked_at and checked_at >= cutoff else "stale"
+                )
+            except Exception:
+                checks["workers"] = "unavailable"
+        else:
+            checks["workers"] = "not_required"
+
+        ready = all(value in {"ready", "not_required"} for value in checks.values())
+        return JSONResponse(
+            status_code=200 if ready else 503,
+            content={"status": "ready" if ready else "not_ready", "checks": checks},
         )
 
     # Root endpoint

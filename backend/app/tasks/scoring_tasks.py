@@ -49,6 +49,7 @@ from app.models.scoring_feedback import ScoringFeedback
 from app.models.top20_snapshot import Top20Snapshot
 from app.services.llm_scoring.batch_scorer import BatchScorer
 from app.services.llm_scoring.factory import create_llm_client
+from app.services.llm_scoring.prompts import QUALITY_SCORING_PROMPT_VERSION
 from app.services.policy.fields import (
     hits_off_topic_groups,
     hits_required_groups,
@@ -198,7 +199,7 @@ async def _score_stage1_all_domains(date: str | None) -> dict[str, Any]:
 
     succeeded = sum(1 for r in per_domain if r.get("success"))
     return {
-        "success": True,
+        "success": len(domain_meta) == succeeded,
         "date": date,
         "domains_processed": len(domain_meta),
         "domains_succeeded": succeeded,
@@ -355,6 +356,8 @@ async def _score_stage1_async(
                 ):
                     setattr(article, field, None)
                 article.is_top20 = False
+                article.is_low_quality = False
+                article.stage2_parse_retry_count = 0
                 article.processing_status = ProcessingStatus.STAGE1_COMPLETED
                 article.error_message = None
             else:
@@ -858,6 +861,7 @@ def _stage2_candidate_filters(
         ]),
         Article.is_duplicate == False,  # noqa: E712
         Article.is_deleted == False,  # noqa: E712
+        Article.stage2_parse_retry_count < 2,
     )
 
 
@@ -911,6 +915,7 @@ async def _score_stage2_all_domains(
                             ]),
                             Article.is_duplicate == False,  # noqa: E712
                             Article.is_deleted == False,  # noqa: E712
+                            Article.stage2_parse_retry_count < 2,
                         )
                     )
                     .group_by(Article.domain_id)
@@ -1043,6 +1048,7 @@ async def _score_stage2_async(
                             ]),
                             Article.is_duplicate == False,  # noqa: E712
                             Article.is_deleted == False,  # noqa: E712
+                            Article.stage2_parse_retry_count < 2,
                         )
                     )
                 )
@@ -1089,6 +1095,7 @@ async def _score_stage2_async(
             "name": domain.name,
             "description": domain.description or "",
             "keywords": domain.keywords or {},
+            "semantic_config": domain.semantic_config or {},
         }
 
         batch_scorer = None
@@ -1141,10 +1148,19 @@ async def _score_stage2_async(
                     )
                     continue
                 if score_result.get("parse_failed"):
-                    # The response arrived but was not recognisable JSON: the
-                    # article keeps the default score. Counted separately so a
-                    # systemic parsing problem is visible in the logs.
                     parse_failed_count += 1
+                    article.stage2_parse_retry_count += 1
+                    article.processing_status = ProcessingStatus.STAGE2_FAILED
+                    article.error_message = "LLM response was not valid JSON; no score was produced"
+                    for field in (
+                        "p2_citation_score", "p2_cross_link_score", "p2_depth_score",
+                        "p2_uniqueness_score", "p2_relevance_score", "p2_raw_score",
+                        "p2_raw_confidence", "p2_reasoning", "final_rank_score",
+                        "final_rank_confidence", "final_rank_percentile", "daily_rank",
+                    ):
+                        setattr(article, field, None)
+                    article.is_top20 = False
+                    continue
 
                 # 映射LLM评分到数据库字段 (真语义列: depth / uniqueness)
                 depth = score_result.get("depth_score")
@@ -1165,11 +1181,11 @@ async def _score_stage2_async(
                 # AI 收录质量门槛 (2026-11-30): depth 低于阈值 → 读者侧全部
                 # 隐藏。栏目导航页/词典页 p1 相关性可到 0.85, 只按相关性
                 # 拦不住; LLM 的质量分才是判定。分数保留可审计。
-                if (
+                article.is_low_quality = (
                     settings.quality_gate_enabled
                     and article.p2_depth_score < settings.quality_gate_depth_min
-                ):
-                    article.is_low_quality = True
+                )
+                if article.is_low_quality:
                     gate_rejected_count += 1
 
                 # 阶段二原始分数: 委托 ScoreAggregator (设计 6.3: 5 维加和)
@@ -1185,6 +1201,17 @@ async def _score_stage2_async(
                 # —— 卡片展示它, 裸分数退居次要 (2026-11-25 评审)
                 reasoning = (score_result.get("reasoning") or "").strip()
                 article.p2_reasoning = reasoning[:300] or None
+                article.stage2_parse_retry_count = 0
+                article.error_message = None
+                metadata = dict(article.extra_metadata or {})
+                metadata["stage2_scoring"] = {
+                    "provider": score_result.get("provider"),
+                    "model": score_result.get("model"),
+                    "prompt_version": QUALITY_SCORING_PROMPT_VERSION,
+                    "content_char_count": score_result.get("content_char_count"),
+                    "content_preview_char_count": score_result.get("content_preview_char_count"),
+                }
+                article.extra_metadata = metadata
                 article.transition_to("stage2_completed")
 
                 scored_count += 1
@@ -1193,14 +1220,15 @@ async def _score_stage2_async(
 
             logger.info(
                 f"Stage 2 LLM scoring completed: {scored_count} articles scored"
-                + (f" ({parse_failed_count} unparsable responses scored with defaults)"
+                + (f" ({parse_failed_count} unparsable responses rejected without scores)"
                    if parse_failed_count else "")
                 + (f" ({error_count} skipped: LLM error / daily quota exhausted)"
                    if error_count else "")
             )
 
             return {
-                "success": True,
+                "success": parse_failed_count == 0 and error_count == 0,
+                "partial": 0 < scored_count < len(candidates),
                 "domain_id": domain_id,
                 "domain_name": domain.name,
                 "date": date,
@@ -1315,7 +1343,7 @@ async def _aggregate_scores_all_domains(date: str | None) -> dict[str, Any]:
 
     succeeded = sum(1 for r in per_domain if r.get("success"))
     return {
-        "success": True,
+        "success": len(domain_meta) == succeeded,
         "date": date,
         "domains_processed": len(domain_meta),
         "domains_succeeded": succeeded,
@@ -1905,7 +1933,7 @@ async def _generate_top20_all_domains(date: str | None) -> dict[str, Any]:
 
     succeeded = sum(1 for r in per_domain if r.get("success"))
     return {
-        "success": True,
+        "success": len(domain_meta) == succeeded,
         "date": date,
         "domains_processed": len(domain_meta),
         "domains_succeeded": succeeded,
@@ -2160,8 +2188,14 @@ def daily_scoring_workflow(
 def _mark_daily_workflow_started() -> None:
     """记录"今天的每日流水线已经启动" (供 beat 重启后判断是否需要补跑)。"""
     try:
+        import time
+
         from app.db.redis import get_redis
-        from app.tasks.celery_app import DAILY_WORKFLOW_MARKER_KEY
+        from app.tasks.celery_app import (
+            DAILY_WORKFLOW_IDS_KEY,
+            DAILY_WORKFLOW_MARKER_KEY,
+            DAILY_WORKFLOW_STARTED_AT_KEY,
+        )
 
         async def _set() -> None:
             redis = await get_redis()
@@ -2170,6 +2204,8 @@ def _mark_daily_workflow_started() -> None:
                 datetime.now(UTC).strftime("%Y-%m-%d"),
                 ex=72 * 3600,
             )
+            await redis.set(DAILY_WORKFLOW_STARTED_AT_KEY, str(time.time()), ex=72 * 3600)
+            await redis.delete(DAILY_WORKFLOW_IDS_KEY)
 
         asyncio.run(_set())
     except Exception as exc:  # noqa: BLE001 - 标记失败不应阻断工作流
@@ -2261,20 +2297,28 @@ async def _batch_daily_workflow_async(
             }
 
         # 为每个领域启动工作流
-        workflows_initiated = 0
+        import json
+
+        from app.db.redis import get_redis
+        from app.tasks.celery_app import DAILY_WORKFLOW_IDS_KEY
+
+        workflow_task_ids: list[str] = []
         for domain in domains:
             try:
-                daily_scoring_workflow.delay(domain.id, date)
-                workflows_initiated += 1
+                task = daily_scoring_workflow.delay(domain.id, date)
+                workflow_task_ids.append(str(task.id))
                 logger.info(f"Initiated daily scoring workflow for domain {domain.name}")
             except Exception as e:
                 logger.error(f"Failed to initiate workflow for domain {domain.id}: {e}")
 
+        redis = await get_redis()
+        await redis.set(DAILY_WORKFLOW_IDS_KEY, json.dumps(workflow_task_ids), ex=72 * 3600)
         return {
-            "success": True,
+            "success": len(workflow_task_ids) == len(domains),
             "date": date,
-            "workflows_initiated": workflows_initiated,
+            "workflows_initiated": len(workflow_task_ids),
             "total_domains": len(domains),
+            "workflow_task_ids": workflow_task_ids,
         }
 
 
@@ -2290,10 +2334,12 @@ def cleanup_old_top20(days: int = 30) -> dict[str, Any]:
         清理结果字典
     """
     try:
-        from app.tasks.celery_app import mark_daily_task_started
+        from app.tasks.celery_app import mark_daily_task_completed
 
-        mark_daily_task_started("cleanup-old-top20")
-        return asyncio.run(_cleanup_old_top20_async(days))
+        result = asyncio.run(_cleanup_old_top20_async(days))
+        if result.get("success"):
+            mark_daily_task_completed("cleanup-old-top20")
+        return result
     except Exception as e:
         logger.error(f"Error in cleanup_old_top20: {e}", exc_info=True)
         return {

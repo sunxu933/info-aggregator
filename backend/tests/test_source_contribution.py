@@ -48,7 +48,7 @@ async def _mk_articles(
     negative: int = 0,
 ) -> None:
     for i in range(total):
-        relevant = float(0.8) if i < on_topic else float(0.05)
+        relevant = 0.8 if i < on_topic else 0.05
         hidden = negative > 0 and i < negative
         db.add(Article(
             source_id=source.id,

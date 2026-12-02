@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
+from app.core.authz import require_write_access
 from app.core.rate_limit import limiter
 from app.core.task_broker import broker_delay
 from app.db.session import get_db
@@ -74,6 +75,7 @@ async def track(
         from app.core.authz import require_article_access
 
         await require_article_access(payload.article_id, db, current_user)
+    require_write_access(current_user)
     user_id: UUID = current_user.id
     await record_signal(
         db,
@@ -94,6 +96,7 @@ async def recommendations(
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """基于无感画像的 LLM 新领域推荐。信号不足/LLM 不可用时优雅降级。"""
+    require_write_access(current_user)
     user_id: UUID = current_user.id
     result = await generate_recommendations(db, user_id)
     suggestions: list[dict[str, Any]] = result.get("suggestions", [])
@@ -120,6 +123,7 @@ async def accept(
     发现的信源经 validate/promote 后由既有 beat 周期任务接管抓取与评分,
     文章会在采集评分后陆续出现(通常 1~2 小时内)。
     """
+    require_write_access(current_user)
     user_id: UUID = current_user.id
     domain, created = await create_domain_from_recommendation(
         db, user_id, payload.name, payload.description, payload.keywords

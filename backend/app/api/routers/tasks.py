@@ -11,6 +11,7 @@ from sqlalchemy import Select, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
+from app.core.authz import require_write_access
 from app.core.rate_limit import limiter
 from app.core.task_broker import broker_delay
 from app.db.base import get_db
@@ -210,6 +211,7 @@ async def trigger_discovery_task_endpoint(
     """
     from app.models.domain import Domain
 
+    require_write_access(current_user)
     # Verify domain exists and belongs to the current user
     domain_result = await session.execute(
         select(Domain).where(
@@ -256,6 +258,7 @@ async def trigger_fetch_task_endpoint(
     """
     from app.models.domain import Domain
 
+    require_write_access(current_user)
     # Verify domain exists and belongs to the current user
     domain_result = await session.execute(
         select(Domain).where(
@@ -303,6 +306,7 @@ async def trigger_scoring_task_endpoint(
     from app.models.article import Article
     from app.models.domain import Domain
 
+    require_write_access(current_user)
     # Verify domain exists and belongs to the current user
     domain_result = await session.execute(
         select(Domain).where(

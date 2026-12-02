@@ -14,12 +14,7 @@
 
 ### 成功响应
 
-```json
-{
-  "data": { ... },
-  "success": true
-}
-```
+业务接口直接返回资源对象或列表对象，不额外包裹 `data` 或 `success`。任务触发接口的 `success` 仅表示请求已接受，不代表后台任务已完成。
 
 ### 错误响应
 
@@ -81,6 +76,19 @@ GET /api/v1/domains/
 Authorization: Bearer eyJ0eXAiOiJKV1QiLCJhbGc...
 ```
 
+### 微信登录与只读角色
+
+```http
+POST /api/v1/auth/wechat
+Content-Type: application/json
+
+{"code": "微信一次性登录 code"}
+```
+
+登录与 `/auth/wechat/bind` 都必须提交一次性 `code`，服务端通过 `code2session` 换取 openid。`x-wx-openid` 等客户端请求头不是认证凭证，伪造头会被忽略。
+
+自动创建的微信账号角色为 `demo`：可读取公开聚合内容、领域、信源和 Top20，但反馈、建域、信源/任务修改、LLM 翻译、推荐与关键词生成等写操作或付费操作均返回 403。反馈备注等可能含个人信息的数据不对 `demo` 开放。
+
 ## 健康检查
 
 ### GET /health
@@ -116,9 +124,9 @@ GET /api/v1/domains/
 
 | 参数 | 类型 | 必需 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| page | integer | 否 | 1 | 页码 |
-| size | integer | 否 | 100 | 每页数量 |
-| status | string | 否 | - | 状态过滤 (active/archived) |
+| skip | integer | 否 | 0 | 跳过的记录数 |
+| limit | integer | 否 | 100 | 每页数量，最大 100 |
+| status | string | 否 | - | 状态过滤 (active/paused/archived) |
 
 **响应:**
 ```json
@@ -127,19 +135,17 @@ GET /api/v1/domains/
     {
       "id": 1,
       "name": "地产科技化",
-      "slug": "proptech",
       "description": "PropTech领域 - 房地产科技创新",
-      "keywords": ["PropTech", "智能建筑", "地产科技", "房地产数字化"],
+      "keywords": {"PropTech": 1.0, "智能建筑": 0.9, "地产科技": 0.8},
       "status": "active",
       "created_at": "2024-01-01T00:00:00Z",
-      "updated_at": "2024-01-15T10:30:00Z",
-      "sources_count": 15
+      "updated_at": "2024-01-15T10:30:00Z"
     }
   ],
   "total": 10,
   "page": 1,
-  "size": 100,
-  "success": true
+  "page_size": 100,
+  "pages": 1
 }
 ```
 
@@ -157,20 +163,11 @@ GET /api/v1/domains/1
 {
   "id": 1,
   "name": "地产科技化",
-  "slug": "proptech",
   "description": "PropTech领域 - 房地产科技创新",
-  "keywords": ["PropTech", "智能建筑", "地产科技", "房地产数字化"],
+  "keywords": {"PropTech": 1.0, "智能建筑": 0.9},
   "status": "active",
   "created_at": "2024-01-01T00:00:00Z",
-  "updated_at": "2024-01-15T10:30:00Z",
-  "sources": [
-    {
-      "id": 1,
-      "name": "PropTech Weekly",
-      "url": "https://proptechweekly.com"
-    }
-  ],
-  "success": true
+  "updated_at": "2024-01-15T10:30:00Z"
 }
 ```
 
@@ -186,7 +183,7 @@ Content-Type: application/json
 {
   "name": "人工智能",
   "description": "AI领域前沿动态",
-  "keywords": ["AI", "人工智能", "机器学习", "深度学习"],
+  "keywords": {"AI": 1.0, "人工智能": 0.9, "机器学习": 0.8, "深度学习": 0.8},
   "status": "active"
 }
 ```
@@ -198,7 +195,7 @@ Content-Type: application/json
   "name": "人工智能",
   "slug": "artificial-intelligence",
   "description": "AI领域前沿动态",
-  "keywords": ["AI", "人工智能", "机器学习", "深度学习"],
+  "keywords": {"AI": 1.0, "人工智能": 0.9, "机器学习": 0.8, "深度学习": 0.8},
   "status": "active",
   "created_at": "2024-01-15T10:30:00Z",
   "success": true

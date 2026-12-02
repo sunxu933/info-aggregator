@@ -62,7 +62,7 @@ export default function ProfilePage() {
     }
   }
 
-  const avatar = username?.trim().slice(0, 1).toUpperCase() || '阅'
+  const avatar = username?.trim().slice(0, 1).toUpperCase() || '秒'
 
   return (
     <View className='page profile-page'>
@@ -87,7 +87,7 @@ export default function ProfilePage() {
           </View>
         </View>
 
-        <Text className='profile-group-title'>账号与内容</Text>
+        <Text className='profile-group-title'>账号与工具</Text>
         <View className='profile-group card'>
           <View className='profile-cell' hoverClass='profile-cell-hover' onClick={() => Taro.navigateTo({ url: '/pages/favorites/index' })}>
             <View className='profile-cell-icon profile-icon-favorite'>藏</View>
@@ -115,13 +115,13 @@ export default function ProfilePage() {
               <Text className='profile-cell-arrow'>›</Text>
             </View>
           )}
-          <View className='profile-cell profile-cell-disabled'>
-            <View className='profile-cell-icon profile-icon-push'>讯</View>
+          <View className='profile-cell' hoverClass='profile-cell-hover' onClick={() => Taro.switchTab({ url: '/pages/top20/index' })}>
+            <View className='profile-cell-icon profile-icon-push'>任</View>
             <View className='profile-cell-copy'>
-              <Text className='profile-cell-label'>每日精选推送</Text>
-              <Text className='profile-cell-description'>功能尚未开放</Text>
+              <Text className='profile-cell-label'>采集任务</Text>
+              <Text className='profile-cell-description'>查看订阅采集进度与异常</Text>
             </View>
-            <Text className='profile-cell-note'>敬请期待</Text>
+            <Text className='profile-cell-arrow'>›</Text>
           </View>
         </View>
 
@@ -129,7 +129,7 @@ export default function ProfilePage() {
 
         <View className='profile-footer'>
           <Text>秒知零一 · v{packageJson.version}</Text>
-          <Text>让高质量信息更容易被发现</Text>
+          <Text>个人订阅与链接管理工具</Text>
         </View>
       </View>
     </View>

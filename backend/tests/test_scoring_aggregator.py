@@ -89,9 +89,9 @@ class TestAggregatorInit:
         assert ScoreAggregator.STAGE1_RELEVANCE_WEIGHT == 0.40
         assert ScoreAggregator.STAGE1_TIMELINESS_WEIGHT == 0.30
         assert ScoreAggregator.STAGE1_HEURISTIC_WEIGHT == 0.30
-        assert ScoreAggregator.STAGE2_DEPTH_WEIGHT == pytest.approx(1 / 3)
-        assert ScoreAggregator.STAGE2_UNIQUENESS_WEIGHT == pytest.approx(1 / 3)
-        assert ScoreAggregator.STAGE2_RELEVANCE_WEIGHT == pytest.approx(1 / 3)
+        assert pytest.approx(1 / 3) == ScoreAggregator.STAGE2_DEPTH_WEIGHT
+        assert pytest.approx(1 / 3) == ScoreAggregator.STAGE2_UNIQUENESS_WEIGHT
+        assert pytest.approx(1 / 3) == ScoreAggregator.STAGE2_RELEVANCE_WEIGHT
         assert ScoreAggregator.STAGE2_TIMELINESS_RETENTION == 0.0
         assert ScoreAggregator.STAGE2_HEURISTIC_RETENTION == 0.0
         assert ScoreAggregator.FINAL_STAGE1_WEIGHT == 0.30

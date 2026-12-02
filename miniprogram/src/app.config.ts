@@ -5,7 +5,6 @@ export default defineAppConfig({
     'pages/top20/index',
     'pages/policy/index',
     'pages/profile/index',
-    'pages/article/index',
     'pages/login/index',
     'pages/favorites/index',
     'pages/domain-manage/index',
@@ -25,10 +24,10 @@ export default defineAppConfig({
     backgroundColor: '#FFFFFF',
     borderStyle: 'white',
     list: [
-      { pagePath: 'pages/home/index', text: '精选', iconPath: 'assets/tabbar/home.png', selectedIconPath: 'assets/tabbar/home-active.png' },
-      { pagePath: 'pages/discover/index', text: '发现', iconPath: 'assets/tabbar/discover.png', selectedIconPath: 'assets/tabbar/discover-active.png' },
-      { pagePath: 'pages/top20/index', text: '榜单', iconPath: 'assets/tabbar/top20.png', selectedIconPath: 'assets/tabbar/top20-active.png' },
-      { pagePath: 'pages/policy/index', text: '政策', iconPath: 'assets/tabbar/policy.png', selectedIconPath: 'assets/tabbar/policy-active.png' },
+      { pagePath: 'pages/home/index', text: '订阅', iconPath: 'assets/tabbar/home.png', selectedIconPath: 'assets/tabbar/home-active.png' },
+      { pagePath: 'pages/discover/index', text: '收藏', iconPath: 'assets/tabbar/discover.png', selectedIconPath: 'assets/tabbar/discover-active.png' },
+      { pagePath: 'pages/top20/index', text: '任务', iconPath: 'assets/tabbar/top20.png', selectedIconPath: 'assets/tabbar/top20-active.png' },
+      { pagePath: 'pages/policy/index', text: '管理', iconPath: 'assets/tabbar/policy.png', selectedIconPath: 'assets/tabbar/policy-active.png' },
       { pagePath: 'pages/profile/index', text: '我的', iconPath: 'assets/tabbar/profile.png', selectedIconPath: 'assets/tabbar/profile-active.png' }
     ]
   },

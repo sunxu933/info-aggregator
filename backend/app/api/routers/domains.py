@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 from app.core.auth import get_current_user
+from app.core.authz import require_domain_owner, require_write_access
 from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.core.task_broker import broker_delay
@@ -101,8 +102,8 @@ async def list_domains(
     Returns:
         Paginated list of domains
     """
-    # demo 只读观摩账号可见全部领域的**只读**视图 (2026-11-27, 提审需要:
-    # 审核员打开小程序必须有内容; 写端点仍 owner-only)
+    # demo 可见领域配置，但文章内容仍由 authz 按所有者严格隔离。
+    # 所有写端点保持 owner-only。
     from app.core.authz import is_readonly_viewer
 
     if is_readonly_viewer(current_user):
@@ -151,6 +152,7 @@ async def create_domain(
     Returns:
         Created domain
     """
+    require_write_access(current_user)
     # Check for duplicate name
     existing = await session.execute(
         select(Domain).where(
@@ -204,6 +206,7 @@ async def suggest_domain_keywords(
         400: Invalid request (empty name)
         502: LLM upstream error (API key missing, network failure, bad response)
     """
+    require_write_access(current_user)
     try:
         keywords = await suggest_keywords(
             name=payload.name,
@@ -250,7 +253,7 @@ async def get_domain(
     Returns:
         Domain details
     """
-    domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
+    domain = await require_domain_owner(domain_id, session, current_user, readonly=True)
     return DomainResponse.model_validate(domain)
 
 
@@ -272,6 +275,7 @@ async def update_domain(
     Returns:
         Updated domain
     """
+    require_write_access(current_user)
     db_domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
 
     # Check for duplicate name if name is being updated
@@ -336,6 +340,7 @@ async def delete_domain(
         domain_id: Domain ID
         session: Database session
     """
+    require_write_access(current_user)
     db_domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
 
     # Check if domain has sources
@@ -371,6 +376,7 @@ async def trigger_discovery(
     Returns:
         Discovery task trigger response
     """
+    require_write_access(current_user)
     domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
 
     if not domain.is_active():
@@ -416,6 +422,7 @@ async def trigger_domain_fetch(
     Returns:
         DomainFetchTriggerResponse with both task IDs.
     """
+    require_write_access(current_user)
     domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
 
     if not domain.is_active():
@@ -469,7 +476,7 @@ async def get_domain_stats(
     Returns:
         Domain statistics
     """
-    domain = await get_domain_or_404(domain_id, session, user_id=current_user.id)
+    domain = await require_domain_owner(domain_id, session, current_user, readonly=True)
 
     # Get source statistics.
     # total_sources 只统计在用源 (is_active=True)，排除 quarantined/deleted 等

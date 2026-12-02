@@ -1,4 +1,4 @@
 export default definePageConfig({
-  navigationBarTitleText: '每日 Top20',
+  navigationBarTitleText: '采集任务',
   enablePullDownRefresh: true
 })

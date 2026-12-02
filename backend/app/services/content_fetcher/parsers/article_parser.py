@@ -7,7 +7,7 @@ Uses trafilatura for main content extraction with fallback strategies.
 import asyncio
 import hashlib
 import re
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 from typing import Any, cast
 from urllib.parse import urljoin
 

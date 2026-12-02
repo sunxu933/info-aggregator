@@ -49,15 +49,15 @@ export default function LoginPage() {
       <View className='login-hero'>
         <View className='login-logo'>秒</View>
         <Text className='login-title'>秒知零一</Text>
-        <Text className='login-subtitle'>聚合关注领域，发现高质量内容</Text>
+        <Text className='login-subtitle'>你的个人订阅与链接管理工具</Text>
         <View className='login-highlights'>
-          <Text>每日精选</Text><Text>质量评分</Text><Text>政策跟踪</Text>
+          <Text>订阅管理</Text><Text>采集任务</Text><Text>本机收藏</Text>
         </View>
       </View>
 
       <View className='login-panel card'>
         <Text className='login-panel-title'>欢迎回来</Text>
-        <Text className='login-panel-description'>登录后同步你的领域与个性化推荐</Text>
+        <Text className='login-panel-description'>登录后同步你的订阅领域与信源配置</Text>
         <Button className='button login-wechat-button button-block' loading={loading === 'wechat'} disabled={loading === 'password'} hoverClass='button-hover' onClick={handleWechat}>
           微信一键登录
         </Button>
@@ -85,7 +85,7 @@ export default function LoginPage() {
       </View>
 
       <View className='login-footer'>
-        <Text>登录后，阅读、搜索与评价行为将用于优化你的个人推荐</Text>
+        <Text>订阅配置保存在账号中；链接收藏仅保存在当前设备</Text>
       </View>
     </View>
   )

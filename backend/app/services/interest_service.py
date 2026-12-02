@@ -23,7 +23,6 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-
 from app.models.article import Article
 from app.models.domain import Domain
 from app.models.scoring_feedback import ScoringFeedback
@@ -35,6 +34,7 @@ PROFILE_WINDOW_DAYS = 14
 MAX_CLICKED_ARTICLES = 30
 MAX_SEARCH_TERMS = 20
 REC_CACHE_TTL_SECONDS = 6 * 3600
+REC_CACHE_MAX_ENTRIES = 256
 _REC_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 REQUEST_TIMEOUT_SECONDS = 90.0
@@ -307,7 +307,13 @@ async def generate_recommendations(db: AsyncSession, user_id: UUID) -> dict[str,
     if cached and time.monotonic() - cached[0] < REC_CACHE_TTL_SECONDS:
         return copy.deepcopy(cached[1])
     result = await _generate_recommendations_uncached(db, user_id)
-    _REC_CACHE[key] = (time.monotonic(), copy.deepcopy(result))
+    now = time.monotonic()
+    for cached_key, (created_at, _) in list(_REC_CACHE.items()):
+        if now - created_at >= REC_CACHE_TTL_SECONDS:
+            _REC_CACHE.pop(cached_key, None)
+    while len(_REC_CACHE) >= REC_CACHE_MAX_ENTRIES:
+        _REC_CACHE.pop(next(iter(_REC_CACHE)))
+    _REC_CACHE[key] = (now, copy.deepcopy(result))
     return result
 
 

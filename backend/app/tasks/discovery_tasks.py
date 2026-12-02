@@ -545,11 +545,12 @@ def evaluate_sources_task(
         Dictionary with evaluation results
     """
     try:
-        # 写周期标记，供 beat 重启后的补跑判定（夜间关机错过的轮次）
-        from app.tasks.celery_app import mark_daily_task_started
+        from app.tasks.celery_app import mark_daily_task_completed
 
-        mark_daily_task_started("evaluate-sources-daily")
-        return asyncio.run(_evaluate_sources_async(domain_id, source_ids))
+        result = asyncio.run(_evaluate_sources_async(domain_id, source_ids))
+        if result.get("success"):
+            mark_daily_task_completed("evaluate-sources-daily")
+        return result
     except Exception as e:
         logger.error(f"Error in evaluate_sources_task: {e}", exc_info=True)
         return {
@@ -738,10 +739,12 @@ def cleanup_discoveries_task(
         Dictionary with cleanup results
     """
     try:
-        from app.tasks.celery_app import mark_daily_task_started
+        from app.tasks.celery_app import mark_daily_task_completed
 
-        mark_daily_task_started("cleanup-discoveries")
-        return asyncio.run(_cleanup_discoveries_async(days, keep_promoted))
+        result = asyncio.run(_cleanup_discoveries_async(days, keep_promoted))
+        if result.get("success"):
+            mark_daily_task_completed("cleanup-discoveries")
+        return result
     except Exception as e:
         logger.error(f"Error in cleanup_discoveries_task: {e}", exc_info=True)
         return {

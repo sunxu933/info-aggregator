@@ -9,11 +9,10 @@ from typing import Any
 
 import pytest
 
+from app.models.domain import Domain
 from app.services.llm_scoring import health as llm_health
 from app.services.monitoring import checks as C
-from app.models.domain import Domain
 from app.services.monitoring import orchestrator as orch
-
 
 # ---------------------------------------------------------------------------
 # 探针状态分类
@@ -138,8 +137,6 @@ async def test_orchestrator_redis_unavailable_is_healthy(monkeypatch):
 async def test_coverage_full_is_healthy(db_session):
     """窗口内全部精排 -> healthy。"""
     import datetime as dt
-
-    from sqlalchemy import select
 
     from app.models.article import Article
     from app.models.source import Source

@@ -4,7 +4,6 @@ Unified storage interface for articles.
 Handles article persistence with duplicate handling and metadata enrichment.
 """
 
-import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 

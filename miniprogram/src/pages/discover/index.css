@@ -1,275 +1,137 @@
-.discover-panel {
-  margin-top: 26rpx;
-}
-
-.discover-search {
+.favorite-hero {
   display: flex;
-  min-height: 104rpx;
   align-items: center;
-  gap: 8rpx;
-  padding: 8rpx 8rpx 8rpx 22rpx;
+  justify-content: space-between;
+  gap: 20rpx;
 }
 
-.discover-search-input {
+.favorite-add {
+  flex-shrink: 0;
+}
+
+.favorite-privacy {
+  margin-top: 0;
+}
+
+.favorite-form {
+  padding: 28rpx;
+}
+
+.favorite-form .field:first-of-type {
+  margin-top: 24rpx;
+}
+
+.favorite-note-input {
+  width: 100%;
+  min-height: 180rpx;
+  padding: 20rpx 24rpx;
+  border: 1rpx solid var(--border);
+  border-radius: 16rpx;
+  background: var(--surface-soft);
+  color: var(--text);
+  font-size: 28rpx;
+  line-height: 1.6;
+}
+
+.favorite-search {
+  display: flex;
+  min-height: 92rpx;
+  align-items: center;
+  margin-top: 24rpx;
+  padding: 0 16rpx 0 26rpx;
+}
+
+.favorite-search-input {
   min-width: 0;
   height: 88rpx;
   flex: 1;
-  padding: 0 8rpx;
   color: var(--text);
   font-size: 27rpx;
 }
 
-.discover-search-submit {
-  min-width: 120rpx;
-  padding: 0 24rpx;
-}
-
-.discover-clear {
+.favorite-clear {
   display: flex;
-  width: 88rpx;
-  height: 88rpx;
-  flex: 0 0 88rpx;
+  width: 72rpx;
+  height: 72rpx;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
-  background: var(--surface-soft);
   color: var(--muted);
-  font-size: 30rpx;
+  font-size: 38rpx;
 }
 
-.discover-search-tip {
-  display: block;
-  margin: 12rpx 6rpx 0;
-  color: var(--muted);
-  font-size: 21rpx;
-}
-
-.discover-domain-filter {
-  margin: 22rpx -28rpx 0;
-}
-
-.discover-results {
-  margin-top: 30rpx;
-}
-
-.discover-domain-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16rpx;
-}
-
-.discover-domain-card {
-  position: relative;
+.fav-list {
   display: flex;
-  min-height: 204rpx;
   flex-direction: column;
-  padding: 26rpx;
-  transition: transform 160ms ease, opacity 160ms ease;
+  gap: 18rpx;
 }
 
-.discover-domain-manage {
-  position: absolute;
-  top: 16rpx;
-  right: 20rpx;
-  padding: 6rpx 14rpx;
-  border-radius: 999rpx;
-  background: var(--surface-soft);
-  border: 1rpx solid var(--border);
-  color: var(--text-secondary);
+.fav-item {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  padding: 26rpx 24rpx 26rpx 28rpx;
+}
+
+.fav-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.fav-domain, .fav-title, .fav-url, .fav-note, .fav-meta {
+  display: block;
+}
+
+.fav-domain {
+  margin-bottom: 8rpx;
+  color: var(--primary);
   font-size: 21rpx;
 }
 
-.discover-domain-name {
+.fav-title {
   color: var(--text);
   font-size: 29rpx;
-  font-weight: 650;
-  padding-right: 96rpx;
-}
-
-.discover-domain-description {
-  display: -webkit-box;
-  overflow: hidden;
-  margin-top: 10rpx;
-  color: var(--muted);
-  font-size: 22rpx;
-  line-height: 1.55;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-}
-
-.discover-domain-action {
-  margin-top: auto;
-  padding-top: 16rpx;
-  color: var(--primary);
-  font-size: 22rpx;
   font-weight: 600;
+  line-height: 1.5;
 }
 
-.discover-policy-filters {
-  padding: 22rpx;
-}
-
-.discover-filter-row {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10rpx;
-}
-
-.discover-filter-picker, .discover-authority-picker {
-  display: flex;
-  min-height: 88rpx;
-  align-items: center;
-  justify-content: center;
+.fav-url {
   overflow: hidden;
-  padding: 0 12rpx;
-  border: 1rpx solid var(--border);
-  border-radius: 14rpx;
-  background: var(--surface-soft);
-  color: var(--text-secondary);
-  font-size: 22rpx;
-  text-align: center;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.discover-authority-picker {
-  justify-content: space-between;
-  margin-top: 12rpx;
-  padding-right: 20rpx;
-  padding-left: 20rpx;
-  text-align: left;
-}
-
-.discover-policy-keyword {
-  display: flex;
-  gap: 12rpx;
-  margin-top: 14rpx;
-}
-
-.discover-policy-keyword .input {
-  min-width: 0;
-  flex: 1;
-}
-
-.discover-reset {
-  width: 100%;
-  margin-top: 14rpx;
-}
-
-.discover-custom {
-  padding: 30rpx;
-}
-
-.discover-custom-tip {
-  display: block;
   margin-top: 10rpx;
-  margin-bottom: 8rpx;
-  color: var(--text-secondary);
-  font-size: 24rpx;
-}
-
-.discover-custom .field {
-  margin-top: 14rpx;
-}
-
-.discover-create-message {
-  display: block;
-  margin-top: 16rpx;
-  color: var(--text-secondary);
-  font-size: 24rpx;
-  word-break: break-all;
-}
-
-.discover-mydomains {
-  padding: 30rpx;
-  margin-bottom: 24rpx;
-}
-
-.discover-mydomain-list {
-  display: flex;
-  flex-direction: column;
-  gap: 14rpx;
-  margin-top: 16rpx;
-}
-
-.discover-mydomain {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16rpx;
-  padding: 18rpx 20rpx;
-  border-radius: 14rpx;
-  background: var(--surface-soft);
-}
-
-.discover-mydomain-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.discover-mydomain-name {
-  display: block;
-  color: var(--text);
-  font-size: 28rpx;
-  font-weight: 550;
-}
-
-.discover-mydomain-desc {
-  display: block;
-  margin-top: 4rpx;
-  color: var(--text-secondary);
-  font-size: 22rpx;
-  overflow: hidden;
+  color: var(--primary);
+  font-size: 21rpx;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.discover-mydomain-manage {
-  flex-shrink: 0;
-  color: var(--primary);
-  font-size: 24rpx;
+.fav-url-missing {
+  color: var(--warning);
 }
 
-.discover-recommendation {
-  padding: 30rpx;
-}
-
-.discover-recommendation-name, .discover-recommendation-description, .discover-recommendation-reason {
-  display: block;
-}
-
-.discover-recommendation-name {
-  color: var(--text);
-  font-size: 33rpx;
-  font-weight: 650;
-}
-
-.discover-recommendation-description {
+.fav-note {
   margin-top: 12rpx;
-  color: var(--text-secondary);
-  font-size: 26rpx;
-}
-
-.discover-recommendation-reason {
-  margin-top: 14rpx;
-  padding: 16rpx 18rpx;
+  padding: 14rpx 16rpx;
   border-radius: 12rpx;
   background: var(--surface-soft);
   color: var(--text-secondary);
   font-size: 23rpx;
+  white-space: pre-wrap;
 }
 
-.discover-keywords {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10rpx;
-  margin: 22rpx 0;
-}
-
-.discover-keywords text {
-  padding: 5rpx 13rpx;
-  border-radius: 9rpx;
-  background: var(--primary-soft);
-  color: var(--primary);
+.fav-meta {
+  margin-top: 12rpx;
+  color: var(--muted);
   font-size: 21rpx;
+}
+
+.fav-remove {
+  display: flex;
+  min-width: 88rpx;
+  min-height: 88rpx;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14rpx;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 23rpx;
 }

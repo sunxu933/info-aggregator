@@ -13,7 +13,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
-from app.core.authz import require_article_access, require_domain_owner
+from app.core.authz import require_article_access, require_domain_owner, require_write_access
 from app.core.rate_limit import limiter
 from app.db.base import get_db
 from app.models.article import Article
@@ -49,6 +49,7 @@ async def submit_feedback(
     """
     # Ownership check: feedback is only allowed on the caller's own articles,
     # otherwise any logged-in user could hide another user's Top20 entries.
+    require_write_access(current_user)
     article = await require_article_access(feedback.article_id, session, current_user)
 
     new_feedback, hidden = await service_submit_feedback(
@@ -88,7 +89,8 @@ async def get_article_feedback(
     Returns:
         List of feedback entries
     """
-    # Only the article owner can read its feedback history.
+    # Feedback notes may contain private reviewer comments; viewers cannot read them.
+    require_write_access(current_user)
     await require_article_access(article_id, session, current_user)
 
     # Get feedback

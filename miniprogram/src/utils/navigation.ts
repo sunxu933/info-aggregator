@@ -1,17 +1,23 @@
 import Taro from '@tarojs/taro'
-
-export function openArticle(articleId: number): void {
-  Taro.navigateTo({ url: `/pages/article/index?id=${articleId}` })
-}
+import { isValidHttpUrl } from '../services/favorites'
 
 export async function openOriginal(url: string): Promise<void> {
   if (!url) {
-    await Taro.showToast({ title: '当前内容没有原文链接', icon: 'none' })
+    await Taro.showToast({ title: '这条收藏未保存原文链接', icon: 'none' })
     return
   }
-  const result = await Taro.showActionSheet({
-    itemList: ['打开原文（需配置业务域名）', '复制原文链接']
-  })
+  if (!isValidHttpUrl(url)) {
+    await Taro.showToast({ title: '链接格式无效，仅支持 HTTP 或 HTTPS', icon: 'none' })
+    return
+  }
+  let result: Taro.showActionSheet.SuccessCallbackResult
+  try {
+    result = await Taro.showActionSheet({
+      itemList: ['打开原文（需配置业务域名）', '复制原文链接']
+    })
+  } catch {
+    return
+  }
   if (result.tapIndex === 1) {
     await Taro.setClipboardData({ data: url })
     return
@@ -22,9 +28,4 @@ export async function openOriginal(url: string): Promise<void> {
     return
   }
   await Taro.navigateTo({ url: `/pages/webview/index?url=${encodeURIComponent(url)}` })
-}
-
-export function selectDomainForHome(domainId: number): void {
-  Taro.setStorageSync('info-aggregator.pending-domain', domainId)
-  Taro.switchTab({ url: '/pages/home/index' })
 }

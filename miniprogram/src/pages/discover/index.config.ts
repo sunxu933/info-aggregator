@@ -1,4 +1,3 @@
 export default definePageConfig({
-  navigationBarTitleText: '发现',
-  onReachBottomDistance: 100
+  navigationBarTitleText: '我的收藏'
 })

@@ -35,6 +35,7 @@ const AuthContext = React.createContext<AuthContextValue | undefined>(undefined)
 const USER_KEY = 'user'
 
 function readCachedUser(): AuthUser | null {
+  if (typeof window === 'undefined') return null
   try {
     const raw = localStorage.getItem(USER_KEY)
     return raw ? (JSON.parse(raw) as AuthUser) : null
@@ -57,7 +58,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false
     const cached = readCachedUser()
     if (cached) {
-      setState({ user: cached, loading: false })
+      React.startTransition(() => setState({ user: cached, loading: false }))
     }
     apiClient.auth
       .me()

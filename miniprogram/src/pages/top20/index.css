@@ -1,59 +1,47 @@
-.top20-toolbar {
+.task-source-warning .section-heading {
+  margin-top: 30rpx;
+}
+
+.task-source {
   display: flex;
-  min-height: 104rpx;
   align-items: center;
-  justify-content: space-between;
-  gap: 20rpx;
-  margin: 12rpx 0 24rpx;
-  padding: 20rpx 24rpx;
+  gap: 16rpx;
+  margin-bottom: 14rpx;
+  padding: 24rpx;
 }
 
-.top20-toolbar-copy {
-  min-width: 0;
+.task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18rpx;
+  margin-top: 22rpx;
 }
 
-.top20-toolbar-label, .top20-toolbar-note {
+.task-card {
+  padding: 26rpx;
+}
+
+.task-time, .task-result, .task-error {
   display: block;
-}
-
-.top20-toolbar-label {
-  color: var(--text);
-  font-size: 25rpx;
-  font-weight: 600;
-}
-
-.top20-toolbar-note {
-  margin-top: 2rpx;
-  color: var(--muted);
-  font-size: 20rpx;
-}
-
-.top20-date {
-  display: flex;
-  min-height: 88rpx;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 10rpx;
-  padding: 0 18rpx;
-  border-radius: 14rpx;
-  background: var(--primary-soft);
-  color: var(--primary);
+  margin-top: 16rpx;
   font-size: 23rpx;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
 }
 
-.top20-date-arrow {
-  font-size: 22rpx;
-}
-
-.top20-summary {
-  display: flex;
-  min-height: 48rpx;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 8rpx 16rpx;
-  margin: 0 4rpx 20rpx;
+.task-time {
   color: var(--muted);
-  font-size: 21rpx;
+}
+
+.task-result {
+  padding: 16rpx 18rpx;
+  border-radius: 14rpx;
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.task-error {
+  padding: 16rpx 18rpx;
+  border-radius: 14rpx;
+  background: var(--danger-soft);
+  color: var(--danger);
+  overflow-wrap: anywhere;
 }

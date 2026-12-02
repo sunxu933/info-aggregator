@@ -36,6 +36,22 @@ logger = logging.getLogger(__name__)
 # Status codes worth another attempt: rate limiting and transient server faults.
 _RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
+_SCORING_PREVIEW_CHARS = 6000
+
+
+def build_section_content_preview(content: str, limit: int = _SCORING_PREVIEW_CHARS) -> str:
+    """Sample the beginning, middle and end instead of only the first 500 chars."""
+    text = (content or "").strip()
+    if len(text) <= limit:
+        return text
+    section = limit // 3
+    middle_start = max(0, (len(text) - section) // 2)
+    return "\n\n".join([
+        "[开头]\n" + text[:section],
+        "[中部]\n" + text[middle_start:middle_start + section],
+        "[结尾]\n" + text[-section:],
+    ])
+
 
 class LLMClient(ABC):
     """LLM客户端基类"""
@@ -69,7 +85,7 @@ class LLMClient(ABC):
         )
         # 备用客户端 (工厂按 settings.llm_fallback_provider 挂载):
         # 主提供商的重试全部失败后, 在 _post_chat 出口处自动换备用重发一次。
-        self._fallback_client: "LLMClient | None" = None
+        self._fallback_client: LLMClient | None = None
 
     def _check_payload(self, payload: dict[str, Any]) -> None:
         """提供商特定的响应体校验钩子 (默认无操作)。
@@ -266,7 +282,8 @@ class LLMClient(ABC):
         # 准备输入数据
         title = article.get("title", "")
         summary = article.get("content_summary", "")[:500]
-        content_preview = article.get("full_content", "")[:500]
+        full_content = article.get("full_content", "")
+        content_preview = build_section_content_preview(full_content)
         keywords = ", ".join(domain.get("keywords", []))
         published_date = article.get("published_at", "")
 
@@ -364,7 +381,9 @@ class LLMClient(ABC):
             "relevance_score": coerce_score(score_data.get("relevance_score")),
             "reasoning": coerce_reasoning(score_data.get("reasoning")),
             "provider": self.provider_name,
-            "model": self.model
+            "model": self.model,
+            "content_char_count": len(full_content),
+            "content_preview_char_count": len(content_preview),
         }
 
     def _fallback_score(
@@ -378,10 +397,8 @@ class LLMClient(ABC):
             domain: 领域配置
             retryable: True 表示可重试的调用失败（网络/限流/5xx），调用方
                 应跳过该文章并在下一轮重试；False 表示响应已收到但无法解析，
-                调用方应直接落库默认分，避免无限重试与重复计费。
-            parse_failed: 标记"响应收到但不是可识别的 JSON"。不设 error 标志
-                （否则该文章永远拿不到 p2 分数且每轮重复计费），但保留标记
-                便于上层统计解析失败率。
+                调用方应记录失败并限制重试次数，不能把默认分当成有效评分。
+            parse_failed: 标记"响应收到但不是可识别的 JSON"，供上层记录失败率。
 
         Returns:
             默认评分结果

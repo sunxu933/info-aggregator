@@ -417,7 +417,7 @@ class TestUpdateArticle:
         2026-11-25 起插入路径丢弃不可信日期, 但此前入库的遗留行 (研讨会页)
         走更新路径时永远不被治愈 —— 现在每次重抓都会重跑同一把尺子。
         """
-        from datetime import timedelta, UTC
+        from datetime import UTC, timedelta
 
         existing = Article(
             id=1, source_id=1, title="Test", url="https://example.com",
@@ -436,7 +436,7 @@ class TestUpdateArticle:
     @pytest.mark.asyncio
     async def test_keeps_plausible_published_at(self) -> None:
         """自愈闸不伤及可信日期。"""
-        from datetime import timedelta, UTC
+        from datetime import UTC, timedelta
 
         plausible = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=2)
         existing = Article(

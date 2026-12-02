@@ -262,6 +262,13 @@ class Article(Base, BigIntegerIDMixin, TimestampMixin):
         default="pending",
     )
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    stage2_parse_retry_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False,
+        server_default=sa_text("0"),
+        comment="Unparseable stage-2 responses; capped to prevent repeat billing",
+    )
 
     # Content flags
     is_paywalled: Mapped[bool] = mapped_column(Boolean, default=False)

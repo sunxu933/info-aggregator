@@ -42,7 +42,7 @@ describe('request — 云托管通道', () => {
   })
 
   it('必须带 X-WX-SERVICE 头 —— 缺这个头接入层路由不到服务, 返回 404 空响应体', async () => {
-    await request({ path: '/content/items' })
+    await request({ path: '/domains/' })
 
     expect(h.callContainer).toHaveBeenCalledTimes(1)
     const options = h.callContainer.mock.calls[0][0]
@@ -51,17 +51,17 @@ describe('request — 云托管通道', () => {
   })
 
   it('容器内 FastAPI 挂 /api/v1 前缀, 路径要带上', async () => {
-    await request({ path: '/content/items' })
-    expect(h.callContainer.mock.calls[0][0].path).toBe('/api/v1/content/items')
+    await request({ path: '/domains/' })
+    expect(h.callContainer.mock.calls[0][0].path).toBe('/api/v1/domains/')
   })
 
   it('query 参数要编码进路径', async () => {
-    await request({ path: '/content/items', query: { domain_id: 9, skip: 0, empty: '' } })
-    expect(h.callContainer.mock.calls[0][0].path).toBe('/api/v1/content/items?domain_id=9&skip=0')
+    await request({ path: '/domains/', query: { domain_id: 9, skip: 0, empty: '' } })
+    expect(h.callContainer.mock.calls[0][0].path).toBe('/api/v1/domains/?domain_id=9&skip=0')
   })
 
   it('走 callContainer 时不调用 Taro.request', async () => {
-    await request({ path: '/content/items' })
+    await request({ path: '/domains/' })
     expect(h.taroRequest).not.toHaveBeenCalled()
   })
 })
@@ -74,7 +74,7 @@ describe('request — 错误处理', () => {
   it('401 清除登录态并抛出 ApiError', async () => {
     h.callContainer.mockResolvedValue({ statusCode: 401, data: { detail: '登录态过期' } })
 
-    await expect(request({ path: '/content/items' })).rejects.toMatchObject({
+    await expect(request({ path: '/domains/' })).rejects.toMatchObject({
       status: 401,
       code: 'HTTP_401'
     })
@@ -84,7 +84,7 @@ describe('request — 错误处理', () => {
   it('网络异常统一成 NETWORK_ERROR', async () => {
     h.callContainer.mockRejectedValue(new Error('boom'))
 
-    await expect(request({ path: '/content/items' })).rejects.toMatchObject({
+    await expect(request({ path: '/domains/' })).rejects.toMatchObject({
       code: 'NETWORK_ERROR'
     })
     expect(h.clearSession).not.toHaveBeenCalled()

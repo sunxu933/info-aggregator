@@ -38,6 +38,11 @@ jobs:
       - name: Install dependencies
         working-directory: backend
         run: pip install -r requirements/requirements.txt
+      - name: Ruff and mypy
+        working-directory: backend
+        run: |
+          python -m ruff check app tests
+          python -m mypy app
       - name: Pytest (SQLite)
         working-directory: backend
         env:
@@ -45,7 +50,7 @@ jobs:
           # 这里只显式声明"不连生产/local PG", 防止误配置
           DATABASE_URL: "sqlite+aiosqlite:///:memory:"
           CELERY_ALWAYS_EAGER: "true"
-        run: pytest tests -q --no-cov --ignore=tests/e2e
+        run: pytest tests -q --no-cov
       - name: Alembic upgrade head (真实 PostgreSQL)
         working-directory: backend
         env:
@@ -87,9 +92,12 @@ jobs:
       - name: Typecheck
         working-directory: miniprogram
         run: npx tsc --noEmit -p .
-      - name: Unit tests
+      - name: Typecheck, tests and WeChat build
         working-directory: miniprogram
-        run: npx vitest run
+        run: npm run check
+      - name: Production dependency audit
+        working-directory: miniprogram
+        run: npm audit --omit=dev --audit-level=high
 
   frontend:
     runs-on: ubuntu-latest
@@ -111,6 +119,14 @@ jobs:
       - name: Unit tests
         working-directory: frontend
         run: npx vitest run
+      - name: Lint and production build
+        working-directory: frontend
+        run: |
+          npm run lint
+          npm run build
+      - name: Production dependency audit
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=high
       - name: E2E (Playwright)
         working-directory: frontend
         run: |

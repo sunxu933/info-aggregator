@@ -113,6 +113,10 @@
   white-space: nowrap;
 }
 
+.dm-discover {
+  margin-top: 16rpx;
+}
+
 .dm-danger {
   border: 1rpx solid var(--danger-soft, rgba(220, 38, 38, 0.25));
 }

@@ -133,7 +133,8 @@ class TestSanitizeNormalizeNaive:
         assert v == dt(2026, 11, 28)
 
     def test_aware_value_normalized_as_before(self) -> None:
-        from datetime import datetime as dt, timedelta, timezone
+        from datetime import datetime as dt
+        from datetime import timedelta, timezone
 
         v = sanitize_published_at(
             dt(2026, 11, 28, 20, 7, 31, tzinfo=timezone(timedelta(hours=8))),

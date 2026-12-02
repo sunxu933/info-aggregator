@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 from .base import LLMClient
+from .prompts import QUALITY_SCORING_PROMPT_VERSION
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -259,7 +260,9 @@ class BatchScorer:
                 "name": (domain or {}).get("name"),
                 "description": (domain or {}).get("description"),
                 "keywords": (domain or {}).get("keywords"),
+                "semantic_config": (domain or {}).get("semantic_config"),
             },
+            "prompt_version": QUALITY_SCORING_PROMPT_VERSION,
         }, sort_keys=True, ensure_ascii=False)
 
         return hashlib.sha256(content_str.encode()).hexdigest()[:16]

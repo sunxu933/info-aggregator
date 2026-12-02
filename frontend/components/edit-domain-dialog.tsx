@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Save } from 'lucide-react'
 import apiClient from '@/lib/api'
@@ -45,11 +45,11 @@ export function EditDomainDialog({ open, onOpenChange, domain, onSuccess }: Edit
   const { toast } = useToast()
 
   const [values, setValues] = useState<DomainFormValues>(() => createInitialValues())
+  const [initializedDomainId, setInitializedDomainId] = useState<number | null>(null)
 
   // 每次打开对话框（或 domain 切换）时，根据当前数据重新预填。
-  // 这样外部 `domain` 状态变化（例如保存成功后的 invalidate）能即时反映在表单里。
-  useEffect(() => {
-    if (!open || !domain) return
+  if (open && domain && initializedDomainId !== domain.id) {
+    setInitializedDomainId(domain.id)
     setValues(
       createInitialValues({
         name: domain.name ?? '',
@@ -58,7 +58,10 @@ export function EditDomainDialog({ open, onOpenChange, domain, onSuccess }: Edit
         status: domain.status ?? 'active',
       }),
     )
-  }, [open, domain])
+  }
+  if (!open && initializedDomainId !== null) {
+    setInitializedDomainId(null)
+  }
 
   const updateMutation = useMutation({
     mutationFn: (payload: any) => apiClient.domains.update(domain!.id, payload),

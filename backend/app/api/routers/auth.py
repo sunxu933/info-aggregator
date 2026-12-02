@@ -125,7 +125,7 @@ async def login(
         )
 
     access_token = create_access_token(subject=str(user.id))
-    _set_session_cookie(response, access_token)
+    _set_session_cookie(response, access_token, request)
     return TokenResponse(
         access_token=access_token,
         token_type="bearer",
@@ -133,15 +133,15 @@ async def login(
     )
 
 
-def _set_session_cookie(response: Response, token: str) -> None:
-    """HttpOnly 会话 cookie: JS 不可读, SameSite=Lax 防 CSRF 跨站携带。"""
+def _set_session_cookie(response: Response, token: str, request: Request) -> None:
+    """HttpOnly 会话 cookie；HTTPS 请求必须带 Secure，HTTP 本机开发除外。"""
     response.set_cookie(
         key="access_token",
         value=token,
         max_age=settings.access_token_expire_minutes * 60,
         httponly=True,
         samesite="lax",
-        secure=False,  # 本机 http 部署; 反代/TLS 环境应在网关层改写为 Secure
+        secure=request.url.scheme == "https",
         path="/",
     )
 
@@ -167,9 +167,9 @@ class WechatLoginPayload(BaseModel):
 
 
 class WechatBindPayload(BaseModel):
-    """绑定请求里的 code 可以省略: 走云托管 callContainer 通道时网关已注入 openid。"""
+    """微信身份绑定必须重新使用一次性 code 证明身份。"""
 
-    code: str | None = Field(None, min_length=1, max_length=128)
+    code: str = Field(..., min_length=1, max_length=128)
 
 
 def _auth_response(user: User) -> dict:

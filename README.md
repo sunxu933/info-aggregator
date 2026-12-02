@@ -50,6 +50,7 @@ info-aggregator/
 │   ├── lib/         # 工具函数
 │   ├── tests/       # Playwright e2e
 │   └── public/      # 静态资源
+├── miniprogram/       # 秒知零一 Taro 微信小程序
 ├── shared/          # 共享类型定义
 │   └── types/       # TypeScript 类型
 ├── docker/          # Docker 配置
@@ -62,7 +63,7 @@ info-aggregator/
 
 ### 环境要求
 
-- Node.js 18+
+- Node.js 20.9+
 - Python 3.11+
 - PostgreSQL 16(本项目当前运行在 `localhost:5433`)+ Redis
 
@@ -178,9 +179,15 @@ python ../scripts/init_proptech.py
 cd backend
 pytest
 
-# 前端 e2e(Playwright)
+# 前端类型、单元测试与 e2e
 cd frontend
+npm run typecheck
+npm test
 npm run test:e2e
+
+# 小程序类型、单元测试与微信构建
+cd miniprogram
+npm run check
 ```
 
 ## 许可证

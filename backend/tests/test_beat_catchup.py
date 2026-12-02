@@ -10,7 +10,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.tasks.celery_app import (
+    DAILY_WORKFLOW_IDS_KEY,
     DAILY_WORKFLOW_MARKER_KEY,
+    DAILY_WORKFLOW_STARTED_AT_KEY,
     _catch_up_if_needed,
 )
 
@@ -21,7 +23,7 @@ class TestBeatCatchUp:
 
     @pytest.mark.asyncio
     async def test_reissues_when_today_has_not_run(self) -> None:
-        """今天还没跑过 -> 补发一次每日工作流, 并打上标记。"""
+        """未执行 -> 补发并记录启动时间，不能提前写成功日期。"""
         redis = AsyncMock()
         redis.get = AsyncMock(return_value=None)
         redis.set = AsyncMock()
@@ -33,15 +35,31 @@ class TestBeatCatchUp:
             "app.tasks.scoring_tasks.batch_daily_workflow"
         )
         redis.set.assert_awaited_once()
-        assert redis.set.await_args.args[0] == DAILY_WORKFLOW_MARKER_KEY
-        assert redis.set.await_args.args[1] == datetime.now(UTC).strftime("%Y-%m-%d")
+        assert redis.set.await_args.args[0] == DAILY_WORKFLOW_STARTED_AT_KEY
+        assert all(call.args[0] != DAILY_WORKFLOW_MARKER_KEY for call in redis.set.await_args_list)
 
     @pytest.mark.asyncio
-    async def test_skips_when_today_already_ran(self) -> None:
-        """今天已经跑过 -> 不重复触发(一天内多次重启 beat 不会反复烧预算)。"""
+    async def test_skips_when_today_already_ran(self, monkeypatch) -> None:
+        """父任务与最终链均成功 -> 不重复触发。"""
+        import json
+
+        class SuccessfulResult:
+            def __init__(self, task_id, app):
+                self.status = "SUCCESS"
+                self.result = (
+                    {"success": True, "workflow_id": "final"}
+                    if task_id == "parent"
+                    else {"success": True}
+                )
+
+        monkeypatch.setattr("celery.result.AsyncResult", SuccessfulResult)
         today = datetime.now(UTC).strftime("%Y-%m-%d")
         redis = AsyncMock()
-        redis.get = AsyncMock(return_value=today)
+        redis.get = AsyncMock(side_effect=lambda key: {
+            DAILY_WORKFLOW_MARKER_KEY: today,
+            DAILY_WORKFLOW_IDS_KEY: json.dumps(["parent"]),
+            DAILY_WORKFLOW_STARTED_AT_KEY: "0",
+        }.get(key))
         redis.set = AsyncMock()
         app = Mock()
         app.send_task = Mock()
@@ -184,7 +202,7 @@ class TestCatchUpMaintenanceTasks:
         }
 
     async def test_reissues_all_when_never_ran(self, freeze_beat_now) -> None:
-        """标记全空且调度时刻已过 → 全部补发并写标记。"""
+        """标记全空且调度时刻已过 → 全部补发，成功标记由任务自身写入。"""
         redis = AsyncMock()
         redis.get = AsyncMock(return_value=None)
         redis.set = AsyncMock()
@@ -195,7 +213,7 @@ class TestCatchUpMaintenanceTasks:
 
         assert reissued == [name for name, *_ in MAINTENANCE_CATCHUP_TASKS]
         assert app.send_task.call_count == len(MAINTENANCE_CATCHUP_TASKS)
-        redis.set.assert_awaited()
+        redis.set.assert_not_awaited()
 
     async def test_skips_all_when_current_period_ran(self, freeze_beat_now) -> None:
         """本周期已跑过（标记齐）→ 不补发。"""

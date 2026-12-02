@@ -1,194 +1,167 @@
 import { useRef, useState } from 'react'
-import { ScrollView, Text, View } from '@tarojs/components'
-import Taro, { useDidShow, usePullDownRefresh, useReachBottom } from '@tarojs/taro'
-import ArticleCard from '../../components/ArticleCard'
+import { Button, Input, Text, View } from '@tarojs/components'
+import Taro, { useDidShow, usePullDownRefresh } from '@tarojs/taro'
 import StateView from '../../components/StateView'
 import { api } from '../../services/api'
 import { ensureSession, redirectToLogin } from '../../services/auth'
 import { errorMessage } from '../../services/request'
-import { readCache, writeCache } from '../../services/storage'
-import type { Article, PolicyFacets } from '../../types/api'
-import { getArticleId } from '../../utils/article'
-import { mergeUniqueById } from '../../utils/merge'
+import { isSourceFailed, loadWorkspace, type WorkspaceSnapshot } from '../../services/workspace'
 import './index.css'
 
-const PAGE_SIZE = 20
-type PolicyCache = { facets: PolicyFacets; items: Article[]; total: number }
-
-function cacheKey(owner: string, region: string | null, docType: string | null): string {
-  return `${owner}.policy.${region ?? 'all'}.${docType ?? 'all'}`
-}
-
-export default function PolicyPage() {
-  const [ready, setReady] = useState(false)
-  const [userId, setUserId] = useState('')
-  const [facets, setFacets] = useState<PolicyFacets | null>(null)
-  const [region, setRegion] = useState<string | null>(null)
-  const [docType, setDocType] = useState<string | null>(null)
-  const [items, setItems] = useState<Article[]>([])
-  const [total, setTotal] = useState(0)
+export default function ManagePage() {
+  const [workspace, setWorkspace] = useState<WorkspaceSnapshot>({ domains: [], sources: [], taskStats: null })
+  const [customName, setCustomName] = useState('')
+  const [customDesc, setCustomDesc] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [readOnly, setReadOnly] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
-  const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const requestId = useRef(0)
   const initialized = useRef(false)
+  const requestId = useRef(0)
 
-  function applyCache(owner: string, nextRegion: string | null, nextType: string | null) {
-    const cache = readCache<PolicyCache>(cacheKey(owner, nextRegion, nextType))
-    setFacets(cache?.data.facets || null)
-    setItems(cache?.data.items || [])
-    setTotal(cache?.data.total || 0)
-  }
-
-  async function load(
-    reset: boolean,
-    owner = userId,
-    nextRegion = region,
-    nextType = docType,
-    current = items
-  ) {
+  async function load() {
     const sequence = ++requestId.current
-    if (reset) setLoading(true)
-    else setLoadingMore(true)
+    setLoading(true)
     setError(null)
     try {
-      const [facetsResponse, page] = await Promise.all([
-        facets ? Promise.resolve(facets) : api.policy.facets(),
-        api.policy.list({
-          region: nextRegion ?? undefined,
-          docType: nextType ?? undefined,
-          skip: reset ? 0 : current.length
-        })
-      ])
-      if (sequence !== requestId.current) return
-      const nextItems = reset ? page.items : mergeUniqueById(current, page.items, getArticleId)
-      const facetsData = facetsResponse || { regions: [], doc_types: [], authorities: [], domains: [] }
-      setFacets(facetsData)
-      setItems(nextItems)
-      setTotal(page.total ?? 0)
-      writeCache<PolicyCache>(cacheKey(owner, nextRegion, nextType), {
-        facets: facetsData,
-        items: nextItems,
-        total: page.total ?? 0
-      })
+      const snapshot = await loadWorkspace()
+      if (sequence === requestId.current) setWorkspace(snapshot)
     } catch (cause) {
       if (sequence === requestId.current) setError(errorMessage(cause))
     } finally {
-      if (sequence === requestId.current) {
-        setLoading(false)
-        setLoadingMore(false)
-      }
+      if (sequence === requestId.current) setLoading(false)
     }
   }
 
+  async function bootstrap() {
+    try {
+      const user = await ensureSession()
+      setReadOnly(user.role === 'demo')
+      await load()
+    } catch (cause) {
+      setLoading(false)
+      if (!Taro.getStorageSync('info-aggregator.access-token')) redirectToLogin()
+      else setError(errorMessage(cause))
+    }
+  }
+
+  useDidShow(() => {
+    if (!initialized.current) {
+      initialized.current = true
+      void bootstrap()
+    } else {
+      void load()
+    }
+  })
+
   usePullDownRefresh(async () => {
     try {
-      await load(true)
+      await load()
     } finally {
       Taro.stopPullDownRefresh()
     }
   })
 
-  useReachBottom(() => {
-    if (!loading && !loadingMore && items.length < total) void load(false)
-  })
-
-  useDidShow(async () => {
-    if (initialized.current) return
-    initialized.current = true
-    try {
-      const user = await ensureSession()
-      setUserId(user.id)
-      applyCache(user.id, region, docType)
-      setReady(true)
-      await load(true, user.id, region, docType)
-    } catch {
-      setLoading(false)
-      redirectToLogin()
+  async function createDomain() {
+    const name = customName.trim()
+    if (creating || readOnly) return
+    if (name.length < 2) {
+      setMessage('领域名称至少需要 2 个字符')
+      return
     }
-  })
-
-  function changeFilter(nextRegion: string | null, nextType: string | null) {
-    if (nextRegion === region && nextType === docType) return
-    setRegion(nextRegion)
-    setDocType(nextType)
-    applyCache(userId, nextRegion, nextType)
-    void load(true, userId, nextRegion, nextType, [])
+    setCreating(true)
+    setMessage(null)
+    try {
+      const response = await api.interests.accept({
+        name,
+        description: customDesc.trim(),
+        keywords: {},
+        auto_discover: true
+      })
+      setCustomName('')
+      setCustomDesc('')
+      setMessage(`「${response.domain_name}」已创建，信源发现任务已提交。也可以进入领域手动添加网站或 RSS。`)
+      await load()
+    } catch (cause) {
+      setMessage(errorMessage(cause))
+    } finally {
+      setCreating(false)
+    }
   }
 
-  const hasFilters = region !== null || docType !== null
+  const { domains, sources } = workspace
+  const activeSources = sources.filter((source) => source.is_active).length
+  const failures = sources.filter(isSourceFailed).length
 
   return (
     <View className='page'>
       <View className='container'>
-        <View className='policy-hero'>
-          <Text className='policy-eyebrow'>POLICY RADAR</Text>
-          <Text className='policy-hero-title'>政策速览</Text>
-          <Text className='policy-hero-sub'>集中跟踪地区、文种与最新发布动态</Text>
-          <View className='policy-stats'>
-            <View className='policy-stat'><Text className='policy-stat-value'>{total}</Text><Text className='policy-stat-label'>当前结果</Text></View>
-            <View className='policy-stat'><Text className='policy-stat-value'>{facets?.regions.length ?? 0}</Text><Text className='policy-stat-label'>覆盖地区</Text></View>
-            <View className='policy-stat'><Text className='policy-stat-value'>{facets?.doc_types.length ?? 0}</Text><Text className='policy-stat-label'>政策文种</Text></View>
-          </View>
+        <View className='hero'>
+          <Text className='eyebrow'>SUBSCRIPTION SETTINGS</Text>
+          <Text className='hero-title'>订阅管理</Text>
+          <Text className='hero-subtitle'>按领域整理你的信源，自定义关键词与采集状态。</Text>
         </View>
 
-        <View className='policy-filter' aria-label='政策筛选'>
-          <View className='policy-filter-heading'>
-            <Text>地区</Text>
-            {hasFilters && <Text className='policy-filter-reset' onClick={() => changeFilter(null, null)}>重置筛选</Text>}
+        {readOnly && <View className='notice'>只读演示账号暂不能新建或修改订阅，请使用自己的平台账号。</View>}
+
+        <View className='manage-overview card'>
+          <View><Text className='manage-overview-value'>{domains.length}</Text><Text className='manage-overview-label'>全部领域</Text></View>
+          <View><Text className='manage-overview-value'>{activeSources}</Text><Text className='manage-overview-label'>启用信源</Text></View>
+          <View><Text className={`manage-overview-value ${failures ? 'metric-danger' : ''}`}>{failures}</Text><Text className='manage-overview-label'>异常信源</Text></View>
+        </View>
+
+        <View className='manage-create card'>
+          <Text className='section-title'>新建订阅领域</Text>
+          <Text className='manage-create-tip'>先创建主题并发现信源，之后可逐个调整网站与 RSS。</Text>
+          <View className='field'>
+            <Text className='field-label'>领域名称</Text>
+            <Input className='input' value={customName} placeholder='例如：机器人、独立开发' placeholderClass='input-placeholder' maxlength={40} onInput={(event) => { setCustomName(event.detail.value); setMessage(null) }} />
           </View>
-          <ScrollView scrollX enhanced showScrollbar={false} className='policy-filter-scroll'>
-            <View className='policy-filter-track'>
-              <View className={`policy-chip ${region === null ? 'policy-chip-active' : ''}`} hoverClass='pressable-hover' onClick={() => changeFilter(null, docType)}>全国</View>
-              {(facets?.regions || []).map((item) => (
-                <View key={item} className={`policy-chip ${region === item ? 'policy-chip-active' : ''}`} hoverClass='pressable-hover' onClick={() => changeFilter(item, docType)}>{item}</View>
-              ))}
-            </View>
-          </ScrollView>
-          <View className='policy-filter-heading policy-filter-type'>文种</View>
-          <ScrollView scrollX enhanced showScrollbar={false} className='policy-filter-scroll'>
-            <View className='policy-filter-track'>
-              <View className={`policy-chip ${docType === null ? 'policy-chip-active' : ''}`} hoverClass='pressable-hover' onClick={() => changeFilter(region, null)}>全部文种</View>
-              {(facets?.doc_types || []).map((item) => (
-                <View key={item} className={`policy-chip ${docType === item ? 'policy-chip-active' : ''}`} hoverClass='pressable-hover' onClick={() => changeFilter(region, item)}>{item}</View>
-              ))}
-            </View>
-          </ScrollView>
+          <View className='field'>
+            <Text className='field-label'>关注范围（可选）</Text>
+            <Input className='input' value={customDesc} placeholder='说明你希望跟踪的具体方向' placeholderClass='input-placeholder' maxlength={200} onInput={(event) => setCustomDesc(event.detail.value)} />
+          </View>
+          <Button className='button button-primary button-block' loading={creating} disabled={readOnly || creating || customName.trim().length < 2} onClick={() => void createDomain()}>创建并发现信源</Button>
+          {message && <View className='notice manage-message'><Text>{message}</Text></View>}
         </View>
 
         <View className='section-heading'>
-          <Text className='section-title'>政策文件</Text>
-          <Text className='section-note'>最新发布 · {total} 份</Text>
+          <Text className='section-title'>我的领域</Text>
+          <Text className='section-note'>点击卡片管理关键词与信源</Text>
         </View>
 
-        {!ready || (loading && items.length === 0) ? (
+        {loading && domains.length === 0 ? (
           <StateView loading />
-        ) : error && items.length === 0 ? (
-          <StateView error={error} onRetry={() => load(true)} />
-        ) : items.length === 0 ? (
-          <StateView
-            empty
-            emptyTitle='没有符合条件的政策'
-            emptyDescription={hasFilters ? '当前组合较精确，可重置筛选查看全部政策。' : '政策采集与整理完成后会展示在这里。'}
-            actionText={hasFilters ? '重置筛选' : undefined}
-            onAction={hasFilters ? () => changeFilter(null, null) : undefined}
-          />
+        ) : error && domains.length === 0 ? (
+          <StateView error={error} onRetry={() => void load()} />
+        ) : domains.length === 0 ? (
+          <StateView empty emptyTitle='还没有订阅领域' emptyDescription='使用上方表单创建第一个领域，或登录已有配置的 Web 平台账号。' />
         ) : (
-          <>
-            {error && (
-              <View className='notice notice-error'>
-                <Text>{error}</Text>
-                <Text className='notice-retry' onClick={() => load(items.length < total && !loading ? false : true)}>重试</Text>
-              </View>
-            )}
-            <View className='list-gap'>
-              {items.map((article) => <ArticleCard key={getArticleId(article)} article={article} />)}
-            </View>
-            <View className='list-footer'>
-              {loadingMore ? '正在加载更多…' : items.length < total ? '继续上拉加载更多' : `已显示全部 ${total} 份政策`}
-            </View>
-          </>
+          <View className='list-gap'>
+            {domains.map((domain) => {
+              const domainSources = sources.filter((source) => source.domain_id === domain.id)
+              const enabled = domainSources.filter((source) => source.is_active).length
+              const domainFailures = domainSources.filter(isSourceFailed).length
+              return (
+                <View className='tool-domain-card card' key={domain.id} hoverClass='pressable-hover' onClick={() => Taro.navigateTo({ url: `/pages/domain-manage/index?id=${domain.id}` })}>
+                  <View className='tool-card-head'>
+                    <View className='tool-card-copy'>
+                      <Text className='tool-card-title'>{domain.name}</Text>
+                      <Text className='tool-card-description'>{domain.description || '未填写领域描述'}</Text>
+                    </View>
+                    <Text className={`status-pill ${domain.status === 'active' ? 'status-success' : 'status-neutral'}`}>{domain.status === 'active' ? '已启用' : '已暂停'}</Text>
+                  </View>
+                  <View className='manage-domain-footer'>
+                    <Text>{enabled}/{domainSources.length} 个信源启用{domainFailures ? ` · ${domainFailures} 个异常` : ''}</Text>
+                    <Text className='link'>管理 ›</Text>
+                  </View>
+                </View>
+              )
+            })}
+          </View>
         )}
+        {error && domains.length > 0 && <View className='notice notice-error'><Text>{error}</Text><Text className='notice-retry' onClick={() => void load()}>重试</Text></View>}
       </View>
     </View>
   )

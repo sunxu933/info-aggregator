@@ -146,7 +146,8 @@ class TestStage2DegradedResultsAreVisible:
                 domain_id=sample_domain.id, date=None, candidate_count=3
             )
 
-        assert result["success"] is True
+        assert result["success"] is False
+        assert result["partial"] is True
         # 两个降级项被计数, 一个正常项被评分
         assert result["skipped"] == 2
         assert result["articles_scored"] >= 1
@@ -570,8 +571,9 @@ class TestStage2ScoringAsync:
 
             result = await _score_stage2_async(domain_id=sample_domain.id, date=None, candidate_count=3)
 
-            # Should successfully score valid articles
-            assert result["success"] is True
+            # Valid articles are scored, while the batch is explicitly partial.
+            assert result["success"] is False
+            assert result["partial"] is True
 
 
 @pytest.mark.unit
@@ -1236,8 +1238,8 @@ class TestBatchDailyWorkflowAsync:
 
             result = await _batch_daily_workflow_async(date=None)
 
-            # Should handle error gracefully
-            assert result["success"] is True
+            # Failure is visible instead of being reported as a successful run.
+            assert result["success"] is False
             assert result["workflows_initiated"] == 0
 
 
@@ -2187,14 +2189,6 @@ class TestStateMachineCandidateFilter:
             p1_score=0.8, p2_score=0.8,
         )
         await db_session.flush()
-
-        # 记录原本就是 completed 的文章的 final_score 用来校验它们没被覆盖
-        completed_before = await db_session.execute(
-            select(Article).where(Article.title.like("completed_%"))
-        )
-        completed_before_scores = {
-            a.title: a.final_rank_score for a in completed_before.scalars()
-        }
 
         with patch("app.tasks.scoring_tasks.get_db_context", _make_db_context_patch(db_session)):
             try:

@@ -338,3 +338,95 @@ button::after {
     transition: none;
   }
 }
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16rpx;
+}
+
+.metric-card {
+  display: flex;
+  min-height: 136rpx;
+  align-items: flex-start;
+  justify-content: center;
+  flex-direction: column;
+  padding: 22rpx 26rpx;
+}
+
+.metric-value {
+  color: var(--text);
+  font-size: 42rpx;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.metric-label {
+  margin-top: 8rpx;
+  color: var(--muted);
+  font-size: 22rpx;
+}
+
+.metric-value.metric-danger {
+  color: var(--danger);
+}
+
+.tool-domain-card {
+  padding: 28rpx;
+}
+
+.tool-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18rpx;
+}
+
+.tool-card-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.tool-card-title {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 30rpx;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-card-description {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 8rpx;
+  color: var(--text-secondary);
+  font-size: 23rpx;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.status-pill {
+  flex-shrink: 0;
+  padding: 8rpx 16rpx;
+  border-radius: 999rpx;
+  font-size: 21rpx;
+  line-height: 1.4;
+}
+
+.status-success {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.status-neutral {
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+}
+
+.status-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}

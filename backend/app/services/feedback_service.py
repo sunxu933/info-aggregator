@@ -119,11 +119,10 @@ async def submit_feedback(
     article.human_reviewed_at = utcnow_naive()
 
     hidden = relevance_score <= NEGATIVE_FEEDBACK_THRESHOLD
+    article.hidden_by_feedback = hidden
     if hidden:
-        article.hidden_by_feedback = True
         article.is_top20 = False
-        if article.daily_rank is not None:
-            article.daily_rank = None
+        article.daily_rank = None
 
     await session.commit()
 

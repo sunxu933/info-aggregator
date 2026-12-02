@@ -1055,7 +1055,7 @@ class TestTriggerEvaluation:
         # Mock Celery delay to avoid Redis broker connection issues
         mock_task = MagicMock()
         mock_task.id = "eval-task-123"
-        with patch("app.tasks.scoring_tasks.score_domain_articles.delay", return_value=mock_task):
+        with patch("app.tasks.scoring_tasks.score_stage1_task.delay", return_value=mock_task):
             response = await client.post(f"/api/v1/sources/{source.id}/evaluate")
         assert response.status_code == 200
 
@@ -1083,7 +1083,7 @@ class TestTriggerEvaluation:
 
         mock_task = MagicMock()
         mock_task.id = "time-task-1"
-        with patch("app.tasks.scoring_tasks.score_domain_articles.delay", return_value=mock_task):
+        with patch("app.tasks.scoring_tasks.score_stage1_task.delay", return_value=mock_task):
             response = await client.post(
                 f"/api/v1/sources/{source_no_articles.id}/evaluate"
             )
@@ -1113,7 +1113,7 @@ class TestTriggerEvaluation:
 
         mock_task2 = MagicMock()
         mock_task2.id = "time-task-2"
-        with patch("app.tasks.scoring_tasks.score_domain_articles.delay", return_value=mock_task2):
+        with patch("app.tasks.scoring_tasks.score_stage1_task.delay", return_value=mock_task2):
             response = await client.post(
                 f"/api/v1/sources/{source_with_articles.id}/evaluate"
             )
@@ -1141,7 +1141,7 @@ class TestTriggerEvaluation:
         # Should still trigger even with no articles
         mock_task = MagicMock()
         mock_task.id = "no-articles-task"
-        with patch("app.tasks.scoring_tasks.score_domain_articles.delay", return_value=mock_task):
+        with patch("app.tasks.scoring_tasks.score_stage1_task.delay", return_value=mock_task):
             response = await client.post(f"/api/v1/sources/{source.id}/evaluate")
         assert response.status_code == 200
 
@@ -1293,7 +1293,7 @@ class TestTriggerEvaluationMocked:
         mock_result.id = "eval-task-101"
 
         with patch(
-            "app.tasks.scoring_tasks.score_domain_articles"
+            "app.tasks.scoring_tasks.score_stage1_task"
         ) as mock_task:
             mock_task.delay = MagicMock(return_value=mock_result)
 
@@ -2215,7 +2215,7 @@ class TestTriggerEvaluationCeleryImport:
         mock_result = MagicMock()
         mock_result.id = "celery-eval-task-002"
 
-        with patch("app.tasks.scoring_tasks.score_domain_articles") as mock_task:
+        with patch("app.tasks.scoring_tasks.score_stage1_task") as mock_task:
             mock_task.delay = MagicMock(return_value=mock_result)
 
             response = await client.post(f"/api/v1/sources/{source.id}/evaluate")
@@ -2264,7 +2264,7 @@ class TestTriggerEvaluationCeleryImport:
         mock_result = MagicMock()
         mock_result.id = "eval-time-task-003"
 
-        with patch("app.tasks.scoring_tasks.score_domain_articles") as mock_task:
+        with patch("app.tasks.scoring_tasks.score_stage1_task") as mock_task:
             mock_task.delay = MagicMock(return_value=mock_result)
 
             response = await client.post(f"/api/v1/sources/{source.id}/evaluate")
@@ -2308,7 +2308,7 @@ class TestTriggerEvaluationCeleryImport:
         mock_result = MagicMock()
         mock_result.id = "eval-many-task-004"
 
-        with patch("app.tasks.scoring_tasks.score_domain_articles") as mock_task:
+        with patch("app.tasks.scoring_tasks.score_stage1_task") as mock_task:
             mock_task.delay = MagicMock(return_value=mock_result)
 
             response = await client.post(f"/api/v1/sources/{source.id}/evaluate")

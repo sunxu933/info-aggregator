@@ -17,11 +17,7 @@ from app.models.domain import Domain
 from app.models.source import Source
 from app.models.user import User
 
-# 只读观摩角色。2026-11-27: 登录绑定改造后, 新微信账号看到的是空数据 ——
-# 审核员打开提审的小程序同样如此, 必拒("功能不完整")。demo 角色的账号
-# 获得全部聚合内容的**只读**视图: 内容本身是公开网页的聚合, 不含个人
-# 数据; 写端点与领域管理仍严格 owner-only (见 require_domain_owner 的
-# readonly 参数与各写端点的默认行为)。
+# demo 只能查看领域与信源配置，所有文章数据仍严格按所有者隔离。
 READONLY_VIEWER_ROLES = frozenset({"demo"})
 
 
@@ -30,25 +26,32 @@ def is_readonly_viewer(user: Any) -> bool:
     return getattr(user, "role", None) in READONLY_VIEWER_ROLES
 
 
+def require_write_access(user: Any) -> None:
+    """Reject every write or paid operation from read-only viewer accounts."""
+    if is_readonly_viewer(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Read-only viewer accounts cannot modify data or trigger paid operations.",
+        )
+
+
 def user_domain_ids(user: Any) -> Any:
     """Subquery of domain IDs visible to the given user.
 
     demo 观摩账号可见全部领域 (只读); 其余账号仍按所有权隔离。
     """
     if is_readonly_viewer(user):
-        return select(Domain.id)
-    return select(Domain.id).where(Domain.user_id == user.id)
+        return select(Domain.id).scalar_subquery()
+    return select(Domain.id).where(Domain.user_id == user.id).scalar_subquery()
 
 
 def user_source_ids(user: Any) -> Any:
-    """Subquery of source IDs visible to the given user.
+    """Subquery of source IDs whose articles belong to the given user.
 
-    demo 观摩账号可见全部信源 (只读); 其余账号仍按所有权隔离。
-    注意: 参数从 user_id 改为 User 对象 —— 角色判定需要读 role。
+    Configuration read access for demo accounts is deliberately separate:
+    sharing source metadata must never grant access to the article corpus.
     """
-    if is_readonly_viewer(user):
-        return select(Source.id)
-    return select(Source.id).where(Source.user_id == user.id)
+    return select(Source.id).where(Source.user_id == user.id).scalar_subquery()
 
 
 def not_deleted_articles() -> Any:

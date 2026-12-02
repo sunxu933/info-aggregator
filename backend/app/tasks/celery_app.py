@@ -94,6 +94,9 @@ _asyncio.run = cast("Callable[..., Any]", _safe_asyncio_run)
 # The beat reads this marker on startup and re-issues the daily workflow once
 # if today has not run yet.
 DAILY_WORKFLOW_MARKER_KEY = "scoring:daily_workflow:last_date"
+DAILY_WORKFLOW_IDS_KEY = "scoring:daily_workflow:task_ids"
+DAILY_WORKFLOW_STARTED_AT_KEY = "scoring:daily_workflow:started_at"
+DAILY_WORKFLOW_ACTIVE_GRACE_SECONDS = 2 * 3600
 
 # ---------------------------------------------------------------------------
 # 维护任务的错峰补跑注册表
@@ -102,9 +105,8 @@ DAILY_WORKFLOW_MARKER_KEY = "scoring:daily_workflow:last_date"
 # beat 不补跑。对策有两层：
 #   1) 调度时刻全部挪到工作日白天（09:00-09:50 维护窗口，用户 08:40
 #      左右开机后由 BootTrigger 看门狗拉起全栈）；
-#   2) beat 启动时按 Redis 标记补跑错过的任务 —— 标记由任务自身启动时
-#      写入（mark_daily_task_started），因此「正常调度执行」与「补跑
-#      执行」都会写标记，beat 一天内多次重启不会重复补发。
+#   2) beat 启动时按 Redis 标记补跑错过的任务 —— 标记由任务成功完成后
+#      写入（mark_daily_task_completed），入队或启动本身不代表完成。
 #
 # weekly 任务用 ISO 周做周期标识：周一错过 → 周二及以后开机补跑一次。
 # ---------------------------------------------------------------------------
@@ -189,11 +191,8 @@ def _scheduled_time_passed(now: "datetime", hour: int, minute: int, cadence: str
     return now >= scheduled
 
 
-def mark_daily_task_started(schedule_name: str) -> None:
-    """维护任务启动时调用：写当前周期标记（供 beat 补跑判定）。
-
-    失败只告警不抛出——标记缺失的后果是开机多补跑一次幂等任务。
-    """
+def mark_daily_task_completed(schedule_name: str) -> None:
+    """维护任务成功后写完成标记；排队或启动本身不算完成。"""
     try:
         import asyncio as _asyncio_local
 
@@ -226,13 +225,7 @@ async def _catch_up_missed_maintenance_tasks(app: Celery, redis: "Redis") -> lis
         if not _scheduled_time_passed(now, hour, minute, cadence):
             continue  # 调度时刻未到，等正常调度
         app.send_task(task_path)
-        # 标记由任务自身启动时写入；这里先写一份兜底，防止消息积压时
-        # beat 重启再次补发（重复补跑只是多一次幂等清理，可接受）。
-        await redis.set(
-            daily_task_marker_key(schedule_name),
-            _maintenance_period_id(now, cadence),
-            ex=_MARKER_TTL_SECONDS,
-        )
+        # 完成标记只能由任务成功后写入；broker 入队不代表执行完成。
         reissued.append(schedule_name)
     return reissued
 
@@ -511,19 +504,82 @@ if settings.celery_beat_schedule_enabled:
     }
 
 
-async def _catch_up_if_needed(app: Celery, redis: "Redis") -> bool:
-    """核心补跑逻辑: 今天没跑过就补发一次每日工作流。
+async def _daily_workflow_succeeded(app: Celery, redis: "Redis") -> bool:
+    """Check every dispatched parent and its final chain result."""
+    import json
 
-    Returns True when the workflow was re-issued.
-    """
+    from celery.result import AsyncResult
+
+    raw = await redis.get(DAILY_WORKFLOW_IDS_KEY)
+    if not raw:
+        return False
+    try:
+        task_ids = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return False
+    if not task_ids:
+        return False
+
+    for task_id in task_ids:
+        parent = AsyncResult(task_id, app=app)
+        if parent.status != "SUCCESS" or not isinstance(parent.result, dict):
+            return False
+        if not parent.result.get("success") or not parent.result.get("workflow_id"):
+            return False
+        final = AsyncResult(parent.result["workflow_id"], app=app)
+        if final.status != "SUCCESS":
+            return False
+        if not isinstance(final.result, dict) or not final.result.get("success"):
+            return False
+    return True
+
+
+async def _daily_workflow_has_active_tasks(app: Celery, redis: "Redis") -> bool:
+    """Return whether any parent or final chain is still waiting/running/retrying."""
+    import json
+
+    from celery.result import AsyncResult
+
+    raw = await redis.get(DAILY_WORKFLOW_IDS_KEY)
+    if not raw:
+        return False
+    try:
+        task_ids = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return False
+    active_states = {"PENDING", "RECEIVED", "STARTED", "RETRY"}
+    for task_id in task_ids:
+        parent = AsyncResult(task_id, app=app)
+        if parent.status in active_states:
+            return True
+        if isinstance(parent.result, dict) and parent.result.get("workflow_id"):
+            final = AsyncResult(parent.result["workflow_id"], app=app)
+            if final.status in active_states:
+                return True
+    return False
+
+
+async def _catch_up_if_needed(app: Celery, redis: "Redis") -> bool:
+    """Reissue only when today's workflow has not verifiably succeeded."""
+    import time
     from datetime import UTC, datetime
 
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     last = await redis.get(DAILY_WORKFLOW_MARKER_KEY)
-    if last == today:
+    if last == today and await _daily_workflow_succeeded(app, redis):
         return False
+
+    if last == today:
+        started_at = float(await redis.get(DAILY_WORKFLOW_STARTED_AT_KEY) or 0)
+        if (
+            await _daily_workflow_has_active_tasks(app, redis)
+            and time.time() - started_at < DAILY_WORKFLOW_ACTIVE_GRACE_SECONDS
+        ):
+            return False
+
     app.send_task("app.tasks.scoring_tasks.batch_daily_workflow")
-    await redis.set(DAILY_WORKFLOW_MARKER_KEY, today, ex=72 * 3600)
+    await redis.set(DAILY_WORKFLOW_STARTED_AT_KEY, str(time.time()), ex=72 * 3600)
+    await redis.delete(DAILY_WORKFLOW_IDS_KEY)
     return True
 
 

@@ -138,6 +138,7 @@ class RSSWorker:
         if source.rss_url:
             await validate_outbound_url(source.rss_url)
 
+        articles: list[ArticleData] | None
         articles, update, error = await self.process_feed(source)
 
         if error is not None:
@@ -262,20 +263,20 @@ class RSSWorker:
         for href, anchor in anchors:
             anchor_l = anchor.lower()
             try:
-                host = urlparse(href).hostname or ""
+                host = cast(str, urlparse(href).hostname or "")
             except Exception:
                 continue
             if host and own_host and host != own_host:
                 if any(w in anchor_l for w in signal_words) or "阅读原文" in anchor:
-                    return href
+                    return cast(str, href)
         # 无锚文本信号时: 取第一个不同域名的链接 (聚合页正文通常只有一个出站链接)
         for href, anchor in anchors:
             try:
-                host = urlparse(href).hostname or ""
+                host = cast(str, urlparse(href).hostname or "")
             except Exception:
                 continue
             if host and own_host and host != own_host:
-                return href
+                return cast(str, href)
         return None
 
     async def fetch_feed(

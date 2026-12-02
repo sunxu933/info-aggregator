@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
-from app.core.authz import require_domain_owner
+from app.core.authz import require_domain_owner, require_source_owner, require_write_access
 from app.core.task_broker import broker_delay
 from app.db.base import get_db
 from app.models.article import Article
@@ -99,7 +99,7 @@ async def list_sources(
     Returns:
         Paginated list of sources
     """
-    # demo 只读观摩账号可见全部信源 (只读; 2026-11-27 提审需要)
+    # demo 可见信源配置，但文章内容仍由 authz 按所有者严格隔离。
     from app.core.authz import is_readonly_viewer
 
     if is_readonly_viewer(current_user):
@@ -163,6 +163,7 @@ async def create_source(
     Returns:
         Created source
     """
+    require_write_access(current_user)
     # Verify domain exists AND belongs to the current user.
     # (SourceUpdate does not allow changing domain_id, so only the create
     # path needs this check.)
@@ -214,7 +215,7 @@ async def get_source(
     Returns:
         Source details
     """
-    source = await get_source_or_404(source_id, session, user_id=current_user.id)
+    source = await require_source_owner(source_id, session, current_user, readonly=True)
     return SourceResponse.model_validate(source)
 
 
@@ -236,6 +237,7 @@ async def update_source(
     Returns:
         Updated source
     """
+    require_write_access(current_user)
     db_source = await get_source_or_404(source_id, session, user_id=current_user.id)
 
     # Check for duplicate URL if URL is being updated
@@ -287,6 +289,7 @@ async def delete_source(
         source_id: Source ID
         session: Database session
     """
+    require_write_access(current_user)
     db_source = await get_source_or_404(source_id, session, user_id=current_user.id)
 
     # Check if source has articles
@@ -325,6 +328,7 @@ async def trigger_fetch(
     Returns:
         Fetch task trigger response
     """
+    require_write_access(current_user)
     source = await get_source_or_404(source_id, session, user_id=current_user.id)
 
     if not source.is_healthy():
@@ -403,10 +407,11 @@ async def trigger_evaluation(
     Returns:
         Evaluation task trigger response
     """
+    require_write_access(current_user)
     source = await get_source_or_404(source_id, session, user_id=current_user.id)
 
     # Import here to avoid circular dependency
-    from app.tasks.scoring_tasks import score_domain_articles as trigger_evaluation_task
+    from app.tasks.scoring_tasks import score_stage1_task as trigger_evaluation_task
 
     # Trigger async evaluation task for the source's domain
     task_result = broker_delay(trigger_evaluation_task, source.domain_id)

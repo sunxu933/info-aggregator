@@ -401,10 +401,12 @@ async def _run_orchestrator_async() -> dict[str, Any]:
 def cleanup_snapshots(keep_days: int = 7) -> dict[str, Any]:
     """Delete monitoring snapshots older than ``keep_days`` days."""
     try:
-        from app.tasks.celery_app import mark_daily_task_started
+        from app.tasks.celery_app import mark_daily_task_completed
 
-        mark_daily_task_started("monitor-cleanup-daily")
-        return asyncio.run(_cleanup_snapshots_async(keep_days))
+        result = asyncio.run(_cleanup_snapshots_async(keep_days))
+        if result.get("success"):
+            mark_daily_task_completed("monitor-cleanup-daily")
+        return result
     except Exception as e:
         logger.error(f"cleanup_snapshots failed: {e}", exc_info=True)
         return {"success": False, "error": str(e)}

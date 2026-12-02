@@ -1128,14 +1128,14 @@ class TestLLMClientInterface:
 class TestContentHandling:
     """Test content handling and truncation."""
 
-    async def test_long_content_is_truncated(self) -> None:
-        """Test long content is truncated to 500 characters."""
+    async def test_long_content_uses_section_coverage(self) -> None:
+        """Long articles include beginning, middle and end instead of only a prefix."""
         client = DeepSeekClient(api_key="test-key")
 
         long_article = {
             "title": "Test",
             "content_summary": "x" * 1000,  # 1000 characters
-            "full_content": "y" * 1000,
+            "full_content": "y" * 9000,
             "published_at": "2024-01-01",
         }
 
@@ -1148,12 +1148,12 @@ class TestContentHandling:
         with patch.object(client._client, "post", return_value=mock_response) as mock_post:
             await client.score_article(long_article, {})
 
-            # Verify the prompt sent contains truncated content
             call_args = mock_post.call_args
             sent_content = call_args[1]["json"]["messages"][0]["content"]
-
-            # Content should be truncated, not full 1000 chars
-            assert len(sent_content) < 2000  # Rough check
+            assert "[开头]" in sent_content
+            assert "[中部]" in sent_content
+            assert "[结尾]" in sent_content
+            assert len(sent_content) > 2000
 
     async def test_empty_content_handling(self) -> None:
         """Test handling of empty content fields."""

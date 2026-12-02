@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Button, Input, Switch, Text, View } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
 import StateView from '../../components/StateView'
+import SourceCreateForm from '../../components/SourceCreateForm'
 import { api } from '../../services/api'
 import { errorMessage } from '../../services/request'
 import type { Domain, ManagedSource } from '../../types/api'
@@ -207,7 +208,7 @@ export default function DomainManagePage() {
     if (busy) return
     Taro.showModal({
       title: '删除领域',
-      content: `删除「${name}」将同时停用其下信源，已抓取文章不再展示。确定删除？`,
+      content: `删除「${name}」将同时停用其下信源。确定删除？`,
       confirmColor: '#DC2626',
       success: (res) => { if (res.confirm) void deleteDomain() }
     })
@@ -291,7 +292,7 @@ export default function DomainManagePage() {
 
         <View className='dm-card card'>
           <Text className='section-title'>领域关键词</Text>
-          <Text className='dm-tip'>用于内容相关性评分：命中关键词越多，文章排名越高</Text>
+          <Text className='dm-tip'>用于采集结果的相关性评分，可按自己的关注重点调整</Text>
           <Button
             className='button button-secondary button-block dm-suggest'
             loading={busy === 'suggest'}
@@ -333,7 +334,7 @@ export default function DomainManagePage() {
             <Text className='dm-tip'>还没有信源。点击下方「重新发现信源」，系统会自动搜索并验证该领域的信息源。</Text>
           ) : (
             <>
-              <Text className='dm-tip'>关闭不需要的源：关闭后不再抓取，其历史文章仍保留</Text>
+              <Text className='dm-tip'>关闭不需要的源后，系统将不再对它执行采集。</Text>
               <View className='dm-sources'>
                 {sources.map((source) => (
                   <View className='dm-source' key={source.id}>
@@ -350,13 +351,14 @@ export default function DomainManagePage() {
               )}
             </>
           )}
+          <SourceCreateForm domainId={domain.id} onCreated={(source) => setSources((current) => [...current, source])} />
           <Button
-            className='button button-secondary button-block'
+            className='button button-secondary button-block dm-discover'
             loading={busy === 'discover'}
             disabled={busy !== null}
             hoverClass='button-hover'
             onClick={() => void rediscover()}
-          >重新发现信源</Button>
+          >自动发现信源</Button>
         </View>
 
         <View className='dm-card card dm-danger'>

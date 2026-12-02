@@ -1412,10 +1412,12 @@ def cleanup_old_articles(days: int = 90) -> dict[str, Any]:
         Dictionary with cleanup results
     """
     try:
-        from app.tasks.celery_app import mark_daily_task_started
+        from app.tasks.celery_app import mark_daily_task_completed
 
-        mark_daily_task_started("cleanup-old-articles")
-        return asyncio.run(_cleanup_old_articles_async(days))
+        result = asyncio.run(_cleanup_old_articles_async(days))
+        if result.get("success"):
+            mark_daily_task_completed("cleanup-old-articles")
+        return result
     except Exception as e:
         logger.error(f"Error in cleanup_old_articles: {e}", exc_info=True)
         return {

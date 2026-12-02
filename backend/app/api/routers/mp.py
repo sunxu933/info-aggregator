@@ -26,7 +26,12 @@ from app.api.routers._display import (
     translation_fields,
 )
 from app.core.auth import get_current_user
-from app.core.authz import not_low_quality_articles, require_article_access, user_source_ids
+from app.core.authz import (
+    not_low_quality_articles,
+    require_article_access,
+    require_write_access,
+    user_source_ids,
+)
 from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.core.security import create_access_token
@@ -47,21 +52,6 @@ CODE2SESSION_TIMEOUT = 10.0
 # 模型账户层面的故障: 余额耗尽 (402)、密钥失效 (401/403)。它们不是某篇文章
 # 的问题, 提示语要让用户知道该去充值或换密钥, 而不是"稍后重试"。
 _LLM_ACCOUNT_ERROR_STATUSES = frozenset({401, 402, 403})
-
-# 微信云托管 callContainer 通道: 网关为可信来源，自动剥离外部传入的 X-WX-* 头
-# 后注入真实值。实测注入头名为 x-wx-openid (无 -s- 段); 保留 x-wx-s-openid
-# 兼容其他网关代次, headers 读取大小写不敏感。
-WX_OPENID_HEADERS = ("x-wx-openid", "x-wx-s-openid")
-
-
-def openid_from_cloud_headers(request: Request) -> str:
-    """从云托管网关注入的头中提取可信 openid（非 callContainer 通道为空）。"""
-    for name in WX_OPENID_HEADERS:
-        value = (request.headers.get(name) or "").strip()
-        if value:
-            return value
-    return ""
-
 
 async def _wx_signup_allowed() -> bool:
     """今天还能不能再自动新建微信登录账号。
@@ -99,14 +89,12 @@ async def bind_gateway_identity(
     之后这台手机上的静默微信登录才会落回同一个账号。绝不根据一个未经
     认证的请求去占用别的账号 —— 那等于谁先带个头过来谁就是管理员。
     """
-    openid = openid_from_cloud_headers(request)
-    if not openid:
-        if not code:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="缺少微信登录凭证",
-            )
-        openid = cast(str, (await _code2session(code))["openid"])
+    if not code:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="缺少微信登录凭证",
+        )
+    openid = cast(str, (await _code2session(code))["openid"])
 
     existing = (
         await db.execute(select(User).where(User.openid == openid))
@@ -194,13 +182,9 @@ async def wx_login_alias(
     IntegrityError 时回读既有用户。要把微信身份关联到已有账号（例如让手机端
     与 PC 端看到同一批内容），必须由该账号登录后显式调用绑定接口。
     """
-    # 云托管 callContainer 通道: 网关注入的可信 openid 直用, 免外网 code2session
-    # (容器出口调 api.weixin.qq.com 可能被限; 官方推荐姿势即直读注入头)
-    header_openid = openid_from_cloud_headers(request)
-    if header_openid:
-        openid = header_openid
-    else:
-        openid = cast(str, (await _code2session(payload.code))["openid"])
+    # 身份只接受一次性 code 换出的 openid。请求头可能由公网客户端伪造，
+    # 即使经过云托管，也不能把 header 当作独立认证凭证。
+    openid = cast(str, (await _code2session(payload.code))["openid"])
 
     # 开发降级模式（未配置 WECHAT_APPID）: 所有 dev code 统一映射到平台
     # 主账号（最早创建的 admin），让开发者在工具模拟器里看到与 Web 端
@@ -235,10 +219,9 @@ async def wx_login_alias(
             username=f"wx_{openid[:12]}_{secrets.token_hex(4)}",
             email=f"wx_{openid[:16]}@mp.local",
             password_hash=secrets.token_hex(24),  # 不可逆向登录，仅 openid 通道
-            # demo 只读观摩: 新微信账号可见全部聚合内容的**只读**视图
-            # (公开网页聚合, 不含个人数据)。写端点仍按所有权隔离。
-            # 2026-11-27 提审需要: 审核员打开小程序必须有内容可看。
-            role="demo",
+            # 新微信账号是独立普通用户，可创建自己的订阅和信源。
+            # demo 只保留给显式配置的历史演示账号。
+            role="user",
             openid=openid,
         )
         db.add(user)
@@ -296,6 +279,7 @@ async def translate_article_content(
     文章标进 extra_metadata.translation_blocked —— 后续调用快速短路,
     不再重复打 LLM。
     """
+    require_write_access(current_user)
     article = await require_article_access(article_id, db, current_user)
     if article.content_zh:
         return {"content_zh": article.content_zh, "cached": True}

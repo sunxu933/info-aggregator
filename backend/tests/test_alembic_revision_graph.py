@@ -102,9 +102,8 @@ class TestRevisionGraph:
         cfg = Config(str(BACKEND_DIR / "alembic.ini"))
         cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
         head = ScriptDirectory.from_config(cfg).get_heads()[0]
-        # 2026-11-30: 链尾推进到 d5e6f7a8b9c0 (articles.is_low_quality)。
-        # 部署时 migrate_once 自动 upgrade head, 生产库 alembic_version 同步。
-        assert head == "d5e6f7a8b9c0", (
-            f"链尾变成了 {head}, 生产库 alembic_version 记的仍是 d5e6f7a8b9c0; "
+        # 2026-12-01: 链尾推进到 e6f7a8b9c0d1 (stage2_parse_retry_count)。
+        assert head == "e6f7a8b9c0d1", (
+            f"链尾变成了 {head}, 生产库 alembic_version 记的仍是 e6f7a8b9c0d1; "
             "改 id 前必须同时 stamp 两个库"
         )
