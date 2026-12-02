@@ -8,7 +8,9 @@ import { RefreshCw, MessageSquarePlus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { FeedbackForm } from './feedback-form'
 import { useToast } from '@/components/ui/use-toast'
-import apiClient from '@/lib/api'
+import apiClient, { apiErrorMessage } from '@/lib/api'
+import { todayLocal } from '@/lib/time'
+import { useAuth } from '@/lib/auth-context'
 
 interface Top20ListProps {
   /** null = 全部领域（走全局 /articles/top20） */
@@ -19,9 +21,10 @@ interface Top20ListProps {
 export function Top20List({ domainId, date }: Top20ListProps) {
   const { toast } = useToast()
   const queryClient = useQueryClient()
+  const scoreDate = date ?? todayLocal()
   const { data: top20, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['top20', domainId, date],
-    queryFn: () => apiClient.articles.getTop20(domainId ?? undefined, date),
+    queryKey: ['top20', domainId, scoreDate],
+    queryFn: () => apiClient.articles.getTop20(domainId ?? undefined, scoreDate),
   })
 
   if (isLoading) {
@@ -63,6 +66,11 @@ export function Top20List({ domainId, date }: Top20ListProps) {
 
   return (
     <div className="space-y-4">
+      {top20.window_days > 0 && (
+        <p className="text-sm text-muted-foreground">
+          这一天没有单独快照，列表包含评分日在该日及之前 {top20.window_days} 天内入选的文章。
+        </p>
+      )}
       <div className="flex justify-end">
         <Button
           onClick={() => refetch()}
@@ -81,7 +89,7 @@ export function Top20List({ domainId, date }: Top20ListProps) {
           article={article}
           index={index}
           domainId={domainId}
-          date={date}
+          date={scoreDate}
           queryClient={queryClient}
           toast={toast}
         />
@@ -106,6 +114,7 @@ function Top20Item({
   toast: (opts: any) => void
 }) {
   const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const readOnly = useAuth().user?.role === 'demo'
 
   return (
     <div className="space-y-2">
@@ -113,10 +122,12 @@ function Top20Item({
         article={{ ...article, daily_rank: index + 1 }}
         showRank={true}
         actions={
-          <Button variant="ghost" size="sm" onClick={() => setFeedbackOpen((v) => !v)}>
-            <MessageSquarePlus className="mr-1 h-3.5 w-3.5" />
-            反馈
-          </Button>
+          readOnly ? undefined : (
+            <Button variant="ghost" size="sm" onClick={() => setFeedbackOpen((v) => !v)}>
+              <MessageSquarePlus className="mr-1 h-3.5 w-3.5" />
+              反馈
+            </Button>
+          )
         }
       />
       {feedbackOpen && (
@@ -143,7 +154,7 @@ function Top20Item({
               } catch (err: any) {
                 toast({
                   title: '提交失败',
-                  description: err?.message || '请稍后重试',
+                  description: apiErrorMessage(err),
                   variant: 'destructive',
                 })
                 throw err

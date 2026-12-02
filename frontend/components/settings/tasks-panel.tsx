@@ -10,7 +10,8 @@ import {
 } from '@/components/ui/table'
 import { DomainFilter } from '@/components/domain-filter'
 import { useToast } from '@/components/ui/use-toast'
-import apiClient from '@/lib/api'
+import apiClient, { apiErrorMessage } from '@/lib/api'
+import { useAuth } from '@/lib/auth-context'
 import { parseApiDate } from '@/lib/time'
 import { PlayCircle, RefreshCw, Search, Star, Zap } from 'lucide-react'
 
@@ -34,6 +35,7 @@ function formatDuration(startedAt?: string | null, completedAt?: string | null):
 export function TasksPanel() {
   const { toast } = useToast()
   const queryClient = useQueryClient()
+  const readOnly = useAuth().user?.role === 'demo'
   const [domainId, setDomainId] = useState<number | null>(null)
 
   const { data: domains } = useQuery({
@@ -83,7 +85,7 @@ export function TasksPanel() {
     onError: (err: any) => {
       toast({
         title: '触发失败',
-        description: err?.message || '未知错误',
+        description: apiErrorMessage(err),
         variant: 'destructive',
       })
     },
@@ -95,7 +97,7 @@ export function TasksPanel() {
       toast({ title: '重置完成', description: data?.message ?? '已重置超时任务' })
     },
     onError: (err: any) => {
-      toast({ title: '重置失败', description: err?.message, variant: 'destructive' })
+      toast({ title: '重置失败', description: apiErrorMessage(err), variant: 'destructive' })
     },
   })
 
@@ -127,34 +129,37 @@ export function TasksPanel() {
             value={domainId}
             onChange={setDomainId}
           />
-          {domainId == null && (
+          {readOnly && (
+            <p className="text-sm text-muted-foreground">当前为只读账号，不能触发采集、评分或维护任务。</p>
+          )}
+          {domainId == null && !readOnly && (
             <p className="text-sm text-muted-foreground">请先选择一个领域</p>
           )}
           <div className="flex flex-wrap gap-2">
             <Button
               onClick={() => triggerMutation.mutate({ kind: 'fetch' })}
-              disabled={domainId == null || triggerMutation.isPending}
+              disabled={readOnly || domainId == null || triggerMutation.isPending}
             >
               <PlayCircle className="mr-1 h-4 w-4" /> 立即采集
             </Button>
             <Button
               variant="secondary"
               onClick={() => triggerMutation.mutate({ kind: 'scoring' })}
-              disabled={domainId == null || triggerMutation.isPending}
+              disabled={readOnly || domainId == null || triggerMutation.isPending}
             >
               <Zap className="mr-1 h-4 w-4" /> 触发评分
             </Button>
             <Button
               variant="outline"
               onClick={() => triggerMutation.mutate({ kind: 'discovery' })}
-              disabled={domainId == null || triggerMutation.isPending}
+              disabled={readOnly || domainId == null || triggerMutation.isPending}
             >
               <Search className="mr-1 h-4 w-4" /> 触发信源发现
             </Button>
             <Button
               variant="outline"
               onClick={() => triggerMutation.mutate({ kind: 'top20' })}
-              disabled={domainId == null || triggerMutation.isPending}
+              disabled={readOnly || domainId == null || triggerMutation.isPending}
             >
               <Star className="mr-1 h-4 w-4" /> 生成 Top20
             </Button>
@@ -256,7 +261,7 @@ export function TasksPanel() {
             variant="outline"
             className="border-red-200 text-red-600 hover:bg-red-50"
             onClick={() => resetMutation.mutate()}
-            disabled={resetMutation.isPending}
+            disabled={readOnly || resetMutation.isPending}
           >
             {resetMutation.isPending ? '重置中...' : '重置卡死任务（超过 2 小时）'}
           </Button>

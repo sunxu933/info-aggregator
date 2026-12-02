@@ -846,6 +846,37 @@ class TestGetTrending:
         assert data["items"][0]["title"] == "Trending 1"
         assert data["items"][1]["title"] == "Trending 2"
 
+    async def test_recently_fetched_article_without_publish_date_is_included(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """无发布日期但刚收录、且过了质量门槛的文章进入 24 小时趋势。"""
+        domain = _seed_domain(db_session, "TrendFetch")
+        db_session.add(domain)
+        await db_session.flush()
+        source = _seed_source(db_session, domain.id, "TrendFetchSrc")
+        db_session.add(source)
+        await db_session.flush()
+        now = datetime.utcnow()
+        fresh = _seed_article(
+            db_session, source.id, domain.id, "Fetched without date",
+            final_rank_score=0.8, final_rank_percentile=90.0,
+            published_at=None, fetched_at=now - timedelta(hours=1),
+            is_duplicate=False,
+        )
+        stale = _seed_article(
+            db_session, source.id, domain.id, "Old fetch",
+            final_rank_score=0.9, final_rank_percentile=95.0,
+            published_at=None, fetched_at=now - timedelta(days=3),
+            is_duplicate=False,
+        )
+        db_session.add_all([fresh, stale])
+        await db_session.commit()
+
+        response = await client.get("/api/v1/content/trending")
+        assert response.status_code == 200
+        titles = [item["title"] for item in response.json()["items"]]
+        assert titles == ["Fetched without date"]
+
     async def test_with_domain_id_filter(
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
@@ -1128,6 +1159,34 @@ class TestSearchContent:
         assert resp.status_code == 200
         ids = [item["id"] for item in resp.json()["items"]]
         assert ids == [new_low.id, undated.id, old_high.id]
+        assert resp.json()["items"][0]["domain_id"] == domain.id
+
+    async def test_score_sort_puts_unscored_articles_last(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """PostgreSQL DESC is NULLS FIRST; score sort must keep unscored rows last."""
+        domain = _seed_domain(db_session, "NullScoreDom")
+        db_session.add(domain)
+        await db_session.flush()
+        source = _seed_source(db_session, domain.id, "NullScoreSrc")
+        db_session.add(source)
+        await db_session.flush()
+        scored = _seed_article(
+            db_session, source.id, domain.id, "NullScore scored",
+            final_rank_score=0.4, is_duplicate=False,
+        )
+        unscored = _seed_article(
+            db_session, source.id, domain.id, "NullScore unscored",
+            final_rank_score=None, is_duplicate=False,
+        )
+        db_session.add_all([scored, unscored])
+        await db_session.commit()
+
+        resp = await client.get("/api/v1/content/search", params={"q": "NullScore"})
+        assert resp.status_code == 200
+        ids = [item["id"] for item in resp.json()["items"]]
+        assert ids == [scored.id, unscored.id]
+        assert resp.json()["items"][0]["domain_id"] == domain.id
 
     async def test_with_domain_id_filter(
         self, client: AsyncClient, db_session: AsyncSession

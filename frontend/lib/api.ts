@@ -27,7 +27,13 @@ let isHandling401 = false
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    console.error('API Error:', error)
+    if (process.env.NODE_ENV !== 'production') {
+      console.error('API request failed', {
+        method: error?.config?.method,
+        path: error?.config?.url,
+        status: error?.response?.status,
+      })
+    }
     // 401 未认证：清除登录态，跳转登录页（排除登录/注册页自身）
     if (error?.response?.status === 401 && typeof window !== 'undefined') {
       const path = window.location.pathname
@@ -36,7 +42,7 @@ api.interceptors.response.use(
         localStorage.removeItem('user')
         // 带上当前地址: 重新登录后回到原页面; expired=1 让登录页提示"会话已过期"
         const next = encodeURIComponent(window.location.pathname + window.location.search)
-        window.location.href = `/login?next=${next}&expired=1`
+        window.location.href = new URL(`/login?next=${next}&expired=1`, window.location.origin).toString()
         // 跳转去抖后必须复位标志：否则 isHandling401 永久为 true，
         // 之后的 401（如重新登录后 cookie 再过期）不会再触发登出跳转。
         // 同一瞬间的并发 401 仍由标志去重，1s 后复位无循环风险。
@@ -195,6 +201,24 @@ export const apiClient = {
     logout: () => api.post('/auth/logout').then(r => r.data),
     me: () => api.get('/auth/me').then(r => r.data),
   },
+}
+
+export function apiErrorMessage(err: unknown, fallback = '请稍后重试'): string {
+  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+  if (typeof detail === 'string' && detail.trim()) return detail
+  if (Array.isArray(detail)) {
+    const text = detail
+      .map((item) => {
+        if (typeof item === 'string') return item
+        if (item && typeof item === 'object' && 'msg' in item) return String((item as { msg: unknown }).msg)
+        return ''
+      })
+      .filter(Boolean)
+      .join('；')
+    if (text) return text
+  }
+  const message = (err as { message?: string })?.message
+  return message || fallback
 }
 
 export default apiClient

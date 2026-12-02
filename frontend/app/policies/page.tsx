@@ -1,6 +1,6 @@
 'use client'
 
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
 import { Badge } from '@/components/ui/badge'
@@ -30,6 +30,14 @@ const RANGES: { value: string; label: string; days?: number }[] = [
 
 const EXPORT_MAX = 1000
 
+function formatPolicyTime(value?: string | null, estimated?: boolean): string {
+  if (!value) return estimated ? '收录时间未知' : '发布时间未知'
+  const parsed = parseApiDate(value)
+  if (Number.isNaN(parsed.getTime())) return estimated ? '收录时间未知' : '发布时间未知'
+  const relative = formatDistanceToNow(parsed, { addSuffix: true, locale: zhCN })
+  return estimated ? `收录于 ${relative}` : relative
+}
+
 function PoliciesInner() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -44,11 +52,13 @@ function PoliciesInner() {
   const limit = 20
 
   const [keywordInput, setKeywordInput] = useState(keyword)
+  const [lastKeyword, setLastKeyword] = useState(keyword)
   const [exporting, setExporting] = useState(false)
   // URL 上的关键词变化 (重置/后退) 时同步回输入框
-  useEffect(() => {
+  if (lastKeyword !== keyword) {
+    setLastKeyword(keyword)
     setKeywordInput(keyword)
-  }, [keyword])
+  }
 
   const { data: facets } = useQuery({
     queryKey: ['policy-facets'],
@@ -305,7 +315,7 @@ function PoliciesInner() {
                   </div>
 
                   <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                    <span>{formatDistanceToNow(parseApiDate(doc.published_at), { addSuffix: true, locale: zhCN })}</span>
+                    <span>{formatPolicyTime(doc.published_at, doc.published_at_estimated)}</span>
                     {doc.source_name && <span>来源：{doc.source_name}</span>}
                     <a
                       href={doc.url}

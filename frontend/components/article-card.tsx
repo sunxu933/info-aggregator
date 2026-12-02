@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { formatDistanceToNow } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
 import { ExternalLink } from 'lucide-react'
@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { QualityBadge } from './quality-badge'
 import { cn } from '@/lib/utils'
 import { trackInterest } from '@/lib/track'
-import { markArticleVisited } from '@/lib/visited'
+import { isVisitedArticle, markArticleVisited } from '@/lib/visited'
 import { parseApiDate } from '@/lib/time'
 
 interface ArticleCardProps {
@@ -161,6 +161,12 @@ export function ArticleCard({
   const articleId = article.article_id ?? article.id
   const [visited, setVisited] = useState(false)
 
+  useEffect(() => {
+    if (articleId != null && isVisitedArticle(Number(articleId))) {
+      setVisited(true)
+    }
+  }, [articleId])
+
   function handleClick() {
     if (articleId != null) {
       trackInterest('article_click', { articleId: Number(articleId) })
@@ -295,7 +301,7 @@ export function ArticleCard({
                 className="mt-2 w-full rounded-md bg-muted/60 px-2 py-1.5 text-xs text-muted-foreground"
                 title="LLM 精排推荐理由"
               >
-                💡 {article.reasoning}
+                💡 {reasoning}
               </div>
             )}
             {article.depth_score !== undefined && article.depth_score !== null && (

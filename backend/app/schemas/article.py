@@ -268,7 +268,10 @@ class Top20Item(PolicyFields):
         ),
     )
     final_score: float = Field(..., description="Final score")
-    percentile: float = Field(..., description="Percentile rank")
+    percentile: float | None = Field(
+        None,
+        description="Domain percentile. Null when the article has not been ranked inside its domain.",
+    )
     excerpt: str | None = Field(None, description="Article excerpt")
     reasoning: str | None = Field(
         None, description="LLM 精排推荐理由 (可解释文本, 卡片展示用)"
@@ -288,6 +291,14 @@ class Top20Response(BaseModel):
     items: list[Top20Item] = Field(..., description="Top 20 articles")
     total_articles: int = Field(..., description="Total articles scored")
     generated_at: datetime = Field(..., description="When list was generated")
+    window_days: int | None = Field(
+        None,
+        description=(
+            "When a date is requested and no snapshot exists, the list covers "
+            "this many days ending on that date. 0 means an exact-day snapshot. "
+            "Null means the caller did not ask for a date."
+        ),
+    )
 
 
 class ArticleFilterParams(BaseModel):

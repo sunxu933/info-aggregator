@@ -1,8 +1,8 @@
 'use client'
 
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useMemo, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { PageTitle } from '@/components/page-title'
@@ -18,86 +18,77 @@ const PAGE_SIZE = 20
 function SearchInner() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  // URL 是查询的唯一事实源: q/domain/sort/skip 都在地址栏, 刷新/分享/后退不丢
   const q = searchParams.get('q') ?? ''
   const domainParam = searchParams.get('domain') ?? 'all'
   const sort = searchParams.get('sort') === 'time' ? 'time' : 'score'
-  const skip = Math.max(0, parseInt(searchParams.get('skip') ?? '0', 10) || 0)
-
   const [input, setInput] = useState(q)
-  // 输入框只反映"正在编辑"的内容; URL 变化 (后退/前进) 时同步回输入框
-  useEffect(() => {
+  const [lastQuery, setLastQuery] = useState(q)
+  if (lastQuery !== q) {
+    setLastQuery(q)
     setInput(q)
-  }, [q])
+  }
 
   const { data: domains } = useQuery({
     queryKey: ['search-domains'],
-    // status=active: 归档域不出现在领域下拉 (设置页保留全量)
-    queryFn: () => apiClient.domains.list({ limit: 50, status: 'active' }),
+    queryFn: () => apiClient.domains.list({ limit: 100, status: 'active' }),
   })
 
   const enabled = q.trim().length >= 2
-  const { data, isLoading, isError, error, isFetching } = useQuery({
-    queryKey: ['search-results', q, domainParam, sort, skip],
-    queryFn: () =>
+  const {
+    data,
+    isLoading,
+    isError,
+    error,
+    isFetching,
+    fetchNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery({
+    queryKey: ['search-results', q, domainParam, sort],
+    queryFn: ({ pageParam }) =>
       apiClient.content.search({
         q: q.trim(),
         ...(domainParam !== 'all' ? { domain_id: Number(domainParam) } : {}),
         sort,
-        skip,
+        skip: pageParam,
         limit: PAGE_SIZE,
       }),
+    initialPageParam: 0,
     enabled,
-    placeholderData: (prev: any) => prev,
+    getNextPageParam: (lastPage, allPages) => {
+      const loaded = allPages.reduce((sum, page) => sum + page.items.length, 0)
+      return lastPage.items.length > 0 && loaded < lastPage.total ? loaded : undefined
+    },
   })
 
-  // "加载更多"是追加而非替换: 按页累积, q/领域/排序任一变化即清空重来
-  const [acc, setAcc] = useState<any[]>([])
-  useEffect(() => {
-    setAcc([])
-  }, [q, domainParam, sort])
-  useEffect(() => {
-    const pageItems: any[] = data?.items ?? []
-    if (pageItems.length > 0) {
-      setAcc((prev) => {
-        const merged = skip === 0 ? pageItems : [...prev, ...pageItems]
-        const seen = new Set<number>()
-        return merged.filter((it: any) => {
-          const id = it.id ?? it.article_id
-          if (id == null) return true
-          if (seen.has(id)) return false
-          seen.add(id)
-          return true
-        })
-      })
-    } else if (skip === 0) {
-      setAcc([])
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  const items = useMemo(() => {
+    const seen = new Set<number>()
+    return (data?.pages ?? []).flatMap((page) => page.items).filter((article: any) => {
+      const id = article.id ?? article.article_id
+      if (id == null || seen.has(id)) return false
+      seen.add(id)
+      return true
+    })
   }, [data])
 
-  const total = data?.total ?? 0
-  const items: any[] = acc
-  const loaded = acc.length
-  const hasMore = enabled && acc.length < total && (data?.items?.length ?? 0) > 0
+  const total = data?.pages[0]?.total ?? 0
+  const lastPage = data?.pages.at(-1)
+  const hasMore = enabled && items.length < total && (lastPage?.items.length ?? 0) > 0
 
   function navigate(next: { q?: string; domain?: string; sort?: string; skip?: number }) {
     const params = new URLSearchParams()
-    const nq = next.q ?? q
-    const nd = next.domain ?? domainParam
-    const ns = next.sort ?? sort
-    // 翻页以外的任何变化都回到第一页
-    const nskip = next.skip ?? 0
-    if (nq.trim()) params.set('q', nq.trim())
-    if (nd !== 'all') params.set('domain', nd)
-    if (ns !== 'score') params.set('sort', ns)
-    if (nskip > 0) params.set('skip', String(nskip))
+    const nextQuery = next.q ?? q
+    const nextDomain = next.domain ?? domainParam
+    const nextSort = next.sort ?? sort
+    const nextSkip = next.skip ?? 0
+    if (nextQuery.trim()) params.set('q', nextQuery.trim())
+    if (nextDomain !== 'all') params.set('domain', nextDomain)
+    if (nextSort !== 'score') params.set('sort', nextSort)
+    if (nextSkip > 0) params.set('skip', String(nextSkip))
     router.replace(`/search${params.toString() ? `?${params.toString()}` : ''}`)
   }
 
   function submit() {
     if (input.trim().length >= 2) {
-      // 无感埋点: 搜索关键词反映近期关注点
       trackInterest('search', { detail: { query: input.trim() }, dedupeKey: `search:${input.trim()}` })
       navigate({ q: input.trim(), skip: 0 })
     }
@@ -114,26 +105,23 @@ function SearchInner() {
       <div className="flex flex-wrap gap-2">
         <Input
           value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') submit()
+          onChange={(event) => setInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') submit()
           }}
           placeholder="输入关键词，至少 2 个字符"
           className="min-w-[200px] flex-1"
         />
-        <Select
-          value={domainParam}
-          onValueChange={(v) => navigate({ domain: v })}
-        >
+        <Select value={domainParam} onValueChange={(value) => navigate({ domain: value })}>
           <SelectTrigger className="w-40"><SelectValue placeholder="全部领域" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">全部领域</SelectItem>
-            {(domains?.items ?? []).map((d: any) => (
-              <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>
+            {(domains?.items ?? []).map((domain: any) => (
+              <SelectItem key={domain.id} value={String(domain.id)}>{domain.name}</SelectItem>
             ))}
           </SelectContent>
         </Select>
-        <Select value={sort} onValueChange={(v) => navigate({ sort: v })}>
+        <Select value={sort} onValueChange={(value) => navigate({ sort: value })}>
           <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="score">按质量分</SelectItem>
@@ -170,7 +158,7 @@ function SearchInner() {
           <p className="text-sm text-muted-foreground">
             找到 {total} 条结果
             {isFetching && <span className="ml-2">更新中…</span>}
-            {total > loaded && `（已显示 ${loaded} 条）`}
+            {total > items.length && `（已显示 ${items.length} 条）`}
           </p>
           {items.length === 0 ? (
             <Card><CardContent className="py-12 text-center text-muted-foreground">未找到相关内容</CardContent></Card>
@@ -186,12 +174,8 @@ function SearchInner() {
               ))}
               {hasMore && (
                 <div className="flex justify-center pt-2">
-                  <Button
-                    variant="outline"
-                    disabled={isFetching}
-                    onClick={() => navigate({ skip: skip + items.length })}
-                  >
-                    {isFetching ? '加载中...' : '加载更多'}
+                  <Button variant="outline" disabled={isFetchingNextPage} onClick={() => fetchNextPage()}>
+                    {isFetchingNextPage ? '加载中...' : '加载更多'}
                   </Button>
                 </div>
               )}
@@ -204,7 +188,6 @@ function SearchInner() {
 }
 
 export default function SearchPage() {
-  // useSearchParams 需要 Suspense 边界 (Next 14 对静态预渲染页面的要求)
   return (
     <Suspense fallback={<div className="py-20 text-center text-muted-foreground">加载中...</div>}>
       <SearchInner />

@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/use-toast'
 import apiClient from '@/lib/api'
+import { useAuth } from '@/lib/auth-context'
 import { parseApiDate } from '@/lib/time'
 
 const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
@@ -35,6 +36,7 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
 export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: number | null }) {
   const queryClient = useQueryClient()
   const { toast } = useToast()
+  const readOnly = useAuth().user?.role === 'demo'
 
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
@@ -49,8 +51,10 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
   const pageSize = 50
 
   useEffect(() => {
-    setPage(0)
-    const timer = setTimeout(() => setQuery(search.trim()), 300)
+    const timer = setTimeout(() => {
+      setPage(0)
+      setQuery(search.trim())
+    }, 300)
     return () => clearTimeout(timer)
   }, [search])
 
@@ -134,9 +138,13 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
           <h1 className="text-2xl font-bold">信源管理</h1>
           <p className="text-sm text-muted-foreground">跨领域查看与维护全部信源</p>
         </div>
-        <Button onClick={() => { setEditing(null); setDialogOpen(true) }}>
-          <Plus className="h-4 w-4 mr-1" /> 添加信源
-        </Button>
+        {readOnly ? (
+          <p className="max-w-xs text-right text-sm text-muted-foreground">只读账号不能修改信源或启动采集。</p>
+        ) : (
+          <Button onClick={() => { setEditing(null); setDialogOpen(true) }}>
+            <Plus className="h-4 w-4 mr-1" /> 添加信源
+          </Button>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -252,6 +260,8 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
                             : '从未'}
                         </TableCell>
                         <TableCell className="text-right whitespace-nowrap">
+                          {readOnly ? <span className="text-xs text-muted-foreground">只读</span> : (
+                          <>
                           <Button
                             variant="ghost"
                             size="icon"
@@ -292,6 +302,8 @@ export function SourcesPanel({ initialDomainId = null }: { initialDomainId?: num
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>
+                          </>
+                          )}
                         </TableCell>
                       </TableRow>
                     )

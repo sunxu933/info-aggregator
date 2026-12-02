@@ -11,18 +11,15 @@ import { InterestRecs } from '@/components/interest-recs'
 import { PageTitle } from '@/components/page-title'
 import apiClient from '@/lib/api'
 import { trackInterest } from '@/lib/track'
+import { todayLocal } from '@/lib/time'
 import { markArticleVisited } from '@/lib/visited'
 import { TrendingUp } from 'lucide-react'
 
 function Top20Sidebar({ domainId }: { domainId: number | null }) {
-  const { data: top20 } = useQuery({
-    queryKey: ['home-top20', domainId],
-    queryFn: () => {
-      if (domainId) {
-        return apiClient.articles.getTop20(domainId)
-      }
-      return apiClient.articles.getTop20()
-    },
+  const today = todayLocal()
+  const { data: top20, isError, refetch } = useQuery({
+    queryKey: ['home-top20', domainId, today],
+    queryFn: () => apiClient.articles.getTop20(domainId ?? undefined, today),
   })
 
   const items = top20?.items ?? []
@@ -32,11 +29,21 @@ function Top20Sidebar({ domainId }: { domainId: number | null }) {
       <CardContent className="p-5">
         <div className="mb-3 flex items-center justify-between">
           <h3 className="font-semibold">今日 Top20</h3>
-          <Link href="/articles/daily" className="text-xs text-primary hover:underline">
+          <Link
+            href={`/articles/daily?date=${today}${domainId ? `&domainId=${domainId}` : ''}`}
+            className="text-xs text-primary hover:underline"
+          >
             完整列表 →
           </Link>
         </div>
-        {items.length === 0 ? (
+        {isError ? (
+          <div className="py-6 text-center text-sm">
+            <p className="text-red-500">Top20 加载失败</p>
+            <button type="button" className="mt-2 text-primary hover:underline" onClick={() => refetch()}>
+              重试
+            </button>
+          </div>
+        ) : items.length === 0 ? (
           <p className="py-6 text-center text-sm text-muted-foreground">暂无 Top20 文章</p>
         ) : (
           <ol className="space-y-3">
@@ -82,7 +89,7 @@ function Top20Sidebar({ domainId }: { domainId: number | null }) {
 }
 
 function TrendingSidebar({ domainId }: { domainId: number | null }) {
-  const { data: trending } = useQuery({
+  const { data: trending, isError, refetch } = useQuery({
     queryKey: ['home-trending', domainId],
     queryFn: () =>
       apiClient.content.getTrending({
@@ -101,8 +108,17 @@ function TrendingSidebar({ domainId }: { domainId: number | null }) {
           <TrendingUp className="h-4 w-4 text-primary" />
           24小时趋势
         </div>
-        {items.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">暂无趋势数据</p>
+        {isError ? (
+          <div className="py-6 text-center text-sm">
+            <p className="text-red-500">趋势加载失败</p>
+            <button type="button" className="mt-2 text-primary hover:underline" onClick={() => refetch()}>
+              重试
+            </button>
+          </div>
+        ) : items.length === 0 ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            最近 24 小时没有进入精选的文章
+          </p>
         ) : (
           <ol className="space-y-2.5">
             {items.slice(0, 5).map((article: any) => (
@@ -147,7 +163,7 @@ function HomeInner() {
   const { data: domains } = useQuery({
     queryKey: ['home-domains'],
     // status=active: 归档域不出现在领域 chips (设置页保留全量)
-    queryFn: () => apiClient.domains.list({ limit: 50, status: 'active' }),
+    queryFn: () => apiClient.domains.list({ limit: 100, status: 'active' }),
   })
 
   return (
@@ -157,7 +173,9 @@ function HomeInner() {
         <div className="min-w-0 flex-1">
           <div className="mb-4">
             <h1 className="text-2xl font-bold">内容流</h1>
-            <p className="text-sm text-muted-foreground">为你精选的高质量信息，最新发布优先</p>
+            <p className="text-sm text-muted-foreground">
+              精选文章按发布时间排列，只包含当前 Top20 或领域内前 20%
+            </p>
           </div>
           <div className="mb-4">
             <DomainFilter
@@ -165,6 +183,9 @@ function HomeInner() {
               value={domainId}
               onChange={setDomain}
             />
+            {(domains?.total ?? 0) > (domains?.items?.length ?? 0) && (
+              <p className="mt-2 text-xs text-muted-foreground">领域较多，筛选条只列出前 100 个活跃领域。</p>
+            )}
           </div>
           <ContentFeed domainId={domainId} resetKey={domainId == null ? 'all' : `d${domainId}`} />
         </div>

@@ -12,16 +12,7 @@ import apiClient from '@/lib/api'
 import { PageTitle } from '@/components/page-title'
 import { ArrowLeft, Calendar } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
-
-// 用本地时区拼今天的 YYYY-MM-DD。toISOString() 按 UTC 输出，
-// 东八区凌晨会得到"昨天"，导致默认查询日期错位一天
-function todayLocal(): string {
-  const d = new Date()
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
-}
+import { todayLocal } from '@/lib/time'
 
 function DailyTop20Inner() {
   const router = useRouter()
@@ -31,7 +22,7 @@ function DailyTop20Inner() {
 
   const { data: domains } = useQuery({
     queryKey: ['domains-daily'],
-    queryFn: () => apiClient.domains.list({ limit: 50, status: 'active' }),
+    queryFn: () => apiClient.domains.list({ limit: 100, status: 'active' }),
   })
 
   // null = 全部领域。默认即全部 —— 此前无参数时强制回落到第一个域,

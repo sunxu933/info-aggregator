@@ -82,6 +82,9 @@ export function NavHeader() {
                 {user.role === 'admin' && (
                   <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">admin</span>
                 )}
+                {user.role === 'demo' && (
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-xs">只读</span>
+                )}
               </span>
               <Button variant="ghost" size="sm" onClick={handleLogout} className="gap-1.5">
                 <LogOut className="h-4 w-4" />

@@ -19,7 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.auth import get_current_user
-from app.core.authz import not_deleted_articles, not_low_quality_articles, require_domain_owner
+from app.core.authz import (
+    not_deleted_articles,
+    not_low_quality_articles,
+    require_domain_owner,
+    user_source_ids,
+)
 from app.db.base import get_db
 from app.models.article import Article
 from app.models.source import Source
@@ -44,6 +49,29 @@ if TYPE_CHECKING:
     from uuid import UUID
 
 router = APIRouter(prefix="/articles", tags=["articles"])
+
+
+def _top20_item(article: Article, rank: int, final_score: float | None = None) -> Top20Item:
+    """榜单条目的统一展示口径：译文标题、收录时间回退、缺失百分位保持为空。"""
+    published_at, estimated = display_published_at(article)
+    percentile = article.final_rank_percentile
+    score = article.final_rank_score if final_score is None else final_score
+    return Top20Item(
+        rank=rank,
+        article_id=article.id,
+        title=display_title(article),
+        title_original=article.title,
+        translated=bool(article.title_zh),
+        url=article.url,
+        source_name=article.source.name if article.source else "Unknown",
+        published_at=published_at,
+        published_at_estimated=estimated,
+        final_score=round(score or 0, 4),
+        percentile=None if percentile is None else round(percentile, 2),
+        excerpt=display_excerpt(article),
+        reasoning=article.p2_reasoning,
+        **policy_fields(article),
+    )
 
 
 def _escape_like(value: str) -> str:
@@ -108,17 +136,13 @@ def _article_to_response_dict(article: Article) -> "dict[str, Any]":
     return data
 
 
-
-
 def _user_article_scope(user_id: "str | UUID") -> ColumnElement[bool]:
-    """Return a filter confining articles to those owned by the given user.
-
-    user_id 运行时是 UUID（``User.id`` 为 PG_UUID(as_uuid=True)），兼容
-    contract 测试直接传 str 的用法，故标为 ``str | UUID``。
-    """
+    """Backward-compatible owner-only article scope used by contract clients."""
     return Article.source_id.in_(
-        select(Source.id).where(Source.user_id == user_id)
+        select(Source.id).where(Source.user_id == user_id).scalar_subquery()
     )
+
+
 async def _read_top20_snapshot(
     session: AsyncSession,
     user: User,
@@ -132,10 +156,9 @@ async def _read_top20_snapshot(
         .options(selectinload(Top20Snapshot.article).selectinload(Article.source))
         .where(
             Top20Snapshot.score_date == score_date,
-            _user_article_scope(user.id),
+            user_source_ids(user),
             not_low_quality_articles(),
-            not_low_quality_articles(),
-        not_deleted_articles(),
+            not_deleted_articles(),
             Article.hidden_by_feedback.is_not(True),
         )
         .order_by(Top20Snapshot.daily_rank)
@@ -146,28 +169,10 @@ async def _read_top20_snapshot(
     if not snapshots:
         return None
 
-    items = []
-    for snapshot in snapshots:
-        article = snapshot.article
-        published_at, estimated = display_published_at(article)
-        items.append(
-            Top20Item(
-                rank=snapshot.daily_rank,
-                article_id=article.id,
-                title=display_title(article),
-                title_original=article.title,
-                translated=bool(article.title_zh),
-                url=article.url,
-                source_name=article.source.name if article.source else "Unknown",
-                published_at=published_at,
-                published_at_estimated=estimated,
-                final_score=round(snapshot.final_score, 4),
-                percentile=round(article.final_rank_percentile or 0, 2),
-                excerpt=display_excerpt(article),
-                reasoning=article.p2_reasoning,
-                **policy_fields(article),
-            )
-        )
+    items = [
+        _top20_item(snapshot.article, snapshot.daily_rank, snapshot.final_score)
+        for snapshot in snapshots
+    ]
     return Top20Response(
         domain_id=domain_id,
         domain_name=domain_name or "All Domains",
@@ -175,13 +180,14 @@ async def _read_top20_snapshot(
         items=items,
         total_articles=len(items),
         generated_at=max(snapshot.generated_at for snapshot in snapshots),
+        window_days=0,
     )
 
 
 async def get_article_or_404(
     article_id: int,
     session: AsyncSession,
-    user_id: "str | UUID | None" = None,
+    user: User,
 ) -> Article:
     """
     Get article by ID or raise 404.
@@ -201,8 +207,7 @@ async def get_article_or_404(
         .options(selectinload(Article.source), selectinload(Article.domain))
         .where(Article.id == article_id)
     )
-    if user_id is not None:
-        query = query.where(_user_article_scope(user_id))
+    query = query.where(user_source_ids(user))
     result = await session.execute(query)
     article = result.scalar_one_or_none()
     if article is None:
@@ -246,7 +251,7 @@ async def list_articles(
     query = select(Article).options(
         selectinload(Article.source), selectinload(Article.domain)
     )
-    query = query.where(_user_article_scope(current_user.id))
+    query = query.where(user_source_ids(current_user))
     # Articles hidden by negative feedback must not resurface in listings.
     query = query.where(Article.hidden_by_feedback.is_not(True))
     # Soft-deleted articles must not resurface either (see authz.not_deleted_articles).
@@ -334,6 +339,7 @@ async def get_global_top20(
 
     # Set date filter (optional): the scoring day, not the fetch time.
     date_condition: ColumnElement[bool]
+    window_days: int | None = None
     if score_date:
         # 与生成端对齐: Top20 入选窗口是滚动 7 天(scoring_tasks.
         # TOP20_ROLLING_WINDOW_DAYS)。这里若严格 ==当天, 榜单会只剩"今天
@@ -349,6 +355,7 @@ async def get_global_top20(
         if target_day is not None:
             from app.tasks.scoring_tasks import TOP20_ROLLING_WINDOW_DAYS
 
+            window_days = TOP20_ROLLING_WINDOW_DAYS
             date_condition = Article.score_date >= target_day - timedelta(
                 days=TOP20_ROLLING_WINDOW_DAYS
             )
@@ -384,7 +391,7 @@ async def get_global_top20(
         .order_by(desc(Article.final_rank_score), desc(Article.id))
         .limit(20)
     )
-    query = query.where(_user_article_scope(current_user.id))
+    query = query.where(user_source_ids(current_user))
 
     result = await session.execute(query)
     articles = result.scalars().all()
@@ -398,26 +405,12 @@ async def get_global_top20(
         select(func.count())
         .select_from(Article)
         .where(and_(*base_conditions))
-        .where(_user_article_scope(current_user.id))
+        .where(user_source_ids(current_user))
     )
     total_articles = count_result.scalar() or 0
 
     items = [
-        Top20Item(
-            rank=idx + 1,
-            article_id=article.id,
-            title=display_title(article),
-            title_original=getattr(article, 'title', None),
-            translated=bool(getattr(article, 'title_zh', None)),
-            url=article.url,
-            source_name=article.source.name if article.source else "Unknown",
-            published_at=article.published_at,
-            final_score=round(article.final_rank_score or 0, 4),
-            percentile=round(article.final_rank_percentile or 0, 2),
-            excerpt=display_excerpt(article),
-            reasoning=article.p2_reasoning,
-            **policy_fields(article),
-        )
+        _top20_item(article, idx + 1)
         for idx, article in enumerate(articles)
     ]
 
@@ -428,6 +421,7 @@ async def get_global_top20(
         items=items,
         total_articles=total_articles,
         generated_at=datetime.now(UTC),
+        window_days=window_days,
     )
 
 
@@ -465,6 +459,7 @@ async def get_top20(
 
     # Set date filter (optional): the scoring day, not the fetch time.
     date_condition: ColumnElement[bool]
+    window_days: int | None = None
     if score_date:
         # 与生成端对齐: Top20 入选窗口是滚动 7 天(scoring_tasks.
         # TOP20_ROLLING_WINDOW_DAYS)。这里若严格 ==当天, 榜单会只剩"今天
@@ -480,6 +475,7 @@ async def get_top20(
         if target_day is not None:
             from app.tasks.scoring_tasks import TOP20_ROLLING_WINDOW_DAYS
 
+            window_days = TOP20_ROLLING_WINDOW_DAYS
             date_condition = Article.score_date >= target_day - timedelta(
                 days=TOP20_ROLLING_WINDOW_DAYS
             )
@@ -512,7 +508,7 @@ async def get_top20(
         .order_by(func.coalesce(Article.daily_rank, 9999).asc(), desc(Article.final_rank_score))
         .limit(20)
     )
-    query = query.where(_user_article_scope(current_user.id))
+    query = query.where(user_source_ids(current_user))
 
     result = await session.execute(query)
     articles = result.scalars().all()
@@ -534,28 +530,13 @@ async def get_top20(
                 date_condition,
             )
         )
-        .where(_user_article_scope(current_user.id))
+        .where(user_source_ids(current_user))
     )
     total_articles = count_result.scalar() or 0
 
     # Create Top20 items
     items = [
-        Top20Item(
-            rank=idx + 1,
-            article_id=article.id,
-            title=display_title(article),
-            title_original=getattr(article, 'title', None),
-            translated=bool(getattr(article, 'title_zh', None)),
-            url=article.url,
-            source_name=article.source.name if article.source else "Unknown",
-            published_at=display_published_at(article)[0],
-            published_at_estimated=display_published_at(article)[1],
-            final_score=round(article.final_rank_score or 0, 4),
-            percentile=round(article.final_rank_percentile or 0, 2),
-            excerpt=display_excerpt(article),
-            reasoning=article.p2_reasoning,
-            **policy_fields(article),
-        )
+        _top20_item(article, idx + 1)
         for idx, article in enumerate(articles)
     ]
 
@@ -566,6 +547,7 @@ async def get_top20(
         items=items,
         total_articles=total_articles,
         generated_at=datetime.now(UTC),
+        window_days=window_days,
     )
 
 
@@ -613,7 +595,7 @@ async def get_daily_articles(
         not_deleted_articles(),
         )
     )
-    query = query.where(_user_article_scope(current_user.id))
+    query = query.where(user_source_ids(current_user))
 
     if domain_id is not None:
         query = query.where(Article.domain_id == domain_id)
@@ -700,7 +682,7 @@ async def search_articles(
         .where(and_(*conditions))
         .order_by(Article.final_rank_score.desc().nullslast())
     )
-    query = query.where(_user_article_scope(current_user.id))
+    query = query.where(user_source_ids(current_user))
 
     # Get total count
     count_result = await session.execute(
@@ -741,5 +723,5 @@ async def get_article(
     Returns:
         Article details
     """
-    article = await get_article_or_404(article_id, session, user_id=current_user.id)
+    article = await get_article_or_404(article_id, session, current_user)
     return ArticleResponse.model_validate(_article_to_response_dict(article))

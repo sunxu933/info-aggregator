@@ -5,13 +5,14 @@
  * 非中文正文打开时自动翻译成中文 (LLM, 服务端缓存 content_zh, 重复打开零成本)。
  * 原网站通过「阅读原文」作为辅助入口, 不再是主路径。
  */
-import { useEffect, useMemo, useState } from 'react'
+import { use, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, ExternalLink, Languages } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { apiClient } from '@/lib/api'
+import { apiClient, apiErrorMessage } from '@/lib/api'
+import { useAuth } from '@/lib/auth-context'
 import { QualityBadge } from '@/components/quality-badge'
 import { FeedbackForm } from '@/components/feedback-form'
 import { useToast } from '@/components/ui/use-toast'
@@ -41,6 +42,32 @@ type Detail = {
   p2_reasoning?: string | null
   is_top20?: boolean
   word_count?: number | null
+  title_original?: string | null
+  translated?: boolean
+  doc_type?: string | null
+  doc_region?: string | null
+  doc_number?: string | null
+  doc_issuing_authority?: string | null
+  doc_effective_date?: string | null
+  has_policy_fields?: boolean
+}
+
+function bodyText(html?: string | null): string {
+  return (html || '').replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ')
+}
+
+function isMostlyChinese(text: string): boolean {
+  const sample = text.slice(0, 2000).replace(/\s+/g, '')
+  if (sample.length < 20) return false
+  const chinese = sample.match(/[\u4e00-\u9fff]/g)?.length ?? 0
+  return chinese / sample.length >= 0.3
+}
+
+function articleBodyIsChinese(detail: Pick<Detail, 'language' | 'content'>): boolean {
+  const text = bodyText(detail.content)
+  if (detail.language === 'zh') return true
+  if (detail.language && detail.language !== 'zh') return isMostlyChinese(text)
+  return isMostlyChinese(text)
 }
 
 /** 剥 HTML 标签为纯文本段落 (正文快照存的是 HTML) */
@@ -129,7 +156,9 @@ function formatDate(value?: string | null, estimated?: boolean): string {
  */
 function FeedbackSection({ articleId }: { articleId: number }) {
   const { toast } = useToast()
+  const readOnly = useAuth().user?.role === 'demo'
   const [open, setOpen] = useState(false)
+  if (readOnly) return null
 
   return (
     <Card>
@@ -157,7 +186,7 @@ function FeedbackSection({ articleId }: { articleId: number }) {
                 } catch (err: any) {
                   toast({
                     title: '提交失败',
-                    description: err?.response?.data?.detail || err?.message || '请稍后重试',
+                    description: apiErrorMessage(err),
                     variant: 'destructive',
                   })
                   throw err
@@ -171,26 +200,22 @@ function FeedbackSection({ articleId }: { articleId: number }) {
   )
 }
 
-export default function ArticleDetailPage({ params }: { params: { id: string } }) {
-  const articleId = Number(params.id)
+export default function ArticleDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = use(params)
+  const articleId = Number(id)
 
+  const validArticleId = Number.isInteger(articleId) && articleId > 0
   const [detail, setDetail] = useState<Detail | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(validArticleId)
+  const [error, setError] = useState<string | null>(validArticleId ? null : '文章 ID 不正确')
   const [contentZh, setContentZh] = useState<string | null>(null)
   const [translating, setTranslating] = useState(false)
   const [translateError, setTranslateError] = useState<string | null>(null)
   const [showZh, setShowZh] = useState(true)
 
   useEffect(() => {
-    if (!Number.isInteger(articleId) || articleId <= 0) {
-      setError('文章 ID 不正确')
-      setLoading(false)
-      return
-    }
+    if (!validArticleId) return
     let cancelled = false
-    setLoading(true)
-    setError(null)
     apiClient.content
       .getDetail(articleId)
       .then((detail: Detail) => {
@@ -199,9 +224,7 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
         setContentZh(detail.content_zh || null)
         // 自动翻译: 非中文正文打开即触发 (服务端缓存, 仅首次付费)。
         // 判断基于 language 字段/正文本身 —— 标题可能已是中文译题, 不能作为依据
-        const contentIsChinese =
-          detail.language === 'zh' ||
-          /[\u4e00-\u9fff]/.test((detail.content || '').slice(0, 500))
+        const contentIsChinese = articleBodyIsChinese(detail)
         if (!detail.content_zh && !contentIsChinese && detail.content) {
           setTranslating(true)
           apiClient.content
@@ -227,7 +250,7 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
     return () => {
       cancelled = true
     }
-  }, [articleId])
+  }, [articleId, validArticleId])
 
   const originalParagraphs = useMemo(() => htmlToParagraphs(detail?.content), [detail?.content])
   const zhParagraphs = useMemo(() => htmlToParagraphs(contentZh), [contentZh])
@@ -237,10 +260,7 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
     [zhParagraphs, detail?.content]
   )
   const isChineseArticle = useMemo(
-    () =>
-      !!detail &&
-      (detail.language === 'zh' ||
-        /[\u4e00-\u9fff]/.test((detail.content || '').slice(0, 500))),
+    () => !!detail && articleBodyIsChinese(detail),
     [detail]
   )
   const hasTranslation = !!contentZh
@@ -266,7 +286,11 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
     }
   }
 
-  const displayTitle = detail?.title_zh || detail?.title
+  const displayTitle = detail?.title
+  const originalTitle =
+    detail?.translated && detail.title_original && detail.title_original !== detail.title
+      ? detail.title_original
+      : null
 
   // 动态页标题: 文章标题
   useEffect(() => {
@@ -317,8 +341,8 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
               </div>
 
               <h1 className="text-2xl font-bold leading-snug">{displayTitle}</h1>
-              {detail.title_zh && detail.title_zh !== detail.title && (
-                <p className="mt-1 text-sm text-muted-foreground">原标题：{detail.title}</p>
+              {originalTitle && (
+                <p className="mt-1 text-sm text-muted-foreground">原标题：{originalTitle}</p>
               )}
 
               <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
@@ -331,6 +355,18 @@ export default function ArticleDetailPage({ params }: { params: { id: string } }
                   <span>约 {Math.max(1, Math.round(detail.word_count / 400))} 分钟读完</span>
                 )}
               </div>
+
+              {detail.has_policy_fields && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {detail.doc_type && <Badge>{detail.doc_type}</Badge>}
+                  {detail.doc_region && <Badge variant="outline">{detail.doc_region}</Badge>}
+                  {detail.doc_number && <Badge variant="outline" className="font-mono">{detail.doc_number}</Badge>}
+                  {detail.doc_issuing_authority && <Badge variant="outline">{detail.doc_issuing_authority}</Badge>}
+                  {detail.doc_effective_date && (
+                    <Badge variant="outline">{detail.doc_effective_date} 起施行</Badge>
+                  )}
+                </div>
+              )}
 
               {detail.p2_reasoning && (
                 <div

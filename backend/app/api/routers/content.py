@@ -10,7 +10,7 @@ DATA MANAGEMENT endpoints (CRUD, Top20, daily queries) with strict Pydantic
 schemas. Both read the Article table but serve different purposes.
 """
 
-from typing import Any, cast
+from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import and_, func, or_, select
@@ -105,7 +105,10 @@ async def list_items(
             func.coalesce(Article.published_at, Article.fetched_at).desc()
         )
     else:
-        query = select(Article).order_by(Article.final_rank_score.desc())
+        query = select(Article).order_by(
+            Article.final_rank_score.desc().nullslast(),
+            Article.id.desc(),
+        )
     query = query.where(Article.source_id.in_(user_source_ids(current_user)))
     query = query.where(Article.hidden_by_feedback.is_not(True))
     query = query.where(not_deleted_articles())
@@ -238,7 +241,7 @@ async def get_item(
         "language": article.language,
         **time_fields(article),
         **policy_fields(article),
-        "fetched_at": article.fetched_at.isoformat() if article.fetched_at else None,
+        **translation_fields(article),
         "word_count": article.word_count,
         "is_duplicate": article.is_duplicate,
         "duplicate_of": article.duplicate_of,
@@ -380,7 +383,7 @@ async def get_trending(
             selectinload(Article.domain)
         )
         .where(
-            Article.published_at >= cutoff_time,
+            func.coalesce(Article.published_at, Article.fetched_at) >= cutoff_time,
             Article.is_duplicate.is_not(True),
             Article.hidden_by_feedback.is_not(True),
             not_deleted_articles(),
@@ -395,8 +398,8 @@ async def get_trending(
             ),
         )
         .order_by(
-            Article.final_rank_score.desc(),
-            Article.published_at.desc()
+            Article.final_rank_score.desc().nullslast(),
+            func.coalesce(Article.published_at, Article.fetched_at).desc(),
         )
         .limit(limit)
     )
@@ -421,9 +424,13 @@ async def get_trending(
                 "url": article.url,
                 "excerpt": display_excerpt(article),
                 "source_name": article.source.name if article.source else None,
+                "domain_id": article.domain_id,
                 "domain_name": article.domain.name if article.domain else None,
                 **time_fields(article),
                 "final_rank_score": article.final_rank_score,
+                "final_rank_percentile": article.final_rank_percentile,
+                "is_top20": article.is_top20,
+                "p2_reasoning": article.p2_reasoning,
                 "language": article.language,
             }
             for article in articles
@@ -488,7 +495,10 @@ async def search_content(
             func.coalesce(Article.published_at, Article.fetched_at).desc()
         )
     else:
-        query = query.order_by(Article.final_rank_score.desc())
+        query = query.order_by(
+            Article.final_rank_score.desc().nullslast(),
+            Article.id.desc(),
+        )
 
     if domain_id is not None:
         await require_domain_owner(domain_id, db, current_user, readonly=True)
@@ -522,9 +532,13 @@ async def search_content(
                 "url": article.url,
                 "excerpt": display_excerpt(article),
                 "source_name": article.source.name if article.source else None,
+                "domain_id": article.domain_id,
                 "domain_name": article.domain.name if article.domain else None,
                 **time_fields(article),
                 "final_rank_score": article.final_rank_score,
+                "final_rank_percentile": article.final_rank_percentile,
+                "is_top20": article.is_top20,
+                "p2_reasoning": article.p2_reasoning,
                 "language": article.language,
             }
             for article in articles

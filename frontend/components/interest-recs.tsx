@@ -8,7 +8,8 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useToast } from '@/components/ui/use-toast'
-import apiClient from '@/lib/api'
+import apiClient, { apiErrorMessage } from '@/lib/api'
+import { useAuth } from '@/lib/auth-context'
 import { trackInterest } from '@/lib/track'
 
 interface Suggestion {
@@ -25,6 +26,7 @@ interface Suggestion {
 export function InterestRecs() {
   const queryClient = useQueryClient()
   const { toast } = useToast()
+  const readOnly = useAuth().user?.role === 'demo'
   const [localDismissed, setLocalDismissed] = React.useState<string[]>([])
 
   const { data, isLoading } = useQuery({
@@ -61,7 +63,7 @@ export function InterestRecs() {
     } catch (err: any) {
       toast({
         title: '创建失败',
-        description: err?.response?.data?.detail || err?.message || '请稍后重试',
+        description: apiErrorMessage(err),
         variant: 'destructive',
       })
     } finally {
@@ -119,7 +121,8 @@ export function InterestRecs() {
                 <Button
                   size="sm"
                   className="h-7 text-xs"
-                  disabled={accepting === s.name}
+                  disabled={readOnly || accepting === s.name}
+                  title={readOnly ? '只读账号不能创建领域' : undefined}
                   onClick={() => void handleAccept(s)}
                 >
                   {accepting === s.name ? '创建中...' : '一键创建'}
