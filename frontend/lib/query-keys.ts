@@ -20,3 +20,18 @@ export function invalidateDomainLists(queryClient: QueryClient): void {
     void queryClient.invalidateQueries({ queryKey: key })
   }
 }
+
+const READER_LIST_KEYS: ReadonlyArray<readonly unknown[]> = [
+  ['content-feed'],
+  ['top20'],
+  ['home-top20'],
+  ['home-trending'],
+  ['search-results'],
+]
+
+/** 反馈把文章从榜单和内容流拿掉之后，刷新所有还拿着旧列表的页面。 */
+export function invalidateReaderLists(queryClient: QueryClient): Promise<void> {
+  return Promise.all(
+    READER_LIST_KEYS.map((key) => queryClient.invalidateQueries({ queryKey: key })),
+  ).then(() => undefined)
+}

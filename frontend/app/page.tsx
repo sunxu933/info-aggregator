@@ -28,7 +28,9 @@ function Top20Sidebar({ domainId }: { domainId: number | null }) {
     <Card>
       <CardContent className="p-5">
         <div className="mb-3 flex items-center justify-between">
-          <h3 className="font-semibold">今日 Top20</h3>
+          <h3 className="font-semibold">
+            {(top20?.window_days ?? 0) > 0 ? `近 ${top20.window_days} 日 Top20` : '今日 Top20'}
+          </h3>
           <Link
             href={`/articles/daily?date=${today}${domainId ? `&domainId=${domainId}` : ''}`}
             className="text-xs text-primary hover:underline"

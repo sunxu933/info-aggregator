@@ -1098,6 +1098,48 @@ class TestSearchContent:
         assert "Rust Systems Programming" in titles
         assert "Cooking Recipes" not in titles
 
+    async def test_does_not_match_body_only_and_curated_gate(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """正文里的词不参与搜索；curated=true 只留 Top20 或域内前 20%。"""
+        domain = _seed_domain(db_session, "SearchGate")
+        db_session.add(domain)
+        await db_session.flush()
+        source = _seed_source(db_session, domain.id, "SearchGateSrc")
+        db_session.add(source)
+        await db_session.flush()
+        body_only = _seed_article(
+            db_session, source.id, domain.id, "Unrelated headline",
+            content="uniquebodytoken appears only in the body",
+            final_rank_score=0.9, final_rank_percentile=95.0,
+            is_duplicate=False,
+        )
+        kept = _seed_article(
+            db_session, source.id, domain.id, "GateToken kept",
+            final_rank_score=0.8, final_rank_percentile=90.0,
+            is_duplicate=False,
+        )
+        dropped = _seed_article(
+            db_session, source.id, domain.id, "GateToken dropped",
+            final_rank_score=0.4, final_rank_percentile=20.0,
+            is_top20=False, is_duplicate=False,
+        )
+        db_session.add_all([body_only, kept, dropped])
+        await db_session.commit()
+
+        body = await client.get(
+            "/api/v1/content/search", params={"q": "uniquebodytoken"}
+        )
+        assert body.status_code == 200
+        assert body.json()["total"] == 0
+
+        curated = await client.get(
+            "/api/v1/content/search", params={"q": "GateToken", "curated": "true"}
+        )
+        assert curated.status_code == 200
+        titles = [item["title"] for item in curated.json()["items"]]
+        assert titles == ["GateToken kept"]
+
     async def test_no_results(self, client: AsyncClient) -> None:
         """Return empty results for non-matching query."""
         response = await client.get(

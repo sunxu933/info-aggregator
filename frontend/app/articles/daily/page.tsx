@@ -51,9 +51,12 @@ function DailyTop20Inner() {
             <h1 className="text-2xl font-bold">每日Top20文章</h1>
             <div className="flex items-center gap-2 text-muted-foreground text-sm">
               <Calendar className="h-4 w-4" />
-              <span>{date}</span>
+              <span>截止 {date}</span>
               {currentDomain && <span>· {currentDomain.name}</span>}
             </div>
+            <p className="text-xs text-muted-foreground">
+              日期是榜单截止日。没有当天快照时，包含截止日及之前 7 天内入选的文章。
+            </p>
           </div>
         </div>
         <DateSwitcher value={date} onChange={(d) => navigate(domainId, d)} />

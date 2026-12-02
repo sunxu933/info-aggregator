@@ -44,7 +44,7 @@ export function DateSwitcher({ value, onChange }: DateSwitcherProps) {
           }
         }}
         className="rounded-md border border-border bg-background px-2 py-1 text-sm"
-        aria-label="选择日期"
+        aria-label="榜单截止日"
       />
       <Button
         variant="outline"

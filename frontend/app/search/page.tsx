@@ -49,6 +49,7 @@ function SearchInner() {
         q: q.trim(),
         ...(domainParam !== 'all' ? { domain_id: Number(domainParam) } : {}),
         sort,
+        curated: true,
         skip: pageParam,
         limit: PAGE_SIZE,
       }),
@@ -99,7 +100,7 @@ function SearchInner() {
       <PageTitle title="搜索" />
       <div className="text-center">
         <h1 className="text-2xl font-bold">搜索文章</h1>
-        <p className="mt-1 text-sm text-muted-foreground">按标题、摘要与正文检索已采集内容</p>
+        <p className="mt-1 text-sm text-muted-foreground">在精选文章的标题和摘要里检索，不含正文全文</p>
       </div>
 
       <div className="flex flex-wrap gap-2">

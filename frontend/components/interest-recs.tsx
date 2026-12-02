@@ -19,6 +19,30 @@ interface Suggestion {
   rationale: string
 }
 
+const REC_CACHE_KEY = 'interest-recs-cache'
+const REC_CACHE_TTL_MS = 6 * 60 * 60 * 1000
+
+function readRecCache(): { suggestions?: Suggestion[]; signal_count?: number; reason?: string } | undefined {
+  if (typeof window === 'undefined') return undefined
+  try {
+    const raw = sessionStorage.getItem(REC_CACHE_KEY)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw) as { at?: number; data?: { suggestions?: Suggestion[]; signal_count?: number; reason?: string } }
+    if (!parsed.at || Date.now() - parsed.at > REC_CACHE_TTL_MS || !parsed.data) return undefined
+    return parsed.data
+  } catch {
+    return undefined
+  }
+}
+
+function writeRecCache(data: unknown) {
+  try {
+    sessionStorage.setItem(REC_CACHE_KEY, JSON.stringify({ at: Date.now(), data }))
+  } catch {
+    /* 隐私模式或配额满时跳过缓存 */
+  }
+}
+
 /**
  * "猜你想关注" — 基于无感行为画像(点击/搜索/反馈)的 LLM 新领域推荐。
  * 用户点"一键创建"后, 后端自动完成建域 + 信源发现 + 进入采集评分流水线。
@@ -28,11 +52,28 @@ export function InterestRecs() {
   const { toast } = useToast()
   const readOnly = useAuth().user?.role === 'demo'
   const [localDismissed, setLocalDismissed] = React.useState<string[]>([])
+  const [fetchEnabled, setFetchEnabled] = React.useState(false)
+
+  React.useEffect(() => {
+    const cached = readRecCache()
+    if (cached) {
+      queryClient.setQueryData(['interest-recs'], cached)
+      return
+    }
+    const timer = window.setTimeout(() => setFetchEnabled(true), 1500)
+    return () => window.clearTimeout(timer)
+  }, [queryClient])
 
   const { data, isLoading } = useQuery({
     queryKey: ['interest-recs'],
-    queryFn: () => apiClient.interests.recommendations(),
-    staleTime: 30 * 60 * 1000,
+    queryFn: async () => {
+      const result = await apiClient.interests.recommendations()
+      writeRecCache(result)
+      return result
+    },
+    enabled: fetchEnabled,
+    staleTime: REC_CACHE_TTL_MS,
+    refetchOnWindowFocus: false,
     retry: false,
   })
 

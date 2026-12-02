@@ -285,7 +285,7 @@ export function ArticleCard({
                 </span>
               )}
 
-              {score !== undefined && score !== null && (
+              {score !== undefined && score !== null && !article.is_top20 && (
                 <QualityBadge score={score} percentile={percentile} />
               )}
 

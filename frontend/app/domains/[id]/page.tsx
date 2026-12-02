@@ -90,7 +90,7 @@ export default function DomainDetailPage() {
       <Tabs defaultValue="feed">
         <TabsList>
           <TabsTrigger value="feed">内容流</TabsTrigger>
-          <TabsTrigger value="top20">今日Top20</TabsTrigger>
+          <TabsTrigger value="top20">近期Top20</TabsTrigger>
         </TabsList>
         <TabsContent value="feed">
           {/* 不传 minScore: 与首页内容流一致, 走服务端的域内相对门槛 */}

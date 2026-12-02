@@ -11,6 +11,7 @@ import { useToast } from '@/components/ui/use-toast'
 import apiClient, { apiErrorMessage } from '@/lib/api'
 import { todayLocal } from '@/lib/time'
 import { useAuth } from '@/lib/auth-context'
+import { invalidateReaderLists } from '@/lib/query-keys'
 
 interface Top20ListProps {
   /** null = 全部领域（走全局 /articles/top20） */
@@ -147,9 +148,7 @@ function Top20Item({
 
                 // 负反馈:后端已隐藏该文章 → 失效 Top20 查询触发重排(原 #21 补位)
                 if (res.hidden_from_top20) {
-                  await queryClient.invalidateQueries({
-                    queryKey: ['top20', domainId, date],
-                  })
+                  await invalidateReaderLists(queryClient)
                 }
               } catch (err: any) {
                 toast({

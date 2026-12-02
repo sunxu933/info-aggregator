@@ -16,6 +16,8 @@ import { useAuth } from '@/lib/auth-context'
 import { QualityBadge } from '@/components/quality-badge'
 import { FeedbackForm } from '@/components/feedback-form'
 import { useToast } from '@/components/ui/use-toast'
+import { useQueryClient } from '@tanstack/react-query'
+import { invalidateReaderLists } from '@/lib/query-keys'
 import { sanitizeRichHtml } from '@/lib/sanitize'
 
 type Detail = {
@@ -156,6 +158,7 @@ function formatDate(value?: string | null, estimated?: boolean): string {
  */
 function FeedbackSection({ articleId }: { articleId: number }) {
   const { toast } = useToast()
+  const queryClient = useQueryClient()
   const readOnly = useAuth().user?.role === 'demo'
   const [open, setOpen] = useState(false)
   if (readOnly) return null
@@ -176,13 +179,16 @@ function FeedbackSection({ articleId }: { articleId: number }) {
             <FeedbackForm
               onSubmit={async (feedback) => {
                 try {
-                  await apiClient.feedback.submit({
+                  const res = await apiClient.feedback.submit({
                     article_id: articleId,
                     relevance_score: feedback.relevance_score,
                     quality_score: feedback.quality_score,
                     notes: feedback.notes,
                   })
                   toast({ title: '反馈已提交', description: '感谢您的评分！' })
+                  if (res.hidden_from_top20) {
+                    await invalidateReaderLists(queryClient)
+                  }
                 } catch (err: any) {
                   toast({
                     title: '提交失败',
@@ -327,7 +333,7 @@ export default function ArticleDetailPage({ params }: { params: Promise<{ id: st
                   <Badge variant="secondary">{detail.domain?.name || detail.domain_name}</Badge>
                 )}
                 {detail.is_top20 && <Badge>Top20</Badge>}
-                {typeof detail.final_rank_score === 'number' && (
+                {typeof detail.final_rank_score === 'number' && !detail.is_top20 && (
                   <QualityBadge
                     score={detail.final_rank_score}
                     percentile={detail.final_rank_percentile}

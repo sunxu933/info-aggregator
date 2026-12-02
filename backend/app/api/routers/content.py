@@ -447,6 +447,10 @@ async def search_content(
         "score",
         description="Sort order: score (quality desc, default) or time (newest first)",
     ),
+    curated: bool = Query(
+        False,
+        description="Only Top20 or domain percentile >= 80, the same gate as the reader feed",
+    ),
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
@@ -477,7 +481,7 @@ async def search_content(
             or_(
                 Article.title.ilike(f"%{_escape_like(q)}%", escape="\\"),
                 Article.excerpt.ilike(f"%{_escape_like(q)}%", escape="\\"),
-                Article.content.ilike(f"%{_escape_like(q)}%", escape="\\"),
+                # 不扫正文：content 是大字段，ILIKE 会把搜索拖到超时。
                 # 中文译文也要能搜到 —— 内容流显示的是译文
                 Article.title_zh.ilike(f"%{_escape_like(q)}%", escape="\\"),
                 Article.excerpt_zh.ilike(f"%{_escape_like(q)}%", escape="\\"),
@@ -489,6 +493,13 @@ async def search_content(
             Article.source_id.in_(user_source_ids(current_user)),
         )
     )
+    if curated:
+        query = query.where(
+            or_(
+                Article.is_top20.is_(True),
+                Article.final_rank_percentile >= 80,
+            )
+        )
     # sort=time: 最新优先, 无发布时间回退收录时间 (与 /content/items 同口径)
     if sort == "time":
         query = query.order_by(
