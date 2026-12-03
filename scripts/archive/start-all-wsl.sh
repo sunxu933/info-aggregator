@@ -21,9 +21,10 @@ export API_KEY=change-this-api-key-in-production
 export LOG_LEVEL=INFO
 export LOG_FORMAT=text
 export EMBEDDING_PROVIDER=minimax
-export EMBEDDING_API_KEY=sk-cp-OCF2wv46So4X2QeRJaDr7R9W277hcXQsPFXTYssd9vSflQJx7NxYdbGGzcW6YSlx7a1nzNzjD4oMkW_InK0rzVKQDa4-xvruwRrJsFKi87finLlJ4QKG1Ls
+# Model API keys are read from the environment; do not hardcode them.
+export EMBEDDING_API_KEY="${EMBEDDING_API_KEY:-}"
 export SCORING_PROVIDER=deepseek
-export SCORING_API_KEY=sk-906102c72c1d4677904d83549ce3f85e
+export SCORING_API_KEY="${SCORING_API_KEY:-}"
 export HTTP_PROXY=
 export HTTPS_PROXY=
 export DISCOVERY_INSECURE_SSL=false
